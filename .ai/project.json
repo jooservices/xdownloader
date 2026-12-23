@@ -202,6 +202,24 @@
       "requiresServices": []
     },
     {
+      "name": "api",
+      "group": "static",
+      "order": 1,
+      "cmd": "bash tools/gates/api.sh",
+      "changedCmd": "bash tools/gates/api.sh",
+      "cwd": ".",
+      "when": [
+        "engine/kits/api-kit/**",
+        "api/**",
+        "tools/gates/api.sh",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 60,
+      "requiresServices": []
+    },
+    {
       "name": "unit",
       "group": "test",
       "order": 2,
