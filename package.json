@@ -1,0 +1,10 @@
+{
+  "name": "xdownloader",
+  "private": true,
+  "license": "MIT",
+  "workspaces": ["web/tools"],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "test": "npm test --workspaces"
+  }
+}
