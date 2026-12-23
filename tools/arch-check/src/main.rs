@@ -6,8 +6,12 @@
 mod names;
 
 use serde_json::Value;
-use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitCode};
+#[cfg(not(test))]
+use std::path::PathBuf;
+use std::path::{Component, Path};
+use std::process::Command;
+#[cfg(not(test))]
+use std::process::ExitCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
@@ -36,19 +40,16 @@ impl Layer {
     }
 }
 
-/// The layer of a crate from the path of its manifest (relative to the workspace root).
+/// The layer of a crate from its folder (relative to the workspace root).
 /// `None` is a crate in an unknown folder.
-pub fn layer(manifest: &Path) -> Option<Layer> {
-    let mut parts: Vec<&str> = manifest
+pub fn layer(folder: &Path) -> Option<Layer> {
+    let parts: Vec<&str> = folder
         .components()
         .filter_map(|c| match c {
             Component::Normal(part) => part.to_str(),
             _ => None,
         })
         .collect();
-    if parts.last() == Some(&"Cargo.toml") {
-        parts.pop();
-    }
     match parts.as_slice() {
         ["engine", "core"] => Some(Layer::Core),
         ["engine", "kits", _] => Some(Layer::Kit),
@@ -115,7 +116,7 @@ fn members(metadata: &Value, root: &Path) -> Vec<Member> {
             Member {
                 name: package["name"].as_str().unwrap_or_default().to_string(),
                 folder: slashed(folder),
-                layer: layer(relative),
+                layer: layer(folder),
             }
         })
         .collect()
@@ -196,6 +197,8 @@ fn check(cargo: &str, root: &Path) -> Result<Vec<String>, String> {
     Ok(report)
 }
 
+/// The program itself. The test build has the harness for its entry, so the CLI tests run this.
+#[cfg(not(test))]
 fn main() -> ExitCode {
     let root = std::env::args()
         .nth(1)
@@ -239,19 +242,18 @@ mod tests {
     #[test]
     fn test_layers_by_folder() {
         let cases = [
-            ("engine/core/Cargo.toml", Layer::Core),
-            ("engine/kits/api-kit/Cargo.toml", Layer::Kit),
-            ("engine/platform/files/Cargo.toml", Layer::Platform),
-            ("engine/sources/http/Cargo.toml", Layer::Module),
-            ("engine/lanes/wan/Cargo.toml", Layer::Module),
-            ("engine/steps/scan/Cargo.toml", Layer::Module),
-            ("engine/features/library/Cargo.toml", Layer::Module),
-            ("engine/plugin-host/Cargo.toml", Layer::Module),
-            ("engine/runtime/Cargo.toml", Layer::Runtime),
-            ("apps/daemon/Cargo.toml", Layer::Daemon),
-            ("apps/cli/Cargo.toml", Layer::Client),
-            ("tools/arch-check/Cargo.toml", Layer::Tool),
             ("engine/core", Layer::Core),
+            ("engine/kits/api-kit", Layer::Kit),
+            ("engine/platform/files", Layer::Platform),
+            ("engine/sources/http", Layer::Module),
+            ("engine/lanes/wan", Layer::Module),
+            ("engine/steps/scan", Layer::Module),
+            ("engine/features/library", Layer::Module),
+            ("engine/plugin-host", Layer::Module),
+            ("engine/runtime", Layer::Runtime),
+            ("apps/daemon", Layer::Daemon),
+            ("apps/cli", Layer::Client),
+            ("tools/arch-check", Layer::Tool),
         ];
         for (path, expected) in cases {
             assert_eq!(of(path), Some(expected), "{path}");
@@ -261,12 +263,12 @@ mod tests {
     #[test]
     fn test_unknown_folders_have_no_layer() {
         for path in [
-            "Cargo.toml",
-            "engine/Cargo.toml",
-            "engine/other/x/Cargo.toml",
-            "engine/core/x/Cargo.toml",
-            "web/x/Cargo.toml",
-            "/../Cargo.toml",
+            "",
+            "engine",
+            "engine/other/x",
+            "engine/core/x",
+            "web/x",
+            "/..",
         ] {
             assert_eq!(of(path), None, "{path}");
         }
