@@ -1,6 +1,10 @@
 #![cfg(test)]
+#[macro_use]
+mod common;
+
 use async_trait::async_trait;
 use bytes::Bytes;
+use common::{NoFiles, NoLane, NoSecrets, One, link};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -13,31 +17,6 @@ use std::{
 use tokio::sync::{broadcast, watch};
 use xd_core::{control::*, lane::*, module::*, source::*};
 
-#[derive(Clone)]
-struct NoLane;
-struct One<T>(T);
-#[async_trait]
-impl<T: Lane + Clone + 'static> Lanes for One<T> {
-    fn allowed(&self) -> Vec<Arc<dyn Lane>> {
-        vec![Arc::new(self.0.clone())]
-    }
-    async fn changed(&self) {
-        std::future::pending().await
-    }
-}
-
-#[async_trait]
-impl Lane for NoLane {
-    fn id(&self) -> &str {
-        "none"
-    }
-    async fn lookup(&self, _: &str) -> Result<Option<Vec<std::net::IpAddr>>, LaneError> {
-        Err(LaneError::Refused)
-    }
-    async fn connect(&self, _: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        Err(LaneError::Refused)
-    }
-}
 #[derive(Default)]
 struct Fake(Mutex<HashMap<String, (Request, Desired)>>);
 #[async_trait]
@@ -48,12 +27,7 @@ impl Downloads for Fake {
         m.insert(id.clone(), (n.request, n.desired));
         Ok(id)
     }
-    async fn hold(&self, _: &str, _: Failure) -> Result<(), ControlError> {
-        unreachable!()
-    }
-    async fn clear(&self, _: &str, _: &str) -> Result<(), ControlError> {
-        unreachable!()
-    }
+    unused_commands!();
     async fn set(&self, id: &str, d: Desired, _: Option<u64>) -> Result<(), ControlError> {
         self.0
             .lock()
@@ -61,17 +35,6 @@ impl Downloads for Fake {
             .get_mut(id)
             .map(|x| x.1 = d)
             .ok_or(ControlError::NotFound)
-    }
-    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
-        unreachable!()
-    }
-    async fn remove(
-        &self,
-        _: &str,
-        _: Option<xd_core::files::Removal>,
-        _: Option<u64>,
-    ) -> Result<(), ControlError> {
-        unreachable!()
     }
     async fn get(&self, _: &str) -> Option<Snapshot> {
         None
@@ -84,6 +47,7 @@ impl Downloads for Fake {
     }
 }
 fn cx() -> (Context, Arc<Fake>, watch::Sender<serde_json::Value>) {
+    common::anchor();
     let (tx, rx) = watch::channel(serde_json::json!({}));
     let f = Arc::new(Fake::default());
     (
@@ -98,60 +62,6 @@ fn cx() -> (Context, Arc<Fake>, watch::Sender<serde_json::Value>) {
         tx,
     )
 }
-struct NoFiles;
-#[async_trait]
-impl xd_core::files::Files for NoFiles {
-    async fn create(
-        &self,
-        _: &xd_core::files::Place,
-        _: Option<u64>,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn open(
-        &self,
-        _: &xd_core::files::Place,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn publish(
-        &self,
-        _: &xd_core::files::Place,
-        _: &xd_core::files::Place,
-        _: xd_core::files::OnExisting,
-    ) -> Result<xd_core::files::Place, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn remove(
-        &self,
-        _: &xd_core::files::Place,
-        _: xd_core::files::Removal,
-    ) -> Result<(), Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn free(&self, _: &str) -> Result<u64, Failure> {
-        Ok(0)
-    }
-}
-struct NoSecrets;
-#[async_trait]
-impl Secrets for NoSecrets {
-    async fn open(&self, _: &str) -> Result<Secret, SecretError> {
-        Err(SecretError::Missing)
-    }
-    async fn put(&self, n: &str, _: Secret) -> Result<String, SecretError> {
-        Ok(n.into())
-    }
-    async fn remove(&self, _: &str) -> Result<(), SecretError> {
-        Ok(())
-    }
-}
-fn link(l: &str) -> Request {
-    Request {
-        link: l.into(),
-        ..Default::default()
-    }
-}
 struct Proto(&'static str, fn(&str) -> Fit);
 #[async_trait]
 impl Source for Proto {
@@ -162,7 +72,7 @@ impl Source for Proto {
         (self.1)(&r.link)
     }
     async fn probe(&self, r: &Request, _: &dyn Lane) -> Result<Probe, SourceError> {
-        if self.0 == "http" && !r.headers.iter().any(|h| h.0 == "cookie") {
+        if self.0 == "alpha" && !r.headers.iter().any(|h| h.0 == "cookie") {
             return Err(SourceError::AuthRequired);
         }
         Ok(Probe {
@@ -224,9 +134,9 @@ impl Module for M {
         (self.2)(&cx)
     }
 }
-fn http(_: &Context) -> Result<Contributions, ModuleError> {
+fn alpha(_: &Context) -> Result<Contributions, ModuleError> {
     Ok(Contributions {
-        sources: vec![Arc::new(Proto("http", |l| {
+        sources: vec![Arc::new(Proto("alpha", |l| {
             if l.starts_with("https://") {
                 Fit::Generic
             } else {
@@ -236,9 +146,9 @@ fn http(_: &Context) -> Result<Contributions, ModuleError> {
         ..Default::default()
     })
 }
-fn hls(_: &Context) -> Result<Contributions, ModuleError> {
+fn beta(_: &Context) -> Result<Contributions, ModuleError> {
     Ok(Contributions {
-        sources: vec![Arc::new(Proto("hls", |l| {
+        sources: vec![Arc::new(Proto("beta", |l| {
             if l.contains(".m3u8") {
                 Fit::Exact
             } else {
@@ -252,19 +162,21 @@ fn hls(_: &Context) -> Result<Contributions, ModuleError> {
 #[tokio::test]
 async fn best_fit_wins_in_any_order() {
     for flip in [false, true] {
-        let mut v: Vec<Arc<dyn Module>> =
-            vec![Arc::new(M("http", &[], http)), Arc::new(M("hls", &[], hls))];
+        let mut v: Vec<Arc<dyn Module>> = vec![
+            Arc::new(M("alpha", &[], alpha)),
+            Arc::new(M("beta", &[], beta)),
+        ];
         if flip {
             v.reverse();
         }
         let r = Registry::start(v, cx().0).await;
-        assert_eq!(r.source(&link("https://x/a.m3u8")).unwrap().id(), "hls");
-        assert_eq!(r.source(&link("https://x/a.iso")).unwrap().id(), "http");
+        assert_eq!(r.source(&link("https://x/a.m3u8")).unwrap().id(), "beta");
+        assert_eq!(r.source(&link("https://x/a.iso")).unwrap().id(), "alpha");
     }
 }
 #[tokio::test]
 async fn cookies_reach_the_source_and_mirrors_come_back() {
-    let r = Registry::start(vec![Arc::new(M("http", &[], http))], cx().0).await;
+    let r = Registry::start(vec![Arc::new(M("alpha", &[], alpha))], cx().0).await;
     let mut q = link("https://x/a.iso");
     let s = r.source(&q).unwrap();
     assert!(matches!(
@@ -282,8 +194,8 @@ async fn a_crashed_module_leaves_the_rest_running() {
     let v: Vec<Arc<dyn Module>> = vec![
         Arc::new(M("bad", &[], |_| panic!("boom"))),
         Arc::new(M("err", &[], |_| Err(ModuleError("no disk".into())))),
-        Arc::new(M("needs_bad", &["bad"], http)),
-        Arc::new(M("http", &[], http)),
+        Arc::new(M("needs_bad", &["bad"], alpha)),
+        Arc::new(M("alpha", &[], alpha)),
     ];
     let r = Registry::start(v, cx().0).await;
     assert_eq!(
@@ -337,19 +249,11 @@ impl Workspace for Count {
         self.0.fetch_add(d.len() as u64, Ordering::SeqCst);
         Ok(())
     }
-    async fn read_at(&self, _: usize, _: u64, _: u32) -> Result<Bytes, SourceError> {
-        unreachable!()
-    }
-    async fn finished(&self, _: usize) -> Result<(), SourceError> {
-        Ok(())
-    }
-    async fn save_state(&self, _: u32, _: Bytes) -> Result<(), SourceError> {
-        Ok(())
-    }
+    resting_workspace!();
 }
 #[tokio::test(start_paused = true)]
 async fn a_managed_source_obeys_limit_and_stop() {
-    let p = Proto("torrent", |_| Fit::Exact);
+    let p = Proto("gamma", |_| Fit::Exact);
     let ws = Count(AtomicU64::new(0));
     let (tx, rx) = watch::channel(false);
     let (q, lane) = (link("magnet:"), One(NoLane));
@@ -405,15 +309,15 @@ async fn two_equal_fits_are_refused_in_any_order() {
 }
 #[tokio::test]
 async fn no_fit_is_told() {
-    let r = Registry::start(vec![Arc::new(M("http", &[], http))], cx().0).await;
+    let r = Registry::start(vec![Arc::new(M("alpha", &[], alpha))], cx().0).await;
     assert_eq!(r.source(&link("gopher://x")).err(), Some(Choice::Nothing));
 }
 #[tokio::test]
 async fn a_module_may_be_listed_before_the_one_it_needs() {
     let r = Registry::start(
         vec![
-            Arc::new(M("child", &["parent"], hls)),
-            Arc::new(M("parent", &[], http)),
+            Arc::new(M("child", &["parent"], beta)),
+            Arc::new(M("parent", &[], alpha)),
         ],
         cx().0,
     )
@@ -424,23 +328,23 @@ async fn a_module_may_be_listed_before_the_one_it_needs() {
 async fn an_id_is_used_once() {
     let mut r = Registry::start(
         vec![
-            Arc::new(M("http", &[], http)),
-            Arc::new(M("http", &[], http)),
+            Arc::new(M("alpha", &[], alpha)),
+            Arc::new(M("alpha", &[], alpha)),
         ],
         cx().0,
     )
     .await;
-    assert_eq!(r.failed, [("http", "id is taken".to_string())]);
-    r.stop("http").await;
+    assert_eq!(r.failed, [("alpha", "id is taken".to_string())]);
+    r.stop("alpha").await;
     assert_eq!(r.adds().count(), 0);
 }
 #[tokio::test]
 async fn a_circle_of_needs_is_refused_and_the_rest_runs() {
     let r = Registry::start(
         vec![
-            Arc::new(M("a", &["b"], http)),
-            Arc::new(M("b", &["a"], http)),
-            Arc::new(M("http", &[], http)),
+            Arc::new(M("a", &["b"], alpha)),
+            Arc::new(M("b", &["a"], alpha)),
+            Arc::new(M("alpha", &[], alpha)),
         ],
         cx().0,
     )

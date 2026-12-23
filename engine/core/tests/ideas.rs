@@ -1,7 +1,11 @@
 //! The owner's new ideas, written as modules only. The core is frozen while these are added.
 #![cfg(test)]
+#[macro_use]
+mod common;
+
 use async_trait::async_trait;
 use bytes::Bytes;
+use common::{Free, NoFiles, NoLane, NoSecrets, One, link};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -10,31 +14,6 @@ use std::{
 use tokio::sync::{broadcast, watch};
 use xd_core::{control::*, lane::*, module::*, source::*, step::*};
 
-#[derive(Clone)]
-struct NoLane;
-struct One<T>(T);
-#[async_trait]
-impl<T: Lane + Clone + 'static> Lanes for One<T> {
-    fn allowed(&self) -> Vec<Arc<dyn Lane>> {
-        vec![Arc::new(self.0.clone())]
-    }
-    async fn changed(&self) {
-        std::future::pending().await
-    }
-}
-
-#[async_trait]
-impl Lane for NoLane {
-    fn id(&self) -> &str {
-        "none"
-    }
-    async fn lookup(&self, _: &str) -> Result<Option<Vec<std::net::IpAddr>>, LaneError> {
-        Err(LaneError::Refused)
-    }
-    async fn connect(&self, _: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        Err(LaneError::Refused)
-    }
-}
 /// A tiny stand-in for the core's service: asks every gate, then stores the download.
 #[derive(Default)]
 struct Core {
@@ -76,12 +55,7 @@ impl Downloads for Core {
         });
         Ok(id)
     }
-    async fn hold(&self, _: &str, _: Failure) -> Result<(), ControlError> {
-        unreachable!()
-    }
-    async fn clear(&self, _: &str, _: &str) -> Result<(), ControlError> {
-        unreachable!()
-    }
+    unused_commands!();
     async fn set(&self, id: &str, d: Desired, _: Option<u64>) -> Result<(), ControlError> {
         self.rows
             .lock()
@@ -96,17 +70,6 @@ impl Downloads for Core {
                 }
             })
             .ok_or(ControlError::NotFound)
-    }
-    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
-        unreachable!()
-    }
-    async fn remove(
-        &self,
-        _: &str,
-        _: Option<xd_core::files::Removal>,
-        _: Option<u64>,
-    ) -> Result<(), ControlError> {
-        unreachable!()
     }
     async fn get(&self, id: &str) -> Option<Snapshot> {
         self.rows
@@ -124,6 +87,7 @@ impl Downloads for Core {
     }
 }
 fn cx(core: &Arc<Core>) -> Context {
+    common::anchor();
     Context {
         events: Events(broadcast::channel(64).0),
         downloads: core.clone(),
@@ -132,72 +96,17 @@ fn cx(core: &Arc<Core>) -> Context {
         settings: watch::channel(json!({})).1,
     }
 }
-struct NoFiles;
-#[async_trait]
-impl xd_core::files::Files for NoFiles {
-    async fn create(
-        &self,
-        _: &xd_core::files::Place,
-        _: Option<u64>,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn open(
-        &self,
-        _: &xd_core::files::Place,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn publish(
-        &self,
-        _: &xd_core::files::Place,
-        _: &xd_core::files::Place,
-        _: xd_core::files::OnExisting,
-    ) -> Result<xd_core::files::Place, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn remove(
-        &self,
-        _: &xd_core::files::Place,
-        _: xd_core::files::Removal,
-    ) -> Result<(), Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn free(&self, _: &str) -> Result<u64, Failure> {
-        Ok(0)
-    }
-}
-struct NoSecrets;
-#[async_trait]
-impl Secrets for NoSecrets {
-    async fn open(&self, _: &str) -> Result<Secret, SecretError> {
-        Err(SecretError::Missing)
-    }
-    async fn put(&self, n: &str, _: Secret) -> Result<String, SecretError> {
-        Ok(n.into())
-    }
-    async fn remove(&self, _: &str) -> Result<(), SecretError> {
-        Ok(())
-    }
-}
 fn new(request: Request) -> New {
     New {
         request,
         ..Default::default()
     }
 }
-fn link(l: &str) -> Request {
-    Request {
-        link: l.into(),
-        ..Default::default()
-    }
-}
-
-struct Http;
+struct Alpha;
 #[async_trait]
-impl Source for Http {
+impl Source for Alpha {
     fn id(&self) -> &str {
-        "http"
+        "alpha"
     }
     fn fit(&self, r: &Request) -> Fit {
         if r.link.starts_with("https://") {
@@ -215,16 +124,16 @@ impl Source for Http {
 }
 // ---- idea 1: a satellite fetches the whole file and sends it to the master ----
 type Disk = Arc<Mutex<Option<Bytes>>>;
-struct ViaSatellite {
-    satellite: Disk,
+struct Zeta {
+    zeta: Disk,
 }
 #[async_trait]
-impl Source for ViaSatellite {
+impl Source for Zeta {
     fn id(&self) -> &str {
-        "satellite"
+        "zeta"
     }
     fn fit(&self, r: &Request) -> Fit {
-        if r.options.contains_key("satellite") {
+        if r.options.contains_key("zeta") {
             Fit::Exact
         } else {
             Fit::No
@@ -241,10 +150,10 @@ impl Source for ViaSatellite {
     }
 }
 #[async_trait]
-impl ManagedSource for ViaSatellite {
+impl ManagedSource for Zeta {
     async fn run(&self, _: &Request, _: &dyn Lanes, cx: Managed<'_>) -> Result<(), SourceError> {
         let file = self
-            .satellite
+            .zeta
             .lock()
             .unwrap()
             .clone()
@@ -253,7 +162,7 @@ impl ManagedSource for ViaSatellite {
             })?;
         cx.budget.take(file.len() as u32).await;
         cx.ws.write_at(0, 0, file).await?;
-        *self.satellite.lock().unwrap() = None;
+        *self.zeta.lock().unwrap() = None;
         Ok(())
     }
 }
@@ -275,13 +184,6 @@ impl Module for M {
         Ok((self.1)(&c))
     }
 }
-struct Free;
-#[async_trait]
-impl Budget for Free {
-    async fn take(&self, w: u32) -> u32 {
-        w
-    }
-}
 #[derive(Default)]
 struct Master(Mutex<Vec<u8>>);
 #[async_trait]
@@ -290,15 +192,7 @@ impl Workspace for Master {
         self.0.lock().unwrap().extend(&d);
         Ok(())
     }
-    async fn read_at(&self, _: usize, _: u64, _: u32) -> Result<Bytes, SourceError> {
-        unreachable!()
-    }
-    async fn finished(&self, _: usize) -> Result<(), SourceError> {
-        Ok(())
-    }
-    async fn save_state(&self, _: u32, _: Bytes) -> Result<(), SourceError> {
-        Ok(())
-    }
+    resting_workspace!();
 }
 
 #[tokio::test]
@@ -309,18 +203,16 @@ async fn idea1_satellite_fetches_then_master_stores() {
     let r = Registry::start(
         vec![
             Arc::new(M(
-                "http",
+                "alpha",
                 Box::new(|_| Contributions {
-                    sources: vec![Arc::new(Http)],
+                    sources: vec![Arc::new(Alpha)],
                     ..Default::default()
                 }),
             )),
             Arc::new(M(
-                "satellite",
+                "zeta",
                 Box::new(move |_| Contributions {
-                    sources: vec![Arc::new(ViaSatellite {
-                        satellite: d.clone(),
-                    })],
+                    sources: vec![Arc::new(Zeta { zeta: d.clone() })],
                     ..Default::default()
                 }),
             )),
@@ -329,10 +221,10 @@ async fn idea1_satellite_fetches_then_master_stores() {
     )
     .await;
     let mut q = link("https://x/app.exe");
-    assert_eq!(r.source(&q).unwrap().id(), "http");
-    q.options.insert("satellite".into(), json!({"node": "nas"}));
+    assert_eq!(r.source(&q).unwrap().id(), "alpha");
+    q.options.insert("zeta".into(), json!({"node": "nas"}));
     let s = r.source(&q).unwrap();
-    assert_eq!(s.id(), "satellite");
+    assert_eq!(s.id(), "zeta");
     let (m, (_t, rx)) = (Master::default(), watch::channel(false));
     let Transfer::Managed(t) = s.transfer() else {
         panic!()
@@ -353,14 +245,14 @@ async fn idea1_satellite_fetches_then_master_stores() {
     assert!(disk.lock().unwrap().is_none());
 }
 // ---- idea 2: the master is off; the satellite downloads alone and forwards later ----
-struct Forward {
+struct Eta {
     master_on: Arc<Mutex<bool>>,
     sent: Arc<Mutex<Vec<PathBuf>>>,
 }
 #[async_trait]
-impl Step for Forward {
+impl Step for Eta {
     fn id(&self) -> &str {
-        "forward"
+        "eta"
     }
     async fn run(
         &self,
@@ -381,7 +273,7 @@ impl Step for Forward {
 #[tokio::test]
 async fn idea2_forward_waits_for_the_master() {
     let (on, sent) = (Arc::new(Mutex::new(false)), Arc::new(Mutex::new(vec![])));
-    let s = Forward {
+    let s = Eta {
         master_on: on.clone(),
         sent: sent.clone(),
     };
