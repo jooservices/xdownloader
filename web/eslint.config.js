@@ -3,7 +3,7 @@ const layers = require("./eslint-layers");
 
 module.exports = tseslint.config(
   {
-    ignores: ["**/node_modules/**", "**/dist/**"],
+    ignores: ["**/node_modules/**", "**/dist/**", "api-client/schema.ts"],
   },
   {
     files: ["**/*.{ts,tsx}"],

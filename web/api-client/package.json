@@ -4,10 +4,15 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "node -e \"process.exit(0)\"",
-    "test": "vitest run --passWithNoTests"
+    "build": "tsc --build --noEmit",
+    "test": "vitest run --coverage"
   },
   "devDependencies": {
+    "@vitest/coverage-v8": "5.1.2",
+    "openapi-typescript": "7.13.0",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
   }
 }

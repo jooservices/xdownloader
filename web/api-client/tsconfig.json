@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": ".",
+    "allowImportingTsExtensions": true
+  },
+  "include": ["index.ts", "schema.ts"]
+}
