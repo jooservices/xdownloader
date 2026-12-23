@@ -177,6 +177,23 @@
       "requiresServices": []
     },
     {
+      "name": "arch",
+      "group": "static",
+      "order": 1,
+      "cmd": "bash tools/gates/arch.sh",
+      "changedCmd": "bash tools/gates/arch.sh",
+      "cwd": ".",
+      "when": [
+        "**/*.rs",
+        "**/Cargo.toml",
+        "Cargo.lock",
+        "tools/gates/arch.sh"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 30,
+      "requiresServices": []
+    },
+    {
       "name": "unit",
       "group": "test",
       "order": 2,

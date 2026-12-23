@@ -16,6 +16,7 @@ members = [
     "engine/platform/secrets",
     "engine/runtime",
     "engine/sources/http",
+    "tools/arch-check",
 ]
 
 [workspace.package]
