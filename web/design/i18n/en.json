@@ -1,3 +1,7 @@
 {
-  "list.empty": "No files yet"
+  "list.empty": "No files yet",
+  "design.close": "Close",
+  "design.edit": "Edit",
+  "design.actions": "Actions",
+  "design.select_all": "Select all"
 }

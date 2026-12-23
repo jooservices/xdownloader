@@ -8,5 +8,5 @@
     "resolveJsonModule": true,
     "jsx": "react-jsx"
   },
-  "include": ["theme.ts", "i18n/index.ts", "i18n/check.ts", "i18n/*.json"]
+  "include": ["theme.ts", "i18n/index.ts", "i18n/check.ts", "i18n/*.json", "kit.tsx", "Message.tsx", "IconAction.tsx", "kit.test.tsx", "test-setup.ts", "css.d.ts"]
 }
