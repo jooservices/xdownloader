@@ -141,3 +141,169 @@ fn test_missing_root_is_an_error() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).starts_with("arch-check: "));
 }
+
+fn run_in(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xd-arch-check"))
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn run_with_path(root: &Path, path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_xd-arch-check"))
+        .arg(root)
+        .env("PATH", path)
+        .output()
+        .unwrap()
+}
+
+fn append(root: &Path, folder: &str, text: &str) {
+    let manifest = root.join(folder).join("Cargo.toml");
+    let old = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, format!("{old}{text}")).unwrap();
+}
+
+#[test]
+fn test_without_an_argument_the_current_folder_is_checked() {
+    let root = scratch("default", &[("engine/core", "core", &[])]);
+    let output = run_in(&root);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "arch-check: ok\n");
+}
+
+#[test]
+fn test_crate_in_an_unknown_folder_is_reported() {
+    let root = scratch("unknown", &[("misc/odd", "odd", &[])]);
+    let output = run(&root);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "misc/odd: unknown folder\n");
+}
+
+#[test]
+fn test_every_folder_has_its_layer_and_test_kit_is_allowed_for_dev_only() {
+    let root = scratch(
+        "layers",
+        &[
+            ("engine/core", "core", &[]),
+            ("engine/kits/test-kit", "test-kit", &[]),
+            ("engine/kits/api-kit", "api-kit", &[]),
+            (
+                "engine/kits/net-kit",
+                "net-kit",
+                &[("test-kit", "engine/kits/test-kit")],
+            ),
+            (
+                "engine/kits/store-kit",
+                "store-kit",
+                &[("core", "engine/core")],
+            ),
+            ("engine/platform/files", "files", &[]),
+            ("engine/sources/http", "http", &[]),
+            ("engine/lanes/direct", "direct-lane", &[]),
+            ("engine/steps/scan", "scan", &[]),
+            ("engine/features/search", "search", &[]),
+            ("engine/plugin-host", "plugin-host", &[]),
+            (
+                "engine/runtime",
+                "runtime",
+                &[("http", "engine/sources/http")],
+            ),
+            ("apps/daemon", "daemon", &[("runtime", "engine/runtime")]),
+            ("apps/cli", "cli", &[]),
+        ],
+    );
+    let dev = "\n[dev-dependencies]\ntest-kit = { path = \"../kits/test-kit\" }\napi-kit = { path = \"../kits/api-kit\" }\n";
+    append(&root, "engine/core", dev);
+    let output = run(&root);
+    assert_eq!(output.status.code(), Some(1));
+    let mut lines: Vec<String> = stdout(&output).lines().map(str::to_string).collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "core -> kits/api-kit: a core must not use a kit",
+            "kits/net-kit -> kits/test-kit: a kit must not use a kit",
+        ]
+    );
+}
+
+#[test]
+fn test_cargo_that_cannot_run_is_reported() {
+    let root = scratch("nocargo", &[("engine/core", "core", &[])]);
+    let empty = root.join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    let output = run_with_path(&root, &empty);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("arch-check: cannot run cargo"));
+}
+
+#[test]
+fn test_cargo_that_fails_is_reported() {
+    let root = scratch("nomanifest", &[]);
+    fs::remove_file(root.join("Cargo.toml")).unwrap();
+    let output = run(&root);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("metadata failed"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cargo_that_prints_no_json_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("badjson", &[("engine/core", "core", &[])]);
+    let bin = root.join("fake-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("cargo");
+    fs::write(&script, "#!/bin/sh\necho nope\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run_with_path(&root, &bin);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("arch-check: bad metadata"));
+}
+
+/// One core file with every kind of text the reader skips; only three lines count.
+const READER: &str = r####"// torrent
+/// torrent
+/* a /* torrent */
+torrent */ fn a() {}
+let s = "torrent \" torrent"; let b = b"torrent"; let c = c"torrent";
+let d = r"torrent"; let e = r#"a "torrent" b"#; let f = br#"torrent"#; let g = cr"torrent";
+let h = r##"x "# torrent
+"##;
+let i = 'x'; let j = '\''; let k = b'z'; let l = '\n';
+let n = 0xff + 1_000u64 + 1e5; let m = a / b * c;
+let r#torrent = 1; let brr = r + c;
+fn f<'torrent>(a: &'torrent str) {}
+fn start_torrent() {}
+"####;
+
+#[test]
+fn test_reader_skips_comments_text_and_numbers_in_the_core() {
+    let root = scratch(
+        "reader",
+        &[
+            ("engine/core", "core", &[]),
+            ("engine/sources/torrent", "torrent", &[]),
+        ],
+    );
+    fs::create_dir_all(root.join("engine/core/src/deep")).unwrap();
+    fs::write(root.join("engine/sources/readme.txt"), "x").unwrap();
+    fs::write(root.join("engine/core/src/notes.txt"), "torrent").unwrap();
+    fs::write(root.join("engine/core/src/deep/reader.rs"), READER).unwrap();
+    for (file, text) in [
+        ("block.rs", "/* torrent"),
+        ("line.rs", "// torrent"),
+        ("inner.rs", "/* a / b * c */ fn a() {}"),
+        ("string.rs", "let a = \"torrent"),
+        ("raw.rs", "let a = r#\"torrent"),
+        ("quote.rs", "let a = '\\"),
+    ] {
+        fs::write(root.join("engine/core/src").join(file), text).unwrap();
+    }
+    let output = run(&root);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "src/deep/reader.rs:11 torrent\nsrc/deep/reader.rs:12 torrent\nsrc/deep/reader.rs:13 torrent\n"
+    );
+}

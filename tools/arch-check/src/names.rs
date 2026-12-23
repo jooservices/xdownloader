@@ -309,6 +309,12 @@ mod tests {
     }
 
     #[test]
+    fn test_slash_and_star_inside_a_block_comment_do_not_end_it() {
+        let source = "/* a / b * c torrent */ fn torrent() {}";
+        assert_eq!(lines(source, &["torrent"]).len(), 1);
+    }
+
+    #[test]
     fn test_unterminated_block_comment_ends_at_the_end() {
         assert!(lines("/* torrent", &["torrent"]).is_empty());
     }
