@@ -1,0 +1,9 @@
+{
+  "name": "@xdownloader/eslint-layers",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "build": "node --check index.js",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include=index.js"
+  }
+}
