@@ -1,0 +1,174 @@
+//! The engine started and stopped in the process of the test.
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use xd_core::control::Stop;
+use xd_runtime::{EngineFile, Options, StartError, acquire, run};
+
+fn options(home: &Path, port: u16) -> Options {
+    Options {
+        home: home.to_path_buf(),
+        port,
+        open_browser: false,
+    }
+}
+
+async fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn stop() -> (watch::Sender<bool>, Stop) {
+    let (tx, rx) = watch::channel(false);
+    (tx, Stop(rx))
+}
+
+async fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timeout: {what}");
+}
+
+async fn get(port: u16, path: &str) -> String {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+async fn failure(home: &Path, port: u16) -> StartError {
+    let (_tx, stop) = stop();
+    run(options(home, port), stop).await.unwrap_err()
+}
+
+#[tokio::test]
+async fn it_runs_writes_engine_json_and_stops_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port().await;
+    let (tx, stop) = stop();
+    let mut opened = options(dir.path(), port);
+    opened.open_browser = true;
+    let engine = tokio::spawn(run(opened, stop));
+    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    let file = EngineFile::read(dir.path()).unwrap();
+    assert_eq!((file.port, file.pid), (port, std::process::id()));
+    assert!(get(port, "/nothing").await.starts_with("HTTP/1.1 404"));
+    assert!(dir.path().join("engine.db").is_file());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("engine.key"))
+            .unwrap()
+            .len(),
+        64
+    );
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+    assert!(EngineFile::read(dir.path()).is_none());
+    let log = std::fs::read_to_string(dir.path().join("logs/engine.log")).unwrap();
+    assert!(log.contains("engine started") && log.contains("engine stopped"));
+    assert!(log.contains("os.unsupported"));
+    acquire(dir.path()).unwrap();
+}
+
+#[tokio::test]
+async fn a_second_engine_is_refused_with_the_port_of_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port().await;
+    let (tx, stop) = stop();
+    let first = tokio::spawn(run(options(dir.path(), port), stop));
+    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    match failure(dir.path(), port).await {
+        StartError::AlreadyRunning { port: seen } => assert_eq!(seen, port),
+        other => panic!("{other}"),
+    }
+    tx.send(true).unwrap();
+    first.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_lock_without_engine_json_reports_port_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let _held = acquire(dir.path()).unwrap();
+    assert!(matches!(
+        acquire(dir.path()),
+        Err(StartError::AlreadyRunning { port: 0 })
+    ));
+}
+
+#[tokio::test]
+async fn a_taken_port_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    assert!(matches!(
+        failure(dir.path(), port).await,
+        StartError::PortTaken
+    ));
+}
+
+#[tokio::test]
+async fn a_stale_engine_json_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("engine.json"), "{").unwrap();
+    let port = free_port().await;
+    let (tx, stop) = stop();
+    let engine = tokio::spawn(run(options(dir.path(), port), stop));
+    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn things_that_cannot_be_made_are_start_errors() {
+    for blocker in ["logs", "engine.key", "engine.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().join(blocker);
+        if blocker == "logs" {
+            std::fs::write(&place, "x").unwrap();
+        } else {
+            std::fs::create_dir(&place).unwrap();
+        }
+        let error = failure(dir.path(), free_port().await).await;
+        assert!(matches!(error, StartError::Key(_)), "{blocker}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_home_that_is_a_file_is_a_start_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f");
+    std::fs::write(&file, "x").unwrap();
+    assert!(matches!(
+        failure(&file.join("home"), 17480).await,
+        StartError::Store(_)
+    ));
+    assert!(acquire(&file.join("home")).is_err());
+}
+
+#[tokio::test]
+async fn a_database_that_is_not_one_is_a_start_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("engine.db"),
+        "this is not sqlite at all, just text",
+    )
+    .unwrap();
+    let error = failure(dir.path(), free_port().await).await;
+    assert!(matches!(error, StartError::Store(_)), "{error}");
+    assert_eq!(error.exit_code(), 1);
+}
+
+#[tokio::test]
+async fn a_lock_file_that_cannot_be_opened_is_a_start_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("engine.lock")).unwrap();
+    assert!(matches!(acquire(dir.path()), Err(StartError::Store(_))));
+}

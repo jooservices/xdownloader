@@ -1077,6 +1077,18 @@ version = "0.1.0"
 [[package]]
 name = "xd-runtime"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "xd-api-kit",
+ "xd-core",
+ "xd-platform-os",
+ "xd-store-kit",
+]
 
 [[package]]
 name = "xd-source-http"
@@ -1108,6 +1120,12 @@ version = "0.1.0"
 [[package]]
 name = "xdownloader"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "xd-runtime",
+]
 
 [[package]]
 name = "yaml_serde"
