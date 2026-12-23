@@ -25,9 +25,9 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace('\\', "/")
 }
 
-const FULL_LCOV: &str = "SF:/w/src/a.rs\nFN:3,run\nFNDA:2,run\nDA:3,2\nDA:4,2\nend_of_record\n";
+const FULL_LCOV: &str = "SF:w/src/a.rs\nFN:3,run\nFNDA:2,run\nDA:3,2\nDA:4,2\nend_of_record\n";
 const FULL_JSON: &str =
-    r#"{"data":[{"files":[{"filename":"/w/src/a.rs","branches":[[5,8,5,15,1,2,0,0,4]]}]}]}"#;
+    r#"{"data":[{"files":[{"filename":"w/src/a.rs","branches":[[5,8,5,15,1,2,0,0,4]]}]}]}"#;
 
 #[test]
 fn test_full_coverage_ends_with_0() {
@@ -45,12 +45,12 @@ fn test_line_ac1_unreached_return_names_file_and_line() {
     let lcov = write(
         &dir,
         "l.lcov",
-        "SF:/w/src/a.rs\nDA:3,2\nDA:4,0\nend_of_record\n",
+        "SF:w/src/a.rs\nDA:3,2\nDA:4,0\nend_of_record\n",
     );
     let json = write(&dir, "b.json", FULL_JSON);
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stdout).contains("/w/src/a.rs:4: line not run"));
+    assert!(text(&out.stdout).contains("w/src/a.rs:4: line not run"));
 }
 
 #[test]
@@ -60,11 +60,11 @@ fn test_branch_ac2_only_true_side_names_condition_line() {
     let json = write(
         &dir,
         "b.json",
-        r#"{"data":[{"files":[{"filename":"/w/src/a.rs","branches":[[5,8,5,15,3,0,0,0,4]]}]}]}"#,
+        r#"{"data":[{"files":[{"filename":"w/src/a.rs","branches":[[5,8,5,15,3,0,0,0,4]]}]}]}"#,
     );
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stdout).contains("/w/src/a.rs:5: branch false side not run"));
+    assert!(text(&out.stdout).contains("w/src/a.rs:5: branch false side not run"));
 }
 
 #[test]
@@ -74,11 +74,11 @@ fn test_branch_true_side_missing() {
     let json = write(
         &dir,
         "b.json",
-        r#"{"data":[{"files":[{"filename":"/w/src/a.rs","branches":[[5,8,5,15,0,3,0,0,4]]}]}]}"#,
+        r#"{"data":[{"files":[{"filename":"w/src/a.rs","branches":[[5,8,5,15,0,3,0,0,4]]}]}]}"#,
     );
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stdout).contains("/w/src/a.rs:5: branch true side not run"));
+    assert!(text(&out.stdout).contains("w/src/a.rs:5: branch true side not run"));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn test_lower_limit_accepts_a_small_gap() {
     let lcov = write(
         &dir,
         "l.lcov",
-        "SF:/w/src/a.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nend_of_record\n",
+        "SF:w/src/a.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,0\nend_of_record\n",
     );
     let json = write(&dir, "b.json", FULL_JSON);
     assert_eq!(run(&[&lcov, &json, "--min", "75"]).status.code(), Some(0));
@@ -148,7 +148,7 @@ fn test_usage_and_input_errors_end_with_2() {
 
 fn function(name: &str, count: u32, line: u32, column: u32) -> String {
     format!(
-        r#"{{"name":"{name}","count":{count},"filenames":["/w/src/a.rs"],"regions":[[{line},{column},{line},40,{count},0,0,0]]}}"#
+        r#"{{"name":"{name}","count":{count},"filenames":["w/src/a.rs"],"regions":[[{line},{column},{line},40,{count},0,0,0]]}}"#
     )
 }
 
@@ -161,7 +161,7 @@ fn functions_json(copies: &[String]) -> String {
 
 fn branch_json(copies: &[&str]) -> String {
     format!(
-        r#"{{"data":[{{"files":[{{"filename":"/w/src/a.rs","branches":[{}]}}],"functions":[]}}]}}"#,
+        r#"{{"data":[{{"files":[{{"filename":"w/src/a.rs","branches":[{}]}}],"functions":[]}}]}}"#,
         copies.join(",")
     )
 }
@@ -177,7 +177,7 @@ fn test_function_never_called_names_file_and_line() {
     );
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stdout).contains("/w/src/a.rs:7: function idle not run"));
+    assert!(text(&out.stdout).contains("w/src/a.rs:7: function idle not run"));
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn test_function_name_is_readable() {
         &functions_json(&[function(mangled, 0, 7, 1)]),
     );
     let out = run(&[&lcov, &json, "--min", "100"]);
-    assert!(text(&out.stdout).contains("/w/src/a.rs:7: function coverage_check::main not run"));
+    assert!(text(&out.stdout).contains("w/src/a.rs:7: function coverage_check::main not run"));
 }
 
 #[test]
@@ -277,9 +277,56 @@ fn test_two_conditions_on_one_line_are_kept_apart() {
 fn test_function_without_source_region_is_not_counted() {
     let dir = scratch("function-no-region");
     let lcov = write(&dir, "l.lcov", FULL_LCOV);
-    let ghost = r#"{"name":"g","count":0,"filenames":["/w/src/a.rs"],"regions":[]}"#;
+    let ghost = r#"{"name":"g","count":0,"filenames":["w/src/a.rs"],"regions":[]}"#;
     let json = write(&dir, "b.json", &functions_json(&[ghost.to_string()]));
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert_eq!(out.status.code(), Some(0));
     assert!(text(&out.stdout).contains("functions 100.00% (0 of 0 run)"));
+}
+
+const GAPS_UNDER_TESTS: &str = "SF:w/tests/common/mod.rs\nDA:3,0\nend_of_record\n";
+
+#[test]
+fn test_gaps_outside_src_are_not_reported() {
+    let dir = scratch("outside-src");
+    let lcov = write(&dir, "l.lcov", GAPS_UNDER_TESTS);
+    let json = write(
+        &dir,
+        "b.json",
+        r#"{"data":[{"files":[{"filename":"w/tests/common/mod.rs","branches":[[5,8,5,15,0,0,0,0,4]]}],"functions":[{"name":"double","count":0,"filenames":["w/tests/common/mod.rs"],"regions":[[7,1,7,40,0,0,0,0]]}]}]}"#,
+    );
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(0));
+    let shown = text(&out.stdout);
+    assert!(shown.contains("lines 100.00% (0 of 0 run)"));
+    assert!(shown.contains("functions 100.00% (0 of 0 run)"));
+    assert!(shown.contains("branches 100.00% (0 of 0 run)"));
+}
+
+#[test]
+fn test_gap_in_src_is_found_next_to_ignored_gap_under_tests() {
+    let dir = scratch("src-and-tests");
+    let lcov = write(
+        &dir,
+        "l.lcov",
+        &format!("{GAPS_UNDER_TESTS}SF:w/src/a.rs\nDA:4,0\nend_of_record\n"),
+    );
+    let json = write(&dir, "b.json", FULL_JSON);
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    let shown = text(&out.stdout);
+    assert!(shown.contains("w/src/a.rs:4: line not run"));
+    assert!(!shown.contains("tests/"));
+}
+
+#[test]
+fn test_sources_of_other_packages_are_not_measured() {
+    let dir = scratch("registry");
+    let lcov = write(
+        &dir,
+        "l.lcov",
+        "SF:/home/u/.cargo/registry/src/x/lib.rs\nDA:3,0\nend_of_record\n",
+    );
+    let json = write(&dir, "b.json", r#"{"data":[]}"#);
+    assert_eq!(run(&[&lcov, &json, "--min", "100"]).status.code(), Some(0));
 }

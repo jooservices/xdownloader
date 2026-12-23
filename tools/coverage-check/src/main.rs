@@ -58,6 +58,13 @@ fn show_path(file: &str) -> String {
         .replace('\\', "/")
 }
 
+/// The limit applies to production code only: a file inside the workspace (its path is
+/// relative to the working folder) that has a `src` folder in its path. Test folders,
+/// test doubles and the sources of other packages are not measured.
+fn measured(shown: &str) -> bool {
+    !Path::new(shown).is_absolute() && shown.split('/').any(|part| part == "src")
+}
+
 fn parse_lcov(text: &str) -> Report {
     let mut lines = Report::default();
     let mut file = String::new();
@@ -73,6 +80,9 @@ fn parse_lcov(text: &str) -> Report {
 }
 
 fn count_line(lines: &mut Report, file: &str, value: &str) {
+    if !measured(file) {
+        return;
+    }
     let mut parts = value.split(',');
     let (line, hits) = (parts.next().unwrap_or("0"), parts.next().unwrap_or("0"));
     lines.total += 1;
@@ -96,6 +106,9 @@ fn parse_functions(json: &Value) -> Report {
     let mut seen: BTreeMap<(String, u64, u64), (String, bool)> = BTreeMap::new();
     for function in items(&json["data"]).flat_map(|data| items(&data["functions"])) {
         let file = show_path(function["filenames"][0].as_str().unwrap_or(""));
+        if !measured(&file) {
+            continue;
+        }
         let Some(start) = items(&function["regions"]).next() else {
             continue; // compiler-made closure: no source text, nothing to run
         };
@@ -123,6 +136,9 @@ fn parse_branches(json: &Value) -> Report {
     let mut seen: BTreeMap<(String, [u64; 4]), [bool; 2]> = BTreeMap::new();
     for file in items(&json["data"]).flat_map(|data| items(&data["files"])) {
         let name = show_path(file["filename"].as_str().unwrap_or(""));
+        if !measured(&name) {
+            continue;
+        }
         for branch in items(&file["branches"]) {
             let key = (name.clone(), [0, 1, 2, 3].map(|i| number(&branch[i])));
             let sides = seen.entry(key).or_insert([false; 2]);

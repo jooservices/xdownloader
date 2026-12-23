@@ -5,6 +5,9 @@
 # coverage-check merges functions by source location (file, start line, start column) and
 # branches by (file, start and end of the condition) across all copies: a function or a branch
 # side counts as run when ANY copy ran it. One that no copy runs fails and is named file:line.
+# The limit applies to production code only: coverage-check measures the files of the workspace
+# that have a src folder in their path (*/src/*); tests/ folders, test doubles and the sources
+# of other packages are not measured. One rule for all, no per-file ignores.
 # This is a counting fix; the limit stays 100%.
 # The same file runs on a developer machine and in CI. Exit 1 when a gap exists.
 set -euo pipefail
