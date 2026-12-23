@@ -1,1 +1,368 @@
 //! Assembly of the engine: the only place that names the modules.
+mod home;
+mod lock;
+mod log;
+mod unready;
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, watch};
+use xd_api_kit::ApiState;
+use xd_core::control::Events;
+pub use xd_core::control::Stop;
+use xd_core::module::{Context, Module, Registry};
+use xd_platform_os::Os;
+use xd_store_kit::StoreError;
+
+pub use home::{Env, Host, download_dir, home_dir, show};
+pub use lock::{LockFile, acquire};
+pub use log::{Log, scrub};
+
+/// The last port that is tried.
+pub const LAST_PORT: u16 = 17489;
+
+/// How the engine starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// The home folder.
+    pub home: PathBuf,
+    /// The first port to try; the next free one up to 17489 is used.
+    pub port: u16,
+    /// Open the Web UI in the browser when the engine is up.
+    pub open_browser: bool,
+}
+
+/// Why the engine did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Another engine holds the lock; `port` is 0 while it has not written `engine.json`.
+    AlreadyRunning {
+        /// The port of the other engine.
+        port: u16,
+    },
+    /// No port from the first one to 17489 is free.
+    PortTaken,
+    /// The database cannot be used.
+    Store(StoreError),
+    /// The key of the computer cannot be read or made.
+    Key(io::Error),
+}
+
+impl StartError {
+    /// The exit code of the program: 3 already running, 4 `store.newer`, 1 everything else.
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::AlreadyRunning { .. } => 3,
+            Self::Store(StoreError::Newer { .. }) => 4,
+            _ => 1,
+        }
+    }
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyRunning { port: 0 } => write!(f, "xDownloader is already running"),
+            Self::AlreadyRunning { port } => {
+                write!(f, "xDownloader is already running on port {port}")
+            }
+            Self::PortTaken => write!(f, "no port from 17480 to {LAST_PORT} is free"),
+            Self::Store(e) => write!(f, "the database cannot be used: {e}"),
+            Self::Key(e) => write!(f, "the key of the computer cannot be used: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// `engine.json` in the home folder: written after the port is open, removed on a clean stop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineFile {
+    /// The port on 127.0.0.1.
+    pub port: u16,
+    /// The process id.
+    pub pid: u32,
+    /// The version of the engine.
+    pub version: String,
+}
+
+impl EngineFile {
+    const NAME: &'static str = "engine.json";
+
+    /// Reads it; `None` when it is missing or damaged.
+    #[must_use]
+    pub fn read(home: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(home.join(Self::NAME)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn write(&self, home: &Path) -> io::Result<()> {
+        let text = serde_json::to_string(self).unwrap_or_default();
+        std::fs::write(home.join(Self::NAME), text)
+    }
+
+    fn remove(home: &Path) {
+        let _ = std::fs::remove_file(home.join(Self::NAME));
+    }
+}
+
+/// The address of the Web UI of an engine.
+#[must_use]
+pub fn address(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/")
+}
+
+/// Opens the Web UI with the program of the system.
+///
+/// # Errors
+/// The code of the failure of the system, for example `os.unsupported`.
+pub fn open_browser(os: &dyn Os, port: u16) -> Result<(), String> {
+    os.open(Path::new(&address(port))).map_err(|f| f.code)
+}
+
+/// The adapter of the computer this program runs on.
+#[must_use]
+pub fn system_os() -> Box<dyn Os> {
+    xd_platform_os::system()
+}
+
+/// The modules of the engine; a new module is one line here.
+fn modules() -> Vec<Arc<dyn Module>> {
+    Vec::new()
+}
+
+// 32 bytes from the keys that the system gives every `RandomState` when the process starts.
+fn new_key() -> String {
+    (0..4)
+        .map(|n| {
+            let mut hash = RandomState::new().build_hasher();
+            hash.write_u8(n);
+            format!("{:016x}", hash.finish())
+        })
+        .collect()
+}
+
+fn key(home: &Path) -> Result<(), StartError> {
+    let path = home.join("engine.key");
+    if path.is_file() {
+        return Ok(());
+    }
+    std::fs::write(path, new_key()).map_err(StartError::Key)
+}
+
+async fn bind(first: u16) -> Result<(TcpListener, u16), StartError> {
+    for port in first..=LAST_PORT.max(first) {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return Ok((listener, port));
+        }
+    }
+    Err(StartError::PortTaken)
+}
+
+fn context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
+    let (settings_tx, settings) = watch::channel(serde_json::Value::Null);
+    let cx = Context {
+        events: events.clone(),
+        downloads: Arc::new(unready::NoDownloads),
+        secrets: Arc::new(unready::NoSecrets),
+        files: Arc::new(unready::NoFiles),
+        settings,
+    };
+    (cx, settings_tx)
+}
+
+/// Runs the engine until `stop` fires: lock, database, modules, port, `engine.json`; on stop the
+/// workers end, the marks are saved and `engine.json` is removed.
+///
+/// # Errors
+/// Why it could not start; see [`StartError`].
+pub async fn run(options: Options, stop: Stop) -> Result<(), StartError> {
+    serve(options, stop, modules()).await
+}
+
+async fn serve(
+    options: Options,
+    mut stop: Stop,
+    all: Vec<Arc<dyn Module>>,
+) -> Result<(), StartError> {
+    let _lock = acquire(&options.home)?;
+    EngineFile::remove(&options.home);
+    let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
+    key(&options.home)?;
+    let pool = xd_store_kit::open(&options.home.join("engine.db"))
+        .await
+        .map_err(StartError::Store)?;
+    xd_store_kit::prepare(&pool)
+        .await
+        .map_err(StartError::Store)?;
+    let events = Events(broadcast::channel(256).0);
+    let (cx, _settings) = context(&events);
+    let ids: Vec<_> = all.iter().map(|m| m.manifest().id).collect();
+    let mut registry = Registry::start(all, cx.clone()).await;
+    let state = ApiState {
+        downloads: cx.downloads,
+        pool,
+        events,
+    };
+    let (router, _) = xd_api_kit::assemble(Vec::new(), state);
+    let (listener, port) = bind(options.port).await?;
+    let engine = EngineFile {
+        port,
+        pid: std::process::id(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    engine.write(&options.home).map_err(StartError::Key)?;
+    log.write("info", "engine started", &[("port", &port.to_string())]);
+    if options.open_browser {
+        report(&log, open_browser(&*system_os(), port));
+    }
+    let served = axum::serve(listener, router).with_graceful_shutdown(async move {
+        stop.wait().await;
+    });
+    // Serving ends only on the stop signal: the accept loop of axum never returns an error.
+    let _ = served.await;
+    for id in ids {
+        registry.stop(id).await;
+    }
+    EngineFile::remove(&options.home);
+    log.write("info", "engine stopped", &[]);
+    Ok(())
+}
+
+fn report(log: &Log, result: Result<(), String>) {
+    if let Err(code) = result {
+        log.write("warn", "browser not opened", &[("code", &code)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use xd_platform_os::Call;
+    use xd_platform_os::fake::FakeOs;
+
+    #[test]
+    fn exit_codes() {
+        let newer = StoreError::Newer {
+            found: 3,
+            supported: 2,
+        };
+        assert_eq!(StartError::AlreadyRunning { port: 1 }.exit_code(), 3);
+        assert_eq!(StartError::Store(newer).exit_code(), 4);
+        assert_eq!(StartError::Store(StoreError::Busy).exit_code(), 1);
+        assert_eq!(StartError::PortTaken.exit_code(), 1);
+        assert_eq!(StartError::Key(io::Error::other("x")).exit_code(), 1);
+    }
+
+    #[test]
+    fn messages_are_clear() {
+        let all = [
+            (StartError::AlreadyRunning { port: 0 }, "already running"),
+            (StartError::AlreadyRunning { port: 17481 }, "port 17481"),
+            (StartError::PortTaken, "17489"),
+            (StartError::Store(StoreError::Busy), "store.busy"),
+            (StartError::Key(io::Error::other("boom")), "boom"),
+        ];
+        for (error, part) in all {
+            assert!(error.to_string().contains(part), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_browser_gets_the_address() {
+        let os = FakeOs::default();
+        open_browser(&os, 17481).unwrap();
+        let calls = os.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![Call::Open(PathBuf::from("http://127.0.0.1:17481/"))]
+        );
+        os.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(open_browser(&os, 1).is_err());
+    }
+
+    #[test]
+    fn a_new_key_is_long_and_different_every_time() {
+        let (a, b) = (new_key(), new_key());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn the_engine_file_survives_a_round_trip_and_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(EngineFile::read(dir.path()).is_none());
+        let file = EngineFile {
+            port: 17480,
+            pid: 7,
+            version: "1".into(),
+        };
+        file.write(dir.path()).unwrap();
+        assert_eq!(EngineFile::read(dir.path()), Some(file));
+        std::fs::write(dir.path().join("engine.json"), "{").unwrap();
+        assert!(EngineFile::read(dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_failed_browser_is_logged_and_a_good_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path()).unwrap();
+        report(&log, Ok(()));
+        report(&log, Err("os.unsupported".into()));
+        let text = std::fs::read_to_string(dir.path().join("engine.log")).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("os.unsupported"));
+    }
+
+    struct Probe(&'static AtomicU8);
+
+    #[async_trait::async_trait]
+    impl Module for Probe {
+        fn manifest(&self) -> xd_core::module::Manifest {
+            xd_core::module::Manifest {
+                id: "probe",
+                requires: &[],
+                capabilities: &[],
+                settings_schema: "{}",
+            }
+        }
+        async fn start(
+            &self,
+            _cx: Context,
+        ) -> Result<xd_core::module::Contributions, xd_core::module::ModuleError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(xd_core::module::Contributions::default())
+        }
+        async fn stop(&self) {
+            self.0.fetch_add(10, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn modules_start_with_the_engine_and_stop_with_it() {
+        static STEPS: AtomicU8 = AtomicU8::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = watch::channel(false);
+        let options = Options {
+            home: dir.path().to_path_buf(),
+            port: 17489,
+            open_browser: false,
+        };
+        let engine = tokio::spawn(serve(options, Stop(rx), vec![Arc::new(Probe(&STEPS))]));
+        while EngineFile::read(dir.path()).is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(STEPS.load(Ordering::SeqCst), 1);
+        tx.send(true).unwrap();
+        engine.await.unwrap().unwrap();
+        assert_eq!(STEPS.load(Ordering::SeqCst), 11);
+    }
+}
