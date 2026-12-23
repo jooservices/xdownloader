@@ -9,3 +9,20 @@ description = "Routes, errors, ETag, idempotency and events of the REST API"
 
 [lints]
 workspace = true
+
+[dependencies]
+axum = "0.8"
+serde_json = "1"
+utoipa = { version = "6", features = ["yaml"] }
+utoipa-axum = "0.3"
+serde_yaml_ng = "0.10"
+xd-core = { path = "../../core" }
+xd-store-kit = { path = "../store-kit" }
+
+[dev-dependencies]
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+http-body-util = "0.1"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
+tower = { version = "0.5", features = ["util"] }
