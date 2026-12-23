@@ -3,5 +3,61 @@
 version = 4
 
 [[package]]
+name = "xd-api-kit"
+version = "0.1.0"
+
+[[package]]
 name = "xd-core"
+version = "0.1.0"
+
+[[package]]
+name = "xd-lane-direct"
+version = "0.1.0"
+
+[[package]]
+name = "xd-net-kit"
+version = "0.1.0"
+
+[[package]]
+name = "xd-platform-files"
+version = "0.1.0"
+
+[[package]]
+name = "xd-platform-notify"
+version = "0.1.0"
+
+[[package]]
+name = "xd-platform-os"
+version = "0.1.0"
+
+[[package]]
+name = "xd-platform-secrets"
+version = "0.1.0"
+
+[[package]]
+name = "xd-runtime"
+version = "0.1.0"
+
+[[package]]
+name = "xd-source-http"
+version = "0.1.0"
+
+[[package]]
+name = "xd-store-kit"
+version = "0.1.0"
+
+[[package]]
+name = "xd-test-kit"
+version = "0.1.0"
+
+[[package]]
+name = "xd-tool-kit"
+version = "0.1.0"
+
+[[package]]
+name = "xdl"
+version = "0.1.0"
+
+[[package]]
+name = "xdownloader"
 version = "0.1.0"
