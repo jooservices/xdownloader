@@ -29,8 +29,14 @@ async fn locked_then_missing_store_return_codes_and_write_nothing() {
     let result = vault.put("site/lms", Secret("hunter2".into())).await;
     assert_eq!(result, Err(SecretError::Locked));
 
+    // Without any store: only a headless Linux calls that locked; macOS and Windows have a store always, so its absence is a refusal.
+    let without_store = if cfg!(target_os = "linux") {
+        SecretError::Locked
+    } else {
+        SecretError::Denied
+    };
     keyring_core::unset_default_store();
     let result = vault.put("site/lms", Secret("hunter2".into())).await;
-    assert_eq!(result, Err(SecretError::Locked));
+    assert_eq!(result, Err(without_store));
     assert!(!files_hold(home.path(), "hunter2"));
 }
