@@ -2,6 +2,13 @@
 //!
 //! One file holds the tables of every module. [`open`] returns a [`Pool`] with one writer and four
 //! readers; [`migrate`] brings the tables of one module to its newest form.
+//!
+//! The outbox ([`append`], [`listen`]) keeps events in the same transaction as the change they
+//! report. The runtime must call [`prepare`] once when the engine starts: it creates the tables
+//! and deletes events older than 30 days. Before that, [`append`] and [`listen`] fail with
+//! `store.failed`.
+//!
+//! The migration module name `kit` (tables `kit_*`) is reserved for this crate.
 
 mod migrate;
 mod outbox;
