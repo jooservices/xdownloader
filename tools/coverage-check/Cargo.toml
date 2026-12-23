@@ -1,0 +1,21 @@
+[package]
+name = "coverage-check"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Lists every line, function and branch that no test runs"
+
+[[bin]]
+name = "coverage-check"
+path = "src/main.rs"
+# the program is tested through its own binary in tests/, so no empty unit-test copy of it is measured
+test = false
+
+[dependencies]
+rustc-demangle = "0.1"
+serde_json = "1"
+
+[lints]
+workspace = true

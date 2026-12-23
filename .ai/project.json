@@ -251,6 +251,25 @@
       "parallel": "",
       "expectedSeconds": 120,
       "requiresServices": []
+    },
+    {
+      "name": "coverage",
+      "group": "test",
+      "order": 3,
+      "cmd": "bash tools/gates/coverage.sh",
+      "changedCmd": "bash tools/gates/coverage.sh",
+      "cwd": ".",
+      "when": [
+        "**/*.rs",
+        "tools/gates/coverage.sh",
+        "tools/coverage-check/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml"
+      ],
+      "parallel": "",
+      "expectedSeconds": 300,
+      "requiresServices": []
     }
   ],
   "testGlobs": [
