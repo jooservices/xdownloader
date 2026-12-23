@@ -474,10 +474,17 @@ version = "0.1.0"
 [[package]]
 name = "xd-platform-notify"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+]
 
 [[package]]
 name = "xd-platform-os"
 version = "0.1.0"
+dependencies = [
+ "xd-core",
+]
 
 [[package]]
 name = "xd-platform-secrets"
