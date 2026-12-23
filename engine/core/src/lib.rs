@@ -1,1 +1,9 @@
-//! Contracts and rules of the xDownloader engine.
+//! Contracts of the xDownloader engine, version 4. Modules depend on this crate and never on each other.
+#![deny(missing_docs)]
+pub mod control;
+pub mod files;
+pub mod lane;
+pub mod module;
+pub mod resume;
+pub mod source;
+pub mod step;
