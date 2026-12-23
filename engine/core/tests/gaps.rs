@@ -1,7 +1,11 @@
 //! One behaviour for each of the nine gaps of contract v2, named after the approved feature that needs it.
 #![cfg(test)]
+#[macro_use]
+mod common;
+
 use async_trait::async_trait;
 use bytes::Bytes;
+use common::{Free, NoFiles, One};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -110,41 +114,6 @@ impl Downloads for Core {
         }
     }
 }
-struct NoFiles;
-#[async_trait]
-impl xd_core::files::Files for NoFiles {
-    async fn create(
-        &self,
-        _: &xd_core::files::Place,
-        _: Option<u64>,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn open(
-        &self,
-        _: &xd_core::files::Place,
-    ) -> Result<Box<dyn xd_core::files::FileHandle>, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn publish(
-        &self,
-        _: &xd_core::files::Place,
-        _: &xd_core::files::Place,
-        _: xd_core::files::OnExisting,
-    ) -> Result<xd_core::files::Place, Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn remove(
-        &self,
-        _: &xd_core::files::Place,
-        _: xd_core::files::Removal,
-    ) -> Result<(), Failure> {
-        Err(Failure::new("disk.denied"))
-    }
-    async fn free(&self, _: &str) -> Result<u64, Failure> {
-        Ok(0)
-    }
-}
 struct Vault;
 #[async_trait]
 impl Secrets for Vault {
@@ -161,6 +130,7 @@ impl Secrets for Vault {
     }
 }
 fn cx() -> Context {
+    common::anchor();
     Context {
         events: Events(broadcast::channel(8).0),
         downloads: Arc::new(Core::default()),
@@ -264,27 +234,10 @@ impl Workspace for Disk {
         Ok(())
     }
 }
-struct One<T>(T);
-#[async_trait]
-impl<T: Lane + Clone + 'static> Lanes for One<T> {
-    fn allowed(&self) -> Vec<Arc<dyn Lane>> {
-        vec![Arc::new(self.0.clone())]
-    }
-    async fn changed(&self) {
-        std::future::pending().await
-    }
-}
-struct Free;
-#[async_trait]
-impl Budget for Free {
-    async fn take(&self, w: u32) -> u32 {
-        w
-    }
-}
 #[derive(Clone)]
-struct Wan(&'static str);
+struct Delta(&'static str);
 #[async_trait]
-impl Lane for Wan {
+impl Lane for Delta {
     fn id(&self) -> &str {
         self.0
     }
@@ -296,9 +249,9 @@ impl Lane for Wan {
     }
 }
 /// The first copy of the piece is damaged; it is found by reading back, then fetched again. After that it shares until told to stop.
-struct Torrent;
+struct Gamma;
 #[async_trait]
-impl ManagedSource for Torrent {
+impl ManagedSource for Gamma {
     async fn run(
         &self,
         _: &Request,
@@ -319,8 +272,8 @@ impl ManagedSource for Torrent {
 #[tokio::test]
 async fn f28_30_a_torrent_checks_its_pieces_and_is_done_while_it_still_shares() {
     let (ws, (tx, rx)) = (Disk::default(), watch::channel(false));
-    let (q, lane) = (Request::default(), One(Wan("a")));
-    let run = Torrent.run(
+    let (q, lane) = (Request::default(), One(Delta("a")));
+    let run = Gamma.run(
         &q,
         &lane,
         Managed {
@@ -376,12 +329,12 @@ async fn f167_168_170_policies_narrow_the_lanes_and_vpn_only_never_leaks() {
     let c = cx();
     let mut r = Registry::start(
         vec![
-            Arc::new(M("wan", &[], || Contributions {
-                lanes: vec![Arc::new(Wan("main")), Arc::new(Wan("second"))],
+            Arc::new(M("delta", &[], || Contributions {
+                lanes: vec![Arc::new(Delta("main")), Arc::new(Delta("second"))],
                 ..Default::default()
             })),
             Arc::new(M("vpn", &[], || Contributions {
-                lanes: vec![Arc::new(Wan("vpn"))],
+                lanes: vec![Arc::new(Delta("vpn"))],
                 ..Default::default()
             })),
             Arc::new(M("rules", &[], || Contributions {
@@ -410,18 +363,18 @@ async fn f167_168_170_policies_narrow_the_lanes_and_vpn_only_never_leaks() {
 async fn e13_f311_a_module_goes_off_with_what_needs_it_and_comes_back() {
     let m = |id, needs| -> Arc<dyn Module> {
         Arc::new(M(id, needs, || Contributions {
-            lanes: vec![Arc::new(Wan("l"))],
+            lanes: vec![Arc::new(Delta("l"))],
             ..Default::default()
         }))
     };
     let mut r = Registry::start(
-        vec![m("http", &[]), m("video", &["http"]), m("ftp", &[])],
+        vec![m("alpha", &[]), m("video", &["alpha"]), m("epsilon", &[])],
         cx(),
     )
     .await;
-    assert_eq!(r.stop("http").await, ["video", "http"]);
+    assert_eq!(r.stop("alpha").await, ["video", "alpha"]);
     assert_eq!(r.adds().count(), 1);
-    r.add(m("http", &[]), cx()).await;
+    r.add(m("alpha", &[]), cx()).await;
     assert_eq!(r.adds().count(), 2);
 }
 #[test]
