@@ -4,7 +4,13 @@
   "license": "MIT",
   "workspaces": [
     "web/tools",
-    "web/eslint-layers"
+    "web/eslint-layers",
+    "web/design",
+    "web/blocks",
+    "web/api-client",
+    "web/data",
+    "web/views",
+    "web/app-web"
   ],
   "scripts": {
     "build": "npm run build --workspaces",

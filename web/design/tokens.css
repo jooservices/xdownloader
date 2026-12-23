@@ -1,0 +1,57 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/be-vietnam-pro/600.css';
+
+/* Layout: app bar on top, category rail left, one dense list. Colour is spent on the segment strip only:
+   each piece of a file is painted by the route it came through.
+   Accent table: one row per name (--accent-<name>, --accent-ink-<name>, --accent-soft-<name>).
+   Light rows are in :root. Dark rows override the same names. Change a value here. */
+:root {
+  --ground: #eef2f3; --surface: #ffffff; --raised: #f7f9f9; --line: #d3dcde; --line-strong: #7b8b90;
+  --ink: #12262c; --ink-2: #4a5f66;
+  --accent-petrol: #00687a; --accent-ink-petrol: #ffffff; --accent-soft-petrol: #dceef1;
+  --accent-green: #096d3e; --accent-ink-green: #ffffff; --accent-soft-green: #e4f1eb;
+  --accent-violet: #8033cc; --accent-ink-violet: #ffffff; --accent-soft-violet: #ebe4f1;
+  --accent-rose: #bd0a37; --accent-ink-rose: #ffffff; --accent-soft-rose: #f1e4e8;
+  --accent: var(--accent-petrol); --accent-ink: var(--accent-ink-petrol); --accent-soft: var(--accent-soft-petrol);
+  --good: #1b7048; --warn: #8a5300; --bad: #b3261e; --warn-soft: #fbefd9; --bad-soft: #fbe6e4;
+  --route-1: #0a8196; --route-2: #d98a00; --route-3: #7a5cc4; --track: #dde5e7;
+  --font-ui: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-head: 'Be Vietnam Pro', 'IBM Plex Sans', 'Segoe UI', sans-serif;
+  --row: 60px;
+  --scale-petrol-0: #e6f5f7; --scale-petrol-1: #d3e9ed; --scale-petrol-2: #a6d3db; --scale-petrol-3: #76bcc8; --scale-petrol-4: #4fa8b8;
+  --scale-petrol-5: #369bad; --scale-petrol-6: #268fa2; --scale-petrol-7: #0a7b8e; --scale-petrol-8: #00687a; --scale-petrol-9: #005867;
+  --scale-dark-0: #e6eff1; --scale-dark-1: #c3d2d6; --scale-dark-2: #a5b8be; --scale-dark-3: #7d939b; --scale-dark-4: #3a535c;
+  --scale-dark-5: #2a4149; --scale-dark-6: #1c323a; --scale-dark-7: #13242a; --scale-dark-8: #0f1d22; --scale-dark-9: #0a1519;
+  --scale-gray-0: #f7f9f9; --scale-gray-1: #eef2f3; --scale-gray-2: #dde5e7; --scale-gray-3: #d3dcde; --scale-gray-4: #b9c6c9;
+  --scale-gray-5: #93a4a9; --scale-gray-6: #7b8b90; --scale-gray-7: #4a5f66; --scale-gray-8: #2c4148; --scale-gray-9: #12262c;
+}
+:root[data-mantine-color-scheme='dark'] {
+  --ground: #0d1a1e; --surface: #13242a; --raised: #192d34; --line: #2a4149; --line-strong: #7d939b;
+  --ink: #e6eff1; --ink-2: #a5b8be;
+  --accent-petrol: #5cc6d8; --accent-ink-petrol: #06232a; --accent-soft-petrol: #163c45;
+  --accent-green: #62cb9a; --accent-ink-green: #06232a; --accent-soft-green: #203c2f;
+  --accent-violet: #c7aee0; --accent-ink-violet: #06232a; --accent-soft-violet: #2e203c;
+  --accent-rose: #e9a5b6; --accent-ink-rose: #06232a; --accent-soft-rose: #3c2027;
+  --good: #72d3a1; --warn: #f0b65a; --bad: #ff9c92; --warn-soft: #3a2c12; --bad-soft: #42211f;
+  --route-1: #45b9cd; --route-2: #f0ab35; --route-3: #a78bea; --track: #2a4149; color-scheme: dark;
+}
+:root[data-accent='petrol'] {
+  --accent: var(--accent-petrol); --accent-ink: var(--accent-ink-petrol); --accent-soft: var(--accent-soft-petrol);
+}
+:root[data-accent='green'] {
+  --accent: var(--accent-green); --accent-ink: var(--accent-ink-green); --accent-soft: var(--accent-soft-green);
+}
+:root[data-accent='violet'] {
+  --accent: var(--accent-violet); --accent-ink: var(--accent-ink-violet); --accent-soft: var(--accent-soft-violet);
+}
+:root[data-accent='rose'] {
+  --accent: var(--accent-rose); --accent-ink: var(--accent-ink-rose); --accent-soft: var(--accent-soft-rose);
+}
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--font-ui); }
+.num { font-variant-numeric: tabular-nums; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
