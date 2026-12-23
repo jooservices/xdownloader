@@ -330,3 +330,19 @@ fn test_sources_of_other_packages_are_not_measured() {
     let json = write(&dir, "b.json", r#"{"data":[]}"#);
     assert_eq!(run(&[&lcov, &json, "--min", "100"]).status.code(), Some(0));
 }
+
+#[test]
+fn test_windows_paths_are_slashed_and_other_packages_skipped() {
+    let dir = scratch("windows");
+    let lcov = write(
+        &dir,
+        "l.lcov",
+        "SF:C:\\Users\\u\\.cargo\\registry\\src\\x\\lib.rs\nDA:3,0\nend_of_record\nSF:w\\src\\b.rs\nDA:8,0\nend_of_record\n",
+    );
+    let json = write(&dir, "b.json", r#"{"data":[]}"#);
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    let shown = text(&out.stdout);
+    assert!(shown.contains("w/src/b.rs:8: line not run"));
+    assert!(!shown.contains("lib.rs"));
+}

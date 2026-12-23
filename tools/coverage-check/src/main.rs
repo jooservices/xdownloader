@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -48,21 +47,21 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     })
 }
 
-/// Paths are shown with `/` and relative to the working folder.
+/// The one place that makes a path: `/` on every OS, relative to the working folder when it is inside.
 fn show_path(file: &str) -> String {
+    let file = file.replace('\\', "/");
     let cwd = std::env::current_dir().unwrap_or_default();
-    let path = Path::new(file);
-    path.strip_prefix(&cwd)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    let prefix = format!("{}/", cwd.to_string_lossy().replace('\\', "/"));
+    file.strip_prefix(&prefix)
+        .map_or_else(|| file.clone(), String::from)
 }
 
-/// The limit applies to production code only: a file inside the workspace (its path is
-/// relative to the working folder) that has a `src` folder in its path. Test folders,
-/// test doubles and the sources of other packages are not measured.
+/// The limit applies to production code only: a file inside the workspace (its shown path is
+/// relative, so it neither starts with `/` nor with a drive letter) that has a `src` folder in
+/// its path. Test folders, test doubles and the sources of other packages are not measured.
 fn measured(shown: &str) -> bool {
-    !Path::new(shown).is_absolute() && shown.split('/').any(|part| part == "src")
+    let absolute = shown.starts_with('/') || shown.as_bytes().get(1) == Some(&b':');
+    !absolute && shown.split('/').any(|part| part == "src")
 }
 
 fn parse_lcov(text: &str) -> Report {
