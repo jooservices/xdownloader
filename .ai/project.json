@@ -38,32 +38,19 @@
     {
       "provider": "claude",
       "model": "claude-sonnet-5-5",
-      "effort": "max"
-    },
-    {
-      "provider": "codex",
-      "model": "gpt-6.1-terra",
-      "account": "ngocvu",
-      "effort": "xhigh"
+      "effort": "high"
     }
   ],
   "developers": [
     {
-      "provider": "codex",
-      "model": "gpt-6-luna",
-      "account": "ngocvu",
-      "effort": "xhigh",
-      "count": 2
-    },
-    {
-      "provider": "opencode",
-      "model": "opencode/deepseek-v4.1-flash-free",
-      "effort": "max"
+      "provider": "grok",
+      "model": "grok-4.7",
+      "effort": "xhigh"
     },
     {
       "provider": "claude",
-      "model": "claude-haiku-5-5",
-      "effort": "max"
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
     }
   ],
   "setup": [
@@ -162,6 +149,27 @@
       ],
       "parallel": "static",
       "expectedSeconds": 90,
+      "requiresServices": []
+    },
+    {
+      "name": "rust-gates",
+      "group": "static",
+      "order": 1,
+      "cmd": "bash tools/gates/rust.sh",
+      "changedCmd": "bash tools/gates/rust.sh",
+      "cwd": ".",
+      "when": [
+        "**/*.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "clippy.toml",
+        "deny.toml",
+        ".jscpd.json",
+        "tools/gates/**"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 120,
       "requiresServices": []
     },
     {

@@ -58,6 +58,8 @@ jobs:
           cache: npm
       - name: Install the web packages
         run: npm ci
+      - name: Install cargo-deny 0.22.3
+        run: command -v cargo-deny || cargo install cargo-deny --version 0.22.3 --locked
       - name: Run every gate in tools/gates
         run: |
           shopt -s nullglob
