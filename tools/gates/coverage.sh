@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Coverage gate: every line, function and branch must be run by a test (limit 100%).
 # Lines and functions use the stable compiler of rust-toolchain.toml, branches the pinned nightly.
+# A generic function or closure is compiled once per test crate and llvm-cov lists every copy.
+# coverage-check merges functions by source location (file, start line, start column) and
+# branches by (file, start and end of the condition) across all copies: a function or a branch
+# side counts as run when ANY copy ran it. One that no copy runs fails and is named file:line.
+# This is a counting fix; the limit stays 100%.
 # The same file runs on a developer machine and in CI. Exit 1 when a gap exists.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

@@ -1,6 +1,8 @@
-//! Reads the line report (lcov) and the branch report (llvm-cov json) and lists every gap.
+//! Reads the line report (lcov) and the function and branch report (llvm-cov json) and lists every gap.
+//! Functions and branches are merged by source location across all copies (instantiations).
 //! Exit 0: every number reaches the limit. Exit 1: a gap exists. Exit 2: the input is unusable.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -56,25 +58,18 @@ fn show_path(file: &str) -> String {
         .replace('\\', "/")
 }
 
-fn parse_lcov(text: &str) -> (Report, Report) {
-    let (mut lines, mut functions) = (Report::default(), Report::default());
+fn parse_lcov(text: &str) -> Report {
+    let mut lines = Report::default();
     let mut file = String::new();
-    let mut names: Vec<(String, String)> = Vec::new();
     for row in text.lines() {
         let (key, value) = row.split_once(':').unwrap_or((row, ""));
         match key {
             "SF" => file = show_path(value),
-            "FN" => names.extend(
-                value
-                    .split_once(',')
-                    .map(|(l, n)| (n.to_string(), l.to_string())),
-            ),
-            "FNDA" => count_function(&mut functions, &file, &names, value),
             "DA" => count_line(&mut lines, &file, value),
             _ => {}
         }
     }
-    (lines, functions)
+    lines
 }
 
 fn count_line(lines: &mut Report, file: &str, value: &str) {
@@ -86,47 +81,70 @@ fn count_line(lines: &mut Report, file: &str, value: &str) {
     }
 }
 
-fn count_function(functions: &mut Report, file: &str, names: &[(String, String)], value: &str) {
-    let (hits, name) = value.split_once(',').unwrap_or(("0", value));
-    functions.total += 1;
-    if hits == "0" {
-        let line = names
-            .iter()
-            .find(|(n, _)| n == name)
-            .map_or("0", |(_, l)| l.as_str());
-        let name = format!("{:#}", rustc_demangle::demangle(name));
-        functions
-            .missed
-            .push(format!("{file}:{line}: function {name} not run"));
-    }
+fn items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
 }
 
-fn parse_branches(json: &Value) -> Report {
-    let mut report = Report::default();
-    let files = json["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|d| d["files"].as_array().into_iter().flatten());
-    for file in files {
-        let name = show_path(file["filename"].as_str().unwrap_or(""));
-        for branch in file["branches"].as_array().into_iter().flatten() {
-            count_branch(&mut report, &name, branch);
-        }
+fn number(value: &Value) -> u64 {
+    value.as_u64().unwrap_or(0)
+}
+
+/// A generic function or closure is compiled once per test crate and llvm-cov lists every copy.
+/// The copies are merged by source location (file, start line, start column): the function
+/// counts as run when ANY copy ran.
+fn parse_functions(json: &Value) -> Report {
+    let mut seen: BTreeMap<(String, u64, u64), (String, bool)> = BTreeMap::new();
+    for function in items(&json["data"]).flat_map(|data| items(&data["functions"])) {
+        let file = show_path(function["filenames"][0].as_str().unwrap_or(""));
+        let Some(start) = items(&function["regions"]).next() else {
+            continue; // compiler-made closure: no source text, nothing to run
+        };
+        let key = (file, number(&start[0]), number(&start[1]));
+        let name = function["name"].as_str().unwrap_or("");
+        let name = format!("{:#}", rustc_demangle::demangle(name));
+        let slot = seen.entry(key).or_insert((name, false));
+        slot.1 |= number(&function["count"]) > 0;
+    }
+    let mut report = Report {
+        total: seen.len(),
+        missed: Vec::new(),
+    };
+    for ((file, line, _), (name, _)) in seen.iter().filter(|(_, (_, run))| !run) {
+        report
+            .missed
+            .push(format!("{file}:{line}: function {name} not run"));
     }
     report
 }
 
-fn count_branch(report: &mut Report, file: &str, branch: &Value) {
-    let number = |index: usize| branch[index].as_u64().unwrap_or(0);
-    for (side, hits) in [("true", number(4)), ("false", number(5))] {
-        report.total += 1;
-        if hits == 0 {
-            report
-                .missed
-                .push(format!("{file}:{}: branch {side} side not run", number(0)));
+/// The copies of a branch are merged by source location (file, start and end of the condition);
+/// each side counts as run when ANY copy ran it.
+fn parse_branches(json: &Value) -> Report {
+    let mut seen: BTreeMap<(String, [u64; 4]), [bool; 2]> = BTreeMap::new();
+    for file in items(&json["data"]).flat_map(|data| items(&data["files"])) {
+        let name = show_path(file["filename"].as_str().unwrap_or(""));
+        for branch in items(&file["branches"]) {
+            let key = (name.clone(), [0, 1, 2, 3].map(|i| number(&branch[i])));
+            let sides = seen.entry(key).or_insert([false; 2]);
+            sides[0] |= number(&branch[4]) > 0;
+            sides[1] |= number(&branch[5]) > 0;
         }
     }
+    let mut report = Report {
+        total: seen.len() * 2,
+        missed: Vec::new(),
+    };
+    for ((file, at), sides) in &seen {
+        for (side, run) in ["true", "false"].into_iter().zip(sides) {
+            if !run {
+                let line = at[0];
+                report
+                    .missed
+                    .push(format!("{file}:{line}: branch {side} side not run"));
+            }
+        }
+    }
+    report
 }
 
 fn read(path: &str) -> Result<String, String> {
@@ -134,12 +152,12 @@ fn read(path: &str) -> Result<String, String> {
 }
 
 fn measure(args: &Args) -> Result<[(&'static str, Report); 3], String> {
-    let (lines, functions) = parse_lcov(&read(&args.lcov)?);
+    let lines = parse_lcov(&read(&args.lcov)?);
     let json = serde_json::from_str(&read(&args.json)?)
         .map_err(|error| format!("{}: {error}", args.json))?;
     Ok([
         ("lines", lines),
-        ("functions", functions),
+        ("functions", parse_functions(&json)),
         ("branches", parse_branches(&json)),
     ])
 }

@@ -54,20 +54,6 @@ fn test_line_ac1_unreached_return_names_file_and_line() {
 }
 
 #[test]
-fn test_function_never_called_names_file_and_line() {
-    let dir = scratch("function");
-    let lcov = write(
-        &dir,
-        "l.lcov",
-        "SF:/w/src/a.rs\nFN:7,idle\nFNDA:0,idle\nDA:7,1\nend_of_record\n",
-    );
-    let json = write(&dir, "b.json", FULL_JSON);
-    let out = run(&[&lcov, &json, "--min", "100"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stdout).contains("/w/src/a.rs:7: function idle not run"));
-}
-
-#[test]
 fn test_branch_ac2_only_true_side_names_condition_line() {
     let dir = scratch("branch");
     let lcov = write(&dir, "l.lcov", FULL_LCOV);
@@ -160,15 +146,140 @@ fn test_usage_and_input_errors_end_with_2() {
     );
 }
 
+fn function(name: &str, count: u32, line: u32, column: u32) -> String {
+    format!(
+        r#"{{"name":"{name}","count":{count},"filenames":["/w/src/a.rs"],"regions":[[{line},{column},{line},40,{count},0,0,0]]}}"#
+    )
+}
+
+fn functions_json(copies: &[String]) -> String {
+    format!(
+        r#"{{"data":[{{"files":[],"functions":[{}]}}]}}"#,
+        copies.join(",")
+    )
+}
+
+fn branch_json(copies: &[&str]) -> String {
+    format!(
+        r#"{{"data":[{{"files":[{{"filename":"/w/src/a.rs","branches":[{}]}}],"functions":[]}}]}}"#,
+        copies.join(",")
+    )
+}
+
+#[test]
+fn test_function_never_called_names_file_and_line() {
+    let dir = scratch("function");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let json = write(
+        &dir,
+        "b.json",
+        &functions_json(&[function("idle", 0, 7, 1)]),
+    );
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("/w/src/a.rs:7: function idle not run"));
+}
+
 #[test]
 fn test_function_name_is_readable() {
     let dir = scratch("demangle");
-    let lcov = write(
+    let mangled = "_RNvCs7kIhzvQYowi_14coverage_check4main";
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let json = write(
         &dir,
-        "l.lcov",
-        "SF:/w/src/a.rs\nFN:7,_RNvCs7kIhzvQYowi_14coverage_check4main\nFNDA:0,_RNvCs7kIhzvQYowi_14coverage_check4main\nend_of_record\n",
+        "b.json",
+        &functions_json(&[function(mangled, 0, 7, 1)]),
     );
-    let json = write(&dir, "b.json", FULL_JSON);
     let out = run(&[&lcov, &json, "--min", "100"]);
     assert!(text(&out.stdout).contains("/w/src/a.rs:7: function coverage_check::main not run"));
+}
+
+#[test]
+fn test_function_run_in_one_copy_only_passes() {
+    let dir = scratch("function-one-copy");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = [
+        function("a", 0, 7, 1),
+        function("a", 3, 7, 1),
+        function("a", 0, 7, 1),
+    ];
+    let json = write(&dir, "b.json", &functions_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("functions 100.00% (1 of 1 run)"));
+}
+
+#[test]
+fn test_function_run_in_no_copy_fails_once() {
+    let dir = scratch("function-no-copy");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = [function("a", 0, 7, 1), function("a", 0, 7, 1)];
+    let json = write(&dir, "b.json", &functions_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stdout).matches("function a not run").count(), 1);
+}
+
+#[test]
+fn test_closures_on_one_line_are_kept_apart_by_column() {
+    let dir = scratch("function-columns");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = [function("x", 2, 7, 1), function("y", 0, 7, 20)];
+    let json = write(&dir, "b.json", &functions_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("function y not run"));
+}
+
+#[test]
+fn test_branch_run_in_one_copy_only_passes() {
+    let dir = scratch("branch-one-copy");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = [
+        "[5,8,5,15,0,0,0,0,4]",
+        "[5,8,5,15,2,0,0,0,4]",
+        "[5,8,5,15,0,4,0,0,4]",
+    ];
+    let json = write(&dir, "b.json", &branch_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("branches 100.00% (2 of 2 run)"));
+}
+
+#[test]
+fn test_branch_run_in_no_copy_fails_once() {
+    let dir = scratch("branch-no-copy");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = ["[5,8,5,15,1,0,0,0,4]", "[5,8,5,15,2,0,0,0,4]"];
+    let json = write(&dir, "b.json", &branch_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stdout)
+            .matches("branch false side not run")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn test_two_conditions_on_one_line_are_kept_apart() {
+    let dir = scratch("branch-columns");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let copies = ["[5,8,5,15,1,1,0,0,4]", "[5,20,5,30,1,0,0,0,4]"];
+    let json = write(&dir, "b.json", &branch_json(&copies));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stdout).contains("branches 75.00% (3 of 4 run)"));
+}
+
+#[test]
+fn test_function_without_source_region_is_not_counted() {
+    let dir = scratch("function-no-region");
+    let lcov = write(&dir, "l.lcov", FULL_LCOV);
+    let ghost = r#"{"name":"g","count":0,"filenames":["/w/src/a.rs"],"regions":[]}"#;
+    let json = write(&dir, "b.json", &functions_json(&[ghost.to_string()]));
+    let out = run(&[&lcov, &json, "--min", "100"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stdout).contains("functions 100.00% (0 of 0 run)"));
 }
