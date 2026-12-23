@@ -9,3 +9,10 @@ description = "Fake server, network shaping and shared test suites"
 
 [lints]
 workspace = true
+
+[dependencies]
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "test-util"] }
