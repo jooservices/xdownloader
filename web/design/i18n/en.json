@@ -3,5 +3,11 @@
   "design.close": "Close",
   "design.edit": "Edit",
   "design.actions": "Actions",
-  "design.select_all": "Select all"
+  "design.select_all": "Select all",
+  "app.title": "xDownloader",
+  "detail.tab.connections": "Connections",
+  "detail.tab.log": "Log",
+  "detail.tab.overview": "Overview",
+  "detail.tab.preview": "Preview",
+  "detail.tab.torrent": "Torrent"
 }

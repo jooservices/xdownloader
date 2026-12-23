@@ -3,5 +3,11 @@
   "design.close": "Đóng",
   "design.edit": "Sửa",
   "design.actions": "Thao tác",
-  "design.select_all": "Chọn tất cả"
+  "design.select_all": "Chọn tất cả",
+  "app.title": "xDownloader",
+  "detail.tab.connections": "Kết nối",
+  "detail.tab.log": "Nhật ký",
+  "detail.tab.overview": "Tổng quan",
+  "detail.tab.preview": "Xem trước",
+  "detail.tab.torrent": "Torrent"
 }

@@ -1,0 +1,21 @@
+import { afterEach, expect, test, vi } from "vitest";
+
+afterEach(() => {
+  vi.resetModules();
+  document.body.innerHTML = "";
+  window.history.pushState({}, "", "/");
+});
+
+test("main mounts the app into #root", async () => {
+  document.body.innerHTML = '<div id="root"></div>';
+  window.history.pushState({}, "", "/downloads/dl_1/log");
+  await import("./main.tsx");
+  await vi.waitFor(() => {
+    expect(document.querySelector("h1")?.textContent).toBe("xDownloader");
+  });
+});
+
+test("main does nothing without #root", async () => {
+  await import("./main.tsx");
+  expect(document.body.innerHTML).toBe("");
+});

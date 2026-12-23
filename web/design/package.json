@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./theme.ts",
+    "./i18n": "./i18n/index.ts",
     "./tokens.css": "./tokens.css"
   },
   "scripts": {
