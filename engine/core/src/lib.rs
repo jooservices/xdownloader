@@ -7,3 +7,9 @@ pub mod module;
 pub mod resume;
 pub mod source;
 pub mod step;
+
+#[cfg(test)]
+mod harness {
+    use crate as xd_core;
+    include!("../tests/common/drive_body.rs");
+}

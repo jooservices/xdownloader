@@ -434,3 +434,9 @@ async fn a_module_chooses_the_folder() {
     );
     assert!(r.place(&New::default(), &item("a.zip")).await.is_none());
 }
+
+#[test]
+fn a_way_without_sockets_binds_nothing() {
+    let lane: &dyn Lane = &Delta("a");
+    assert!(lane.binding().is_none());
+}
