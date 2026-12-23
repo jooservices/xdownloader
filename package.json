@@ -2,9 +2,17 @@
   "name": "xdownloader",
   "private": true,
   "license": "MIT",
-  "workspaces": ["web/tools"],
+  "workspaces": [
+    "web/tools"
+  ],
   "scripts": {
     "build": "npm run build --workspaces",
     "test": "npm test --workspaces"
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "jscpd": "5.4.4",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0"
   }
 }
