@@ -6,7 +6,10 @@ use xd_core::control::{Secret, SecretError, Secrets};
 
 pub mod linux;
 pub mod macos;
+pub mod memory;
 pub mod windows;
+
+pub use memory::MemoryVault;
 
 #[cfg(target_os = "linux")]
 use linux as system;
@@ -77,7 +80,11 @@ impl Secrets for SystemVault {
 
     async fn remove(&self, reference: &str) -> Result<(), SecretError> {
         let reference = reference.to_owned();
-        blocking(move || entry(&reference)?.delete_credential().map_err(translate)).await
+        blocking(move || match entry(&reference)?.delete_credential() {
+            Err(Error::NoEntry) => Ok(()),
+            other => other.map_err(translate),
+        })
+        .await
     }
 }
 

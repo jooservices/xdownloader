@@ -53,10 +53,10 @@ async fn remove_forgets_the_value() {
 }
 
 #[tokio::test]
-async fn remove_of_an_unknown_name_is_missing() {
+async fn remove_of_an_unknown_name_is_ok() {
     mock();
     let result = SystemVault::new().remove("proxy/unit-none").await;
-    assert_eq!(result, Err(SecretError::Missing));
+    assert_eq!(result, Ok(()));
 }
 
 #[tokio::test]
