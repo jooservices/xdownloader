@@ -3,7 +3,10 @@
   "compilerOptions": {
     "composite": true,
     "rootDir": ".",
-    "types": ["react"]
+    "types": ["react"],
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "jsx": "react-jsx"
   },
-  "include": ["theme.ts"]
+  "include": ["theme.ts", "i18n/index.ts", "i18n/check.ts", "i18n/*.json"]
 }
