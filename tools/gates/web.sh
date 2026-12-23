@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 echo "== 1/4 strict types"
 npx tsc --build --noEmit
 
-echo "== 2/4 eslint (complexity 10, no warnings)"
+echo "== 2/4 eslint, complexity 10"
 npx eslint web --max-warnings 0
 
 echo "== 3/4 copied blocks (jscpd, 100 tokens)"
