@@ -6,3 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Operating system joints"
+
+[dependencies]
+xd-core = { path = "../../core" }
