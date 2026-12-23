@@ -438,3 +438,14 @@ async fn idea5_a_feed_adds_new_items_once() {
     feed(vec!["https://f/1", "https://f/2"]).await;
     assert_eq!(c.list(Query::default()).await.items.len(), 2);
 }
+
+#[tokio::test]
+async fn a_part_ends_when_asked() {
+    let core = Arc::new(Core::default());
+    let mut running = Registry::start(
+        vec![Arc::new(M("alpha", Box::new(|_| Contributions::default())))],
+        cx(&core),
+    )
+    .await;
+    assert_eq!(running.stop("alpha").await, ["alpha"]);
+}
