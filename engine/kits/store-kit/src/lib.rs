@@ -2,9 +2,18 @@
 //!
 //! One file holds the tables of every module. [`open`] returns a [`Pool`] with one writer and four
 //! readers; [`migrate`] brings the tables of one module to its newest form.
+//!
+//! The outbox ([`append`], [`listen`]) keeps events in the same transaction as the change they
+//! report. The runtime must call [`prepare`] once when the engine starts: it creates the tables
+//! and deletes events older than 30 days. Before that, [`append`] and [`listen`] fail with
+//! `store.failed`.
+//!
+//! The migration module name `kit` (tables `kit_*`) is reserved for this crate.
 
 mod migrate;
+mod outbox;
 
+use std::cell::Cell;
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
@@ -12,9 +21,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use tokio::sync::watch;
+
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 
 pub use migrate::{Migration, migrate};
+pub use outbox::{StoredEvent, append, listen, prepare};
 
 const READERS: usize = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -77,6 +89,7 @@ impl From<rusqlite::Error> for StoreError {
 /// The write transaction of [`Pool::write`]; rolled back when it is dropped without commit.
 pub struct Tx<'a> {
     inner: Transaction<'a>,
+    appended: Cell<bool>,
 }
 
 impl Deref for Tx<'_> {
@@ -93,6 +106,14 @@ pub struct Pool {
     writer: Arc<Mutex<Connection>>,
     readers: Arc<Vec<Mutex<Connection>>>,
     next: Arc<AtomicUsize>,
+    wake: Arc<watch::Sender<u64>>,
+}
+
+/// Wake the listeners of the outbox after a commit that appended an event.
+fn notify(wake: &watch::Sender<u64>, appended: bool) {
+    if appended {
+        wake.send_modify(|count| *count += 1);
+    }
 }
 
 fn lock(connection: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
@@ -121,12 +142,17 @@ impl Pool {
         f: impl FnOnce(&Tx<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
         let writer = Arc::clone(&self.writer);
+        let wake = Arc::clone(&self.wake);
         blocking(move || {
             let mut connection = lock(&writer);
             let inner = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let tx = Tx { inner };
+            let tx = Tx {
+                inner,
+                appended: Cell::new(false),
+            };
             let value = f(&tx)?;
             tx.inner.commit()?;
+            notify(&wake, tx.appended.get());
             Ok(value)
         })
         .await
@@ -162,6 +188,7 @@ fn open_connections(
         writer: Arc::new(Mutex::new(writer)),
         readers: Arc::new(readers),
         next: Arc::new(AtomicUsize::new(0)),
+        wake: Arc::new(watch::channel(0).0),
     })
 }
 
