@@ -63,11 +63,7 @@ pub fn check_core(root: &Path) -> Vec<String> {
     let mut report = Vec::new();
     for file in rust_files(&core) {
         let source = fs::read_to_string(&file).unwrap_or_default();
-        let shown = file
-            .strip_prefix(&core)
-            .unwrap_or(&file)
-            .display()
-            .to_string();
+        let shown = crate::slashed(file.strip_prefix(&core).unwrap_or(&file));
         for (line, name) in mentions(&source, &names) {
             report.push(format!("{shown}:{line} {name}"));
         }

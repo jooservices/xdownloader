@@ -78,6 +78,11 @@ pub fn allowed(from: Layer, to: Layer) -> bool {
     }
 }
 
+/// A path as text with `/` as separator on every OS: the one place where paths are printed.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// An own crate of the workspace.
 struct Member {
     name: String,
@@ -109,7 +114,7 @@ fn members(metadata: &Value, root: &Path) -> Vec<Member> {
             let folder = relative.parent().unwrap_or(relative);
             Member {
                 name: package["name"].as_str().unwrap_or_default().to_string(),
-                folder: folder.to_string_lossy().replace('\\', "/"),
+                folder: slashed(folder),
                 layer: layer(relative),
             }
         })
@@ -285,6 +290,12 @@ mod tests {
                 assert_eq!(allowed(from, to), list.contains(&to), "{from:?} -> {to:?}");
             }
         }
+    }
+
+    #[test]
+    fn test_paths_are_printed_with_forward_slashes() {
+        assert_eq!(slashed(Path::new("src\\deep\\a.rs")), "src/deep/a.rs");
+        assert_eq!(slashed(Path::new("src/a.rs")), "src/a.rs");
     }
 
     #[test]
