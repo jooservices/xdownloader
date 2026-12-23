@@ -109,6 +109,62 @@
       "requiresServices": []
     },
     {
+      "name": "web-lint",
+      "group": "static",
+      "order": 1,
+      "cmd": "npx eslint web --max-warnings 0",
+      "changedCmd": "npx eslint web --max-warnings 0",
+      "cwd": ".",
+      "when": [
+        "web/**",
+        "package.json",
+        "package-lock.json",
+        ".nvmrc"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 60,
+      "requiresServices": [],
+      "coveredBy": "web"
+    },
+    {
+      "name": "web-types",
+      "group": "static",
+      "order": 1,
+      "cmd": "npx tsc --build --noEmit",
+      "changedCmd": "npx tsc --build --noEmit",
+      "cwd": ".",
+      "when": [
+        "web/**",
+        "tsconfig.json",
+        "package.json",
+        "package-lock.json",
+        ".nvmrc"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 60,
+      "requiresServices": [],
+      "coveredBy": "web"
+    },
+    {
+      "name": "web",
+      "group": "static",
+      "order": 1,
+      "cmd": "bash tools/gates/web.sh",
+      "changedCmd": "bash tools/gates/web.sh",
+      "cwd": ".",
+      "when": [
+        "web/**",
+        "tools/gates/web.sh",
+        "tsconfig.json",
+        "package.json",
+        "package-lock.json",
+        ".nvmrc"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 90,
+      "requiresServices": []
+    },
+    {
       "name": "secrets",
       "group": "static",
       "order": 1,
