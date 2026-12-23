@@ -101,6 +101,11 @@ impl Member {
     fn is_test_kit(&self) -> bool {
         self.folder == "engine/kits/test-kit"
     }
+
+    /// The one kit that may use another kit: the API kit needs the pool of the store kit.
+    fn is_api_kit_using_store(&self, target: &Member) -> bool {
+        self.folder == "engine/kits/api-kit" && target.folder == "engine/kits/store-kit"
+    }
 }
 
 fn members(metadata: &Value, root: &Path) -> Vec<Member> {
@@ -153,7 +158,7 @@ pub fn violations(metadata: &Value, root: &Path) -> Vec<String> {
 fn broken(member: &Member, from: Layer, target: Option<&Member>, dev: bool) -> Option<String> {
     let target = target?;
     let to = target.layer?;
-    if allowed(from, to) || (dev && target.is_test_kit()) {
+    if allowed(from, to) || (dev && target.is_test_kit()) || member.is_api_kit_using_store(target) {
         return None;
     }
     Some(format!(
@@ -393,6 +398,20 @@ mod tests {
             found(packages(None)),
             ["core -> kits/test-kit: a core must not use a kit"]
         );
+    }
+
+    #[test]
+    fn test_api_kit_may_use_the_store_kit_and_nothing_else_of_the_kits() {
+        let packages =
+            |from: &str, to: &str| vec![package("a", from, &[("b", None)]), package("b", to, &[])];
+        assert!(found(packages("engine/kits/api-kit", "engine/kits/store-kit")).is_empty());
+        for (from, to) in [
+            ("engine/kits/store-kit", "engine/kits/api-kit"),
+            ("engine/kits/api-kit", "engine/kits/net-kit"),
+            ("engine/kits/net-kit", "engine/kits/store-kit"),
+        ] {
+            assert_eq!(found(packages(from, to)).len(), 1, "{from} -> {to}");
+        }
     }
 
     #[test]
