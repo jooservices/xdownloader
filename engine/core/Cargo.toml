@@ -1,11 +1,25 @@
 [package]
 name = "xd-core"
-version = "0.1.0"
+version = "4.0.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Contracts and rules of the xDownloader engine"
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+futures-core = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "sync", "rt", "macros", "time"] }
+
+[dev-dependencies]
+async-trait = "0.1"
+bytes = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["full", "test-util"] }
 
 [lints]
 workspace = true
