@@ -496,8 +496,10 @@ name = "xd-store-kit"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "serde_json",
  "tempfile",
  "tokio",
+ "xd-core",
 ]
 
 [[package]]
