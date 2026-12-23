@@ -38,32 +38,19 @@
     {
       "provider": "claude",
       "model": "claude-sonnet-5-5",
-      "effort": "max"
-    },
-    {
-      "provider": "codex",
-      "model": "gpt-6.1-terra",
-      "account": "ngocvu",
-      "effort": "xhigh"
+      "effort": "high"
     }
   ],
   "developers": [
     {
-      "provider": "codex",
-      "model": "gpt-6-luna",
-      "account": "ngocvu",
-      "effort": "xhigh",
-      "count": 2
-    },
-    {
-      "provider": "opencode",
-      "model": "opencode/deepseek-v4.1-flash-free",
-      "effort": "max"
+      "provider": "grok",
+      "model": "grok-4.7",
+      "effort": "xhigh"
     },
     {
       "provider": "claude",
-      "model": "claude-haiku-5-5",
-      "effort": "max"
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
     }
   ],
   "setup": [
