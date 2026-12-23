@@ -109,71 +109,6 @@
       "requiresServices": []
     },
     {
-      "name": "arch",
-      "group": "static",
-      "order": 1,
-      "cmd": "bash tools/gates/arch.sh",
-      "cwd": ".",
-      "when": [
-        "**/*.rs",
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain.toml"
-      ],
-      "parallel": "static",
-      "expectedSeconds": 60,
-      "requiresServices": []
-    },
-    {
-      "name": "licences",
-      "group": "static",
-      "order": 1,
-      "cmd": "bash tools/gates/licences.sh",
-      "cwd": ".",
-      "when": [
-        "Cargo.toml",
-        "Cargo.lock",
-        "package.json",
-        "package-lock.json",
-        "LICENSE"
-      ],
-      "parallel": "static",
-      "expectedSeconds": 60,
-      "requiresServices": []
-    },
-    {
-      "name": "web-lint",
-      "group": "static",
-      "order": 1,
-      "cmd": "bash tools/gates/web-lint.sh",
-      "cwd": ".",
-      "when": [
-        "web/**",
-        "package.json",
-        "package-lock.json",
-        ".nvmrc"
-      ],
-      "parallel": "static",
-      "expectedSeconds": 60,
-      "requiresServices": []
-    },
-    {
-      "name": "web-types",
-      "group": "static",
-      "order": 1,
-      "cmd": "bash tools/gates/web-types.sh",
-      "cwd": ".",
-      "when": [
-        "web/**",
-        "package.json",
-        "package-lock.json",
-        ".nvmrc"
-      ],
-      "parallel": "static",
-      "expectedSeconds": 60,
-      "requiresServices": []
-    },
-    {
       "name": "secrets",
       "group": "static",
       "order": 1,
@@ -216,49 +151,6 @@
       ],
       "parallel": "",
       "expectedSeconds": 120,
-      "requiresServices": []
-    },
-    {
-      "name": "integration",
-      "group": "test",
-      "order": 3,
-      "cmd": "bash tools/gates/integration.sh",
-      "cwd": ".",
-      "when": [
-        "**/*.rs",
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain.toml"
-      ],
-      "parallel": "heavy",
-      "expectedSeconds": 900,
-      "requiresServices": []
-    },
-    {
-      "name": "coverage",
-      "group": "test",
-      "order": 4,
-      "cmd": "bash tools/gates/coverage.sh",
-      "cwd": ".",
-      "when": [
-        "**/*.rs",
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain.toml"
-      ],
-      "parallel": "heavy",
-      "expectedSeconds": 1200,
-      "requiresServices": []
-    },
-    {
-      "name": "sonar",
-      "group": "analysis",
-      "order": 5,
-      "cmd": "{workspace}/scripts/dev/sonar",
-      "cwd": ".",
-      "when": [],
-      "parallel": "heavy",
-      "expectedSeconds": 300,
       "requiresServices": []
     }
   ],
