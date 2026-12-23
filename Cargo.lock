@@ -227,6 +227,13 @@ name = "xd-api-kit"
 version = "0.1.0"
 
 [[package]]
+name = "xd-arch-check"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "xd-core"
 version = "4.0.0"
 dependencies = [
