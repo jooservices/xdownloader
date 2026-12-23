@@ -3,7 +3,8 @@
   "private": true,
   "license": "MIT",
   "workspaces": [
-    "web/tools"
+    "web/tools",
+    "web/eslint-layers"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
