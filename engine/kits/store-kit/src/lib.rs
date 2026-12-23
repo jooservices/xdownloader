@@ -12,6 +12,7 @@
 
 mod migrate;
 mod outbox;
+mod upgrade;
 
 use std::cell::Cell;
 use std::fmt;
@@ -27,6 +28,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavio
 
 pub use migrate::{Migration, migrate};
 pub use outbox::{StoredEvent, append, listen, prepare};
+pub use upgrade::{Opened, open_checked};
 
 const READERS: usize = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -42,6 +44,8 @@ pub enum StoreError {
     Damaged(String),
     /// The file was written by a newer version (`store.newer`).
     Newer { found: u32, supported: u32 },
+    /// The database upgrade failed and its verified backup was restored (`store.upgrade_failed`).
+    UpgradeFailed(String),
     /// Any other failure (`store.failed`).
     Sql(String),
 }
@@ -55,6 +59,7 @@ impl StoreError {
             Self::Busy => "store.busy",
             Self::Damaged(_) => "store.damaged",
             Self::Newer { .. } => "store.newer",
+            Self::UpgradeFailed(_) => "store.upgrade_failed",
             Self::Sql(_) => "store.failed",
         }
     }
@@ -63,7 +68,9 @@ impl StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Damaged(text) | Self::Sql(text) => write!(f, "{}: {text}", self.code()),
+            Self::Damaged(text) | Self::Sql(text) | Self::UpgradeFailed(text) => {
+                write!(f, "{}: {text}", self.code())
+            }
             Self::Newer { found, supported } => {
                 write!(f, "{}: found {found}, supported {supported}", self.code())
             }
