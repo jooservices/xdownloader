@@ -1,0 +1,28 @@
+{
+  "name": "@xdownloader/design",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./theme.ts",
+    "./tokens.css": "./tokens.css"
+  },
+  "scripts": {
+    "build": "tsc --build --noEmit",
+    "test": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@fontsource/be-vietnam-pro": "5.3.1",
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "@mantine/core": "9.9.1",
+    "@mantine/hooks": "9.9.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "vitest": "5.1.2"
+  }
+}

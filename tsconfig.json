@@ -1,4 +1,4 @@
 {
   "files": [],
-  "references": [{ "path": "web/tools" }]
+  "references": [{ "path": "web/tools" }, { "path": "web/design" }]
 }
