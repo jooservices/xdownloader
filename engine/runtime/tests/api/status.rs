@@ -171,11 +171,15 @@ async fn the_routes_say_what_the_approved_file_says() {
     let rig = rig().await;
     let status = Arc::new(Status::new(rig.registry.clone(), &rig.home));
     let code = serde_json::to_value(document(vec![status_routes(status)])).unwrap();
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.yaml");
-    let approved: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    let report = compare(&code, &approved);
+    let report = compare(&code, &approved());
     assert!(report.is_empty(), "{}", report.join("\n"));
-    let paths = code["paths"].as_object().unwrap();
-    assert_eq!(paths.len(), 2);
-    assert!(paths.contains_key("/api/v1/health") && paths.contains_key("/api/v1/capabilities"));
+    let mut paths: Vec<_> = code["paths"].as_object().unwrap().keys().collect();
+    paths.sort();
+    assert_eq!(paths, ["/api/v1/capabilities", "/api/v1/health"]);
+}
+
+fn approved() -> Value {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let text = std::fs::read_to_string(format!("{root}/../../api/openapi.yaml")).unwrap();
+    serde_yaml_ng::from_str(&text).unwrap()
 }
