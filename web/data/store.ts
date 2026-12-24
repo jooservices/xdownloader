@@ -99,17 +99,22 @@ export function createStore() {
     return items;
   }
 
+  // What a list read is held unless the store already has a newer revision of it.
+  function seed(items: Download[]): void {
+    items.forEach((item) => {
+      const have = downloads.get(item.id);
+      if (have === undefined || item.revision >= have.revision) {
+        put(item);
+      }
+    });
+  }
+
   // The list wins over what is held when it is not older; a held download that the list does not name is read alone.
   async function reloadAll(): Promise<void> {
     try {
       const items = await readAll();
       const named = new Set(items.map((item) => item.id));
-      items.forEach((item) => {
-        const have = downloads.get(item.id);
-        if (have === undefined || item.revision >= have.revision) {
-          put(item);
-        }
-      });
+      seed(items);
       await Promise.all([...downloads.keys()].filter((id) => !named.has(id)).map(load));
     } catch {
       // the old list stays; the next reload or event fixes it
@@ -150,6 +155,7 @@ export function createStore() {
       notify("c");
     },
     change,
+    seed,
     ensure: (id: string): Promise<void> => (downloads.has(id) ? Promise.resolve() : load(id)),
     apply,
     reloadAll,

@@ -56,3 +56,15 @@ export interface RowActions {
   menu(id: string): void;
   act(id: string, action: RowAction): void;
 }
+
+// What one row of the list can ask for. A fix is the one button of a stopped download.
+export type Fix = "relink" | "choose_folder" | "approve";
+
+export interface ListActions {
+  toggle(id: string, range: boolean): void;
+  pause(id: string): void;
+  resume(id: string): void;
+  fix(id: string, fix: Fix): void;
+  saveHere(id: string): void;
+  menu(id: string): void;
+}

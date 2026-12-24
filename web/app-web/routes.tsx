@@ -1,18 +1,13 @@
 import { Navigate, useParams, type RouteObject } from "react-router";
-import { useText } from "@xdownloader/design/i18n";
 import { AddOne } from "../views/add/AddOne.tsx";
 import { MenuPage } from "../views/downloads/MenuPage.tsx";
+import { DownloadList } from "../views/downloads/DownloadList.tsx";
 import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
 import { AppFrame } from "./AppFrame.tsx";
 import { pages, type PageEntry } from "./pages.ts";
 
 export const HOME = "/downloads";
-
-function List() {
-  const t = useText();
-  return <p>{t("list.empty")}</p>;
-}
 
 function DetailRoute() {
   const { id, tab } = useParams();
@@ -27,7 +22,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
     {
       element: <AppFrame />,
       children: [
-        { path: HOME, element: <List /> },
+        { path: HOME, element: <DownloadList /> },
         { path: `${HOME}/add`, element: <AddOne /> },
         { path: `${HOME}/:id/settings`, element: <Properties /> },
         { path: `${HOME}/:id/menu`, element: <MenuPage /> },

@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { useChange, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
+import { useChange, useChanges, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
 import { store } from "./store.ts";
 import { download, progress, startEngine } from "./testkit.ts";
 
@@ -84,4 +84,18 @@ test("useChange saves through the store; useLanes and useCredentials read the li
   const button = await screen.findByText("1-0");
   await act(async () => button.click());
   expect(engine.patches[0]?.ifMatch).toBe("2");
+});
+
+function Many() {
+  const change = useChanges();
+  return <button onClick={() => void change("m", { desired_state: "paused" })}>pause</button>;
+}
+
+test("useChanges saves a change of any id through the store", async () => {
+  const engine = startEngine();
+  engine.downloads.set("m", download("m", 4));
+  await store.ensure("m");
+  render(<Many />);
+  await act(async () => screen.getByText("pause").click());
+  expect(engine.patches[0]).toMatchObject({ id: "m", ifMatch: "4", body: { desired_state: "paused" } });
 });

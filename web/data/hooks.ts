@@ -33,5 +33,10 @@ export function useChange(id: string): (change: DownloadChange) => Promise<Saved
   return useCallback((change) => store.change(id, change), [id]);
 }
 
+// One function for every row of a list: the id is given with each change.
+export function useChanges(): (id: string, change: DownloadChange) => Promise<Saved> {
+  return store.change;
+}
+
 export const useLanes = (): Lane[] => useList(readLanes);
 export const useCredentials = (): Credential[] => useList(readCredentials);
