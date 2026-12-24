@@ -130,14 +130,8 @@ async fn a_healthy_engine_says_ready_and_makes_lists_and_restores_copies() {
 #[tokio::test]
 async fn a_folder_that_cannot_be_used_is_store_failed() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("backups"), "a file").unwrap();
     let running = Running::start(dir).await;
-    let folder = running.dir.path().join("backups");
-    until("the first copy", || {
-        folder.is_dir() && folder.read_dir().is_ok_and(|d| d.count() > 0)
-    })
-    .await;
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::write(&folder, "a file").unwrap();
     let (status, body) = running.call("GET", "/api/v1/backups").await;
     assert_eq!((status, code(&body)), (500, "store.failed"));
     let (status, body) = running.call("POST", "/api/v1/backups").await;
