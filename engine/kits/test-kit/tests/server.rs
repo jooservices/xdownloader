@@ -266,3 +266,50 @@ async fn poisoned_lock_is_still_usable() {
     server.file("/a", 5);
     assert_eq!(get(&server, "/a").await.status, 200);
 }
+
+#[tokio::test]
+async fn headers_are_added_to_every_answer_of_the_path() {
+    let server = FakeServer::start(1).await;
+    server.file("/a", 10);
+    server.headers(
+        "/a",
+        &[
+            ("Content-Disposition", "attachment; filename=\"bài 1.pdf\""),
+            ("ETag", "\"v1\""),
+        ],
+    );
+    let first = get(&server, "/a").await;
+    assert_eq!(
+        first.header("Content-Disposition"),
+        Some("attachment; filename=\"bài 1.pdf\"")
+    );
+    assert_eq!(first.header("ETag"), Some("\"v1\""));
+    let part = get_with(&server, "/a", "Range: bytes=0-0\r\n").await;
+    assert_eq!(part.status, 206);
+    assert_eq!(part.header("ETag"), Some("\"v1\""));
+    assert_eq!(get(&server, "/other").await.header("ETag"), None);
+}
+
+#[tokio::test]
+async fn setting_headers_again_replaces_the_old_ones() {
+    let server = FakeServer::start(1).await;
+    server.file("/a", 10);
+    server.headers("/a", &[("ETag", "\"v1\"")]);
+    server.headers("/a", &[("ETag", "\"v2\"")]);
+    let answer = get(&server, "/a").await;
+    assert_eq!(answer.header("ETag"), Some("\"v2\""));
+    assert_eq!(
+        answer.headers.iter().filter(|(n, _)| n == "ETag").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn headers_of_a_path_without_a_file_are_kept_for_its_script() {
+    let server = FakeServer::start(1).await;
+    server.headers("/m", &[("X-One", "1")]);
+    server.script("/m", vec![Act::Status(410)]);
+    let answer = get(&server, "/m").await;
+    assert_eq!(answer.status, 410);
+    assert_eq!(answer.header("X-One"), Some("1"));
+}
