@@ -3097,9 +3097,11 @@ dependencies = [
  "async-trait",
  "axum",
  "http-body-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "tokio",
  "tower",
  "utoipa",
@@ -3107,6 +3109,7 @@ dependencies = [
  "xd-api-kit",
  "xd-core",
  "xd-store-kit",
+ "xd-tool-kit",
 ]
 
 [[package]]

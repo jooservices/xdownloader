@@ -10,47 +10,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use xd_api_kit::{Actor, ApiState, Role, Via, assemble_guarded};
-use xd_core::control::{
-    ControlError, Desired, Downloads, Events, Failure, New, Page, Patch, Query, Snapshot,
-};
-use xd_core::files::Removal;
+use xd_core::control::Events;
 use xd_insight::domain::gain::LaneShare;
 use xd_insight::http::gain::{Measured, Measures, body, routes};
-
-struct Nothing;
-
-#[async_trait]
-impl Downloads for Nothing {
-    async fn add(&self, _new: New) -> Result<String, ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn set(&self, _id: &str, _d: Desired, _rev: Option<u64>) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn hold(&self, _id: &str, _why: Failure) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn clear(&self, _id: &str, _code: &str) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn patch(&self, _id: &str, _p: Patch, _rev: Option<u64>) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn remove(
-        &self,
-        _id: &str,
-        _files: Option<Removal>,
-        _rev: Option<u64>,
-    ) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn get(&self, _id: &str) -> Option<Snapshot> {
-        None
-    }
-    async fn list(&self, _query: Query) -> Page {
-        Page::default()
-    }
-}
 
 fn share(lane: &str, bytes: u64, secs: u64) -> LaneShare {
     LaneShare {
@@ -68,6 +30,8 @@ fn measured(shares: Vec<LaneShare>) -> Measured {
         total: Duration::from_secs(100),
     }
 }
+
+mod common;
 
 struct Fixed;
 
@@ -96,7 +60,7 @@ async fn router() -> (TempDir, Router) {
         .expect("open");
     let (sender, _) = tokio::sync::broadcast::channel(4);
     let state = ApiState {
-        downloads: Arc::new(Nothing),
+        downloads: Arc::new(common::Known),
         pool,
         events: Events(sender),
     };
