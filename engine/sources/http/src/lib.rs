@@ -6,11 +6,13 @@ mod header;
 mod name;
 mod open;
 mod probe;
+mod sniff;
 mod validator;
 
 pub use client::Client;
 pub use name::file_name;
 pub use open::{ContentRange, content_range};
+pub use sniff::is_page_instead;
 pub use validator::{modified_at, validator};
 
 use async_trait::async_trait;
