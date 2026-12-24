@@ -3034,11 +3034,17 @@ dependencies = [
 name = "xdl"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clap",
  "clap_complete",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
