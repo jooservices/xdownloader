@@ -1,0 +1,15 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./test-setup.ts"],
+    include: ["*.test.{ts,tsx}"],
+    coverage: {
+      provider: "v8",
+      include: ["feed.ts", "events.ts", "events.worker.ts", "store.ts", "hooks.ts"],
+      reporter: ["text"],
+      thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
+    },
+  },
+});
