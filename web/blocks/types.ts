@@ -2,6 +2,7 @@
 // they follow api/openapi.yaml (Download, Progress) and the segment of the planner.
 export type State = "held" | "queued" | "running" | "paused" | "completed" | "failed";
 export type Kind = "video" | "audio" | "image" | "document" | "program" | "archive" | "other";
+export type ListMode = "simple" | "full";
 export type Failure = { code: string; values: Record<string, string> };
 
 export type Segment = { start: number; end: number; done: number; lane: string };

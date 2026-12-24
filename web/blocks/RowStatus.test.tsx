@@ -55,12 +55,16 @@ it("a paused download of unknown size tells the bytes only", () => {
 });
 
 it("a finished download says so, and says more when the content was checked", () => {
-  const plain = line(download({ state: "completed" }));
+  const plain = line(download({ state: "completed", size: null }));
   expect(plain.container).toHaveTextContent(/^Đã xong$/);
   plain.unmount();
   const checked = line(download({ state: "completed", verified: "matched" }), LIVE);
-  expect(checked.container).toHaveTextContent("Đã xong, đúng nội dung");
+  expect(checked.container).toHaveTextContent("Đã xong, đúng nội dung · 20 MB");
   expect(checked.container.textContent).not.toContain("%");
+});
+
+it("a finished download shows its size after a dot", () => {
+  expect(line(download({ state: "completed", size: 104_900_000 })).container).toHaveTextContent(/^Đã xong · 104,9 MB$/);
 });
 
 it("a queued download waits, a held one without a reason waits too", () => {

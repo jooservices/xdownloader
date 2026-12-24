@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import axe from "axe-core";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { store } from "../data/store.ts";
 import { operation, replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
@@ -72,8 +72,9 @@ const table = [
   { path: "/downloads/:id/:tab", element: <p>page</p> },
 ];
 
-function open(address = "/downloads") {
-  const router = createMemoryRouter(table, { initialEntries: [address] });
+function open(address = "/downloads", mode?: "simple" | "full") {
+  const routes = mode === undefined ? table : [{ element: <Outlet context={{ mode }} />, children: table }];
+  const router = createMemoryRouter(routes, { initialEntries: [address] });
   render(
     <Providers>
       <RouterProvider router={router} />
@@ -85,7 +86,7 @@ function open(address = "/downloads") {
 const reads = () => engine.calls.filter((c) => c.path === "/api/v1/downloads" && c.query.includes("limit")).map((c) => new URLSearchParams(c.query));
 const rowsOnScreen = () => screen.getAllByRole("row").slice(1);
 
-test("AC1 the rows show name, site, progress, size, speed, time left, actions and the count", async () => {
+test("AC1 the rows show name, site, progress with its sizes, speed, time left, actions and the count", async () => {
   serve([
     item(1, { name: "ubuntu.iso", site: "releases.ubuntu.com", size: 5_900_000_000, done: 3_600_000_000 }),
     item(2, { name: "done.msi", state: "completed", verified: "matched", size: 378_000_000, done: 378_000_000 }),
@@ -94,17 +95,36 @@ test("AC1 the rows show name, site, progress, size, speed, time left, actions an
   expect(await screen.findByText("ubuntu.iso")).toBeTruthy();
   act(() => store.setProgress([{ id: "dl_1", done: 3_600_000_000, size: 5_900_000_000, bytes_per_sec: 42_500_000, left_seconds: 56 }]));
   const grid = screen.getByRole("grid", { name: "Danh sách file tải" });
-  expect(within(grid).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Tên file", "Tiến độ", "Dung lượng", "Tốc độ", "Còn lại", "Thao tác khác"]);
+  expect(within(grid).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Tên file", "Tiến độ", "Tốc độ", "Còn lại", "Thao tác khác"]);
   const first = rowsOnScreen()[0] as HTMLElement;
   expect(first).toHaveTextContent("releases.ubuntu.com");
   expect(first).toHaveTextContent("61%");
   expect(first).toHaveTextContent("3,6 GB / 5,9 GB");
-  expect(first).toHaveTextContent("5,9 GB");
   expect(first).toHaveTextContent("42,5 MB/s");
   expect(first).toHaveTextContent("56 giây");
-  expect(rowsOnScreen()[1]).toHaveTextContent("Đã xong, đúng nội dung");
+  expect(rowsOnScreen()[1]).toHaveTextContent("Đã xong, đúng nội dung · 378 MB");
   expect(screen.getByText("2 file")).toBeTruthy();
   expect(grid).toHaveAttribute("aria-rowcount", "3");
+});
+
+test("full mode adds connections, parts, lane and errors, and shows an em dash where the engine sends nothing", async () => {
+  serve([item(1, { name: "ubuntu.iso" }), item(2, { state: "failed", failure: { code: "source.link_expired", values: {} } })]);
+  open("/downloads", "full");
+  await screen.findByText("ubuntu.iso");
+  const grid = screen.getByRole("grid", { name: "Danh sách file tải" });
+  expect(grid).toHaveAttribute("data-mode", "full");
+  expect(within(grid).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["", "Tên file", "Tiến độ", "Tốc độ", "Còn lại", "Kết nối", "Phần", "Làn mạng", "Lỗi / thử lại", "Thao tác khác"]);
+  const cells = within(rowsOnScreen()[0] as HTMLElement).getAllByRole("gridcell").map((c) => c.textContent);
+  expect(cells.slice(5, 9)).toEqual(["\u2014", "\u2014", "\u2014", "\u2014"]);
+  expect(rowsOnScreen()[1]).toHaveTextContent("source.link_expired");
+});
+
+test("simple mode, named by the frame, has no extra columns", async () => {
+  serve([item(1)]);
+  open("/downloads", "simple");
+  await screen.findByText("file-1.iso");
+  expect(screen.getByRole("grid", { name: "Danh sách file tải" })).toHaveAttribute("data-mode", "simple");
+  expect(screen.queryByRole("columnheader", { name: "Kết nối" })).toBeNull();
 });
 
 test("the first read asks for the newest first, 100 rows", async () => {
@@ -343,7 +363,7 @@ test("AC5 every control can be reached with the keyboard in reading order and ax
     await user.tab();
     order.push(document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
   }
-  expect(order.slice(0, 8)).toEqual(["Danh sách file tải", "Chọn tất cả", "Tên file", "Tiến độ", "Dung lượng", "Chọn file-1.iso", "Tạm dừng", "Thao tác khác"]);
+  expect(order.slice(0, 7)).toEqual(["Danh sách file tải", "Chọn tất cả", "Tên file", "Tiến độ", "Chọn file-1.iso", "Tạm dừng", "Thao tác khác"]);
   const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false }, region: { enabled: false } } });
   expect(result.violations.map((v) => v.id)).toEqual([]);
 });

@@ -88,11 +88,14 @@ function Waiting(p: { text: Key }) {
   );
 }
 
-function Done(p: { checked: boolean }) {
+function Done(p: { checked: boolean; size: number | null }) {
   const t = useText();
+  const lang = useLanguage();
+  const text = t(p.checked ? "row.done_checked" : "row.done");
+  const sized = p.size === null ? text : `${text} · ${sizeText(p.size, lang)}`;
   return (
     <Line tone="good" glyph="check">
-      <span className="clip">{t(p.checked ? "row.done_checked" : "row.done")}</span>
+      <span className="clip num">{sized}</span>
     </Line>
   );
 }
@@ -104,7 +107,7 @@ const BY_STATE: Record<State, (c: Context) => ReactNode> = {
   queued: () => <Waiting text="row.queued" />,
   running: (c) => <Running done={c.done} size={c.size} live={c.live} />,
   paused: (c) => <Paused done={c.done} size={c.size} />,
-  completed: (c) => <Done checked={c.item.verified === "matched"} />,
+  completed: (c) => <Done checked={c.item.verified === "matched"} size={c.size} />,
   failed: (c) => (c.item.failure ? <Stopped failure={c.item.failure} tone="bad" onFix={c.onFix} /> : <Waiting text="state.failed" />),
 };
 

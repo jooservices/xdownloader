@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { DEFAULT_SORT, ariaSort, between, commandOf, grouped, nextSort, picked, problemOf, tickOf } from "../views/downloads/list-model.ts";
+import { COLUMNS, DEFAULT_SORT, ariaSort, columnsFor, between, commandOf, grouped, nextSort, picked, problemOf, tickOf } from "../views/downloads/list-model.ts";
 
 test("a heading sorts up, then down, then back to the newest first", () => {
   expect(nextSort(DEFAULT_SORT, "name")).toBe("name");
@@ -69,4 +69,10 @@ test("a row that another client removed is no problem, any other code is told", 
 test("numbers have the groups of the language", () => {
   expect(grouped(10000, "vi")).toBe("10.000");
   expect(grouped(10000, "en")).toBe("10,000");
+});
+
+test("simple mode has name, progress, speed and time left and no size; full adds four more", () => {
+  expect(columnsFor("simple").map((c) => c.id)).toEqual(["name", "progress", "speed", "left"]);
+  expect(columnsFor("full").map((c) => c.id)).toEqual(COLUMNS.map((c) => c.id));
+  expect(columnsFor("full").slice(4).map((c) => c.id)).toEqual(["connections", "parts", "lane", "errors"]);
 });

@@ -126,7 +126,7 @@ export function AppFrame(): JSX.Element {
         {state !== "open" && <OfflineBanner state={state} onRetry={retry} />}
         <Bar lost={lost} busy={summary !== undefined && summary.counts.running + summary.counts.queued > 0} />
         <div className="frame-content">
-          <Outlet />
+          <Outlet context={{ mode }} />
         </div>
       </main>
       <PhoneFrame />

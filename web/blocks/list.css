@@ -1,5 +1,6 @@
 /* The list of V13. The columns are one template, shared by the header and the rows (--extra). */
-.list-grid { --extra: 84px 92px 96px; position: relative; }
+.list-grid { --extra: 96px 120px; position: relative; }
+.list-grid[data-mode='full'] { --extra: 96px 120px 72px 72px 96px minmax(96px, 140px); }
 .list-head, .list-row { display: grid; grid-template-columns: 40px minmax(200px, 1.25fr) minmax(190px, 1fr) var(--extra) 88px; column-gap: 16px; align-items: center; padding-inline: 12px; }
 .list-row { position: absolute; inset-inline: 0; top: 0; box-sizing: border-box; border-bottom: 1px solid var(--line); }
 .list-row:hover { background: var(--raised); }
@@ -40,7 +41,7 @@
 .when-narrow { display: none; }
 @media (max-width: 760px) {
   .list-head { display: flex; height: 44px; column-gap: 14px; padding-inline: 8px; }
-  .list-head .col-size, .list-head .col-left { display: none; }
+  .list-head .col-left, .list-head .col-connections, .list-head .col-parts, .list-head .col-lane, .list-head .col-errors { display: none; }
   .list-row { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: 'check name actions' '. progress progress'; row-gap: 6px; column-gap: 8px; align-content: center; padding-inline: 8px 12px; }
   .list-row .cell-check { grid-area: check; }
   .list-row .cell-name { grid-area: name; }

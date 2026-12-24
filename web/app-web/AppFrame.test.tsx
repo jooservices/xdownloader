@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import axe from "axe-core";
-import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation, useOutletContext } from "react-router";
 import { LanguageProvider } from "@xdownloader/design/i18n";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { store } from "../data/store.ts";
@@ -74,6 +74,10 @@ afterEach(() => {
   table.length = 0;
 });
 
+function Mode() {
+  return <output data-testid="mode">{useOutletContext<{ mode: string }>().mode}</output>;
+}
+
 function Where() {
   const at = useLocation();
   return <output data-testid="where">{at.pathname + at.search}</output>;
@@ -86,7 +90,7 @@ function open(address = "/downloads", pages: PageEntry[] = [], mode: "vi" | "en"
       {
         element: <AppFrame />,
         children: [
-          { path: "/downloads", element: <><Where /><input aria-label="typed" /></> },
+          { path: "/downloads", element: <><Where /><Mode /><input aria-label="typed" /></> },
           { path: "/downloads/add", element: <Where /> },
           ...pages.map((p) => ({ path: p.path, element: <Where /> })),
         ],
@@ -241,6 +245,14 @@ test("Đầy đủ is saved in the preferences and shown as chosen", async () =>
   await userEvent.click(screen.getByRole("button", { name: "Đầy đủ" }));
   expect(seen.find((s) => s.method === "PATCH" && s.path === "/api/v1/me/preferences")?.body).toEqual({ mode: "full" });
   await waitFor(() => expect(screen.getByRole("button", { name: "Đầy đủ" })).toHaveAttribute("aria-pressed", "true"));
+});
+
+test("the view gets the mode of the preferences at once when the switch is pressed", async () => {
+  open();
+  await known();
+  expect(screen.getByTestId("mode")).toHaveTextContent("simple");
+  await userEvent.click(screen.getByRole("button", { name: "Đầy đủ" }));
+  await waitFor(() => expect(screen.getByTestId("mode")).toHaveTextContent("full"));
 });
 
 test("the speed limit is changed with one patch to the core settings", async () => {

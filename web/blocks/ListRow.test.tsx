@@ -34,18 +34,19 @@ it("is a row of the grid at its place, with name, site and the cells of a runnin
   expect(screen.getByTitle("ubuntu.iso")).toHaveTextContent("ubuntu.iso");
   expect(container).toHaveTextContent("releases.ubuntu.com");
   const cells = screen.getAllByRole("gridcell").map((cell) => cell.textContent);
-  expect(cells.slice(3, 6)).toEqual(["20 MB", "42,5 MB/s", "56 giây"]);
+  expect(cells.slice(3, 5)).toEqual(["42,5 MB/s", "56 giây"]);
+  expect(cells).toHaveLength(6);
   expect(container.querySelector(".strip")).not.toBeNull();
 });
 
-it("speed and time left stay empty when there is no live progress, and size when it is not known", () => {
+it("speed and time left stay empty when there is no live progress", () => {
   row(download({ size: null }));
-  expect(screen.getAllByRole("gridcell").map((cell) => cell.textContent).slice(3, 6)).toEqual(["", "", ""]);
+  expect(screen.getAllByRole("gridcell").map((cell) => cell.textContent).slice(3, 5)).toEqual(["", ""]);
 });
 
 it("time left stays empty while the engine does not know it", () => {
   row(download({ size: 20_000_000 }), { progress: { ...LIVE, left_seconds: null } });
-  expect(screen.getAllByRole("gridcell")[5]).toHaveTextContent("");
+  expect(screen.getAllByRole("gridcell")[4]).toHaveTextContent("");
 });
 
 it("a paused or failed download has a dim strip and a play button", async () => {
@@ -127,8 +128,8 @@ it("the button of the status asks for the fix with the id of the row", async () 
 
 it("a finished download ignores live progress that arrives late", () => {
   const { container } = row(download({ state: "completed", done: 20_000_000, size: 20_000_000 }), { progress: { ...LIVE, size: 1 } });
-  expect(screen.getAllByRole("gridcell")[3]).toHaveTextContent("20 MB");
-  expect(container).toHaveTextContent("Đã xong");
+  expect(screen.getAllByRole("gridcell")[3]).toHaveTextContent("");
+  expect(container).toHaveTextContent("Đã xong · 20 MB");
 });
 
 it("is drawn again only when its own data, progress, selection or place change", () => {
@@ -141,4 +142,25 @@ it("is drawn again only when its own data, progress, selection or place change",
   view.rerender(tree({ ...item, done: 6_000_000 }, { act }));
   expect(screen.getByRole("row")).toBe(first);
   expect(screen.getByText("30%")).toBeInTheDocument();
+});
+
+it("full mode adds connections, parts, lane and errors; where the engine sends nothing it shows an em dash", () => {
+  const act = actions();
+  render(
+    <LanguageProvider language="vi">
+      <ListRow item={download({})} mode="full" index={0} selected={false} top={0} height={72} act={act} />
+    </LanguageProvider>,
+  );
+  const cells = screen.getAllByRole("gridcell").map((cell) => cell.textContent);
+  expect(cells.slice(5, 9)).toEqual(["\u2014", "\u2014", "\u2014", "\u2014"]);
+});
+
+it("full mode tells the code of the failure in the errors cell", () => {
+  const act = actions();
+  render(
+    <LanguageProvider language="vi">
+      <ListRow item={download({ state: "failed", failure: { code: "disk.full", values: {} } })} mode="full" index={0} selected={false} top={0} height={72} act={act} />
+    </LanguageProvider>,
+  );
+  expect(screen.getAllByRole("gridcell")[8]).toHaveTextContent("disk.full");
 });

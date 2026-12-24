@@ -4,8 +4,8 @@ import { Glyph, type GlyphName } from "./Glyph.tsx";
 import { KindIcon } from "./KindIcon.tsx";
 import { RowStatus } from "./RowStatus.tsx";
 import { SegmentStrip } from "./SegmentStrip.tsx";
-import { durationText, sizeText } from "./format.ts";
-import type { Download, ListActions, Progress } from "./types.ts";
+import { durationText } from "./format.ts";
+import type { Download, ListActions, ListMode, Progress } from "./types.ts";
 import "./list.css";
 
 const LANE = "all";
@@ -14,6 +14,7 @@ type Props = {
   item: Download;
   progress?: Progress;
   index: number;
+  mode?: ListMode;
   selected: boolean;
   current?: boolean;
   top: number;
@@ -65,16 +66,30 @@ function Main(p: { item: Download; act: ListActions }) {
   );
 }
 
-function Numbers(p: { item: Download; live: Progress | undefined; size: number | null }) {
+const NONE = "\u2014";
+
+// The engine does not send the connections in use, the parts or the lane of a download yet: an em dash, never a made-up number.
+function FullCells(p: { item: Download }) {
+  return (
+    <>
+      <div role="gridcell" className="cell-extra num end">{NONE}</div>
+      <div role="gridcell" className="cell-extra num end">{NONE}</div>
+      <div role="gridcell" className="cell-extra">{NONE}</div>
+      <div role="gridcell" className="cell-extra clip">{p.item.failure?.code ?? NONE}</div>
+    </>
+  );
+}
+
+function Numbers(p: { item: Download; live: Progress | undefined; full: boolean }) {
   const t = useText();
   const lang = useLanguage();
   const running = p.item.state === "running" && p.live !== undefined;
   const left = p.live?.left_seconds ?? null;
   return (
     <>
-      <div role="gridcell" className="cell-extra num end">{p.size === null ? "" : sizeText(p.size, lang)}</div>
       <div role="gridcell" className="cell-extra num end">{running && p.live ? speed(p.live.bytes_per_sec, "MB/s", lang) : ""}</div>
       <div role="gridcell" className="cell-extra num end">{running && left !== null ? durationText(left, t) : ""}</div>
+      {p.full && <FullCells item={p.item} />}
     </>
   );
 }
@@ -114,7 +129,7 @@ export const ListRow = memo(function ListRow(p: Props) {
         <Strip item={item} done={done} size={size} />
         <RowStatus item={item} {...(live ? { progress: live } : {})} onFix={(fix) => act.fix(item.id, fix)} />
       </div>
-      <Numbers item={item} live={live} size={size} />
+      <Numbers item={item} live={live} full={p.mode === "full"} />
       <div role="gridcell" className="cell-actions">
         <Main item={item} act={act} />
         <button type="button" className="row-button" aria-haspopup="menu" aria-label={t("list.more")} onClick={() => act.menu(item.id)}>
