@@ -26,7 +26,7 @@ export function placeOf(pathname: string, search: string, pages: readonly PageEn
     const state = STATUSES.find((s) => s === query.get("state"));
     return filter === null ? { group: "status", id: state ?? "all" } : { group: "filter", id: filter };
   }
-  const page = pages.find((entry) => entry.path === pathname);
+  const page = pages.find((entry) => pathname === entry.path || pathname.startsWith(`${entry.path}/`));
   return page === undefined ? undefined : { group: "page", id: page.id };
 }
 
