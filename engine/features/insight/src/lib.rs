@@ -1,6 +1,7 @@
 //! Feature `insight`: measures where a download loses time and names the bottleneck.
 #![deny(missing_docs)]
 
+pub mod app;
 pub mod domain;
 pub mod http;
 pub mod store;
@@ -15,7 +16,11 @@ pub const MODULE: &str = "insight";
 /// # Errors
 /// The error of the store.
 pub async fn prepare(pool: &Pool) -> Result<(), StoreError> {
-    xd_store_kit::migrate(pool, MODULE, &[store::log::MIGRATION])
-        .await
-        .map(|_| ())
+    xd_store_kit::migrate(
+        pool,
+        MODULE,
+        &[store::log::MIGRATION, store::daily::MIGRATION],
+    )
+    .await
+    .map(|_| ())
 }
