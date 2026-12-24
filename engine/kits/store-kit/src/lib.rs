@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 
 pub use migrate::{Migration, migrate};
-pub use outbox::{StoredEvent, append, listen, prepare};
+pub use outbox::{StoredEvent, append, listen, prepare, stored_events};
 pub use upgrade::{Opened, open_checked};
 
 const READERS: usize = 4;

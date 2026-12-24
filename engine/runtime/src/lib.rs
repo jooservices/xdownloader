@@ -4,6 +4,7 @@ mod home;
 pub mod http;
 mod lock;
 mod log;
+pub mod store;
 mod unready;
 
 use std::collections::hash_map::RandomState;
@@ -205,7 +206,9 @@ async fn serve(
     let pool = xd_store_kit::open(&options.home.join("engine.db"))
         .await
         .map_err(StartError::Store)?;
-    xd_store_kit::prepare(&pool)
+    // The tables of the downloads, their marks and the outbox. The core that saves into them is
+    // not built yet, so the engine only holds the store for now.
+    let _store = store::SqliteDownloads::open(pool.clone())
         .await
         .map_err(StartError::Store)?;
     let events = Events(broadcast::channel(256).0);
@@ -462,6 +465,18 @@ mod tests {
         let key = std::fs::read_to_string(running.dir.path().join("engine.key")).unwrap();
         let with = fetch(port, roots, &[&format!("Authorization: Bearer {key}")]).await;
         assert!(with.starts_with("HTTP/1.1 200"), "{with}");
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn the_tables_of_the_downloads_exist_when_the_engine_is_up() {
+        let running = Running::start(false).await;
+        let db = rusqlite::Connection::open(running.dir.path().join("engine.db")).unwrap();
+        let tables = ["core_download", "core_mark", "kit_event"];
+        for table in tables {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            assert_eq!(db.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
         running.end().await;
     }
 

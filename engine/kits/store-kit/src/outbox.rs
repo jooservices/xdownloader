@@ -72,6 +72,24 @@ fn decode(id: i64, at: i64, json: &str) -> Result<StoredEvent, StoreError> {
     Ok(StoredEvent { id, at, event })
 }
 
+/// Every stored event, oldest first.
+///
+/// # Errors
+/// [`StoreError::Sql`] when the outbox is not prepared or an event cannot be read.
+pub async fn stored_events(pool: &Pool) -> Result<Vec<StoredEvent>, StoreError> {
+    pool.read(|c| {
+        let mut statement = c.prepare("SELECT id, at, json FROM kit_event ORDER BY id")?;
+        let rows =
+            statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?;
+        rows.map(|row| {
+            let (id, at, json) = row?;
+            decode(id, at, &json)
+        })
+        .collect()
+    })
+    .await
+}
+
 async fn next_event(
     pool: &Pool,
     listener: &'static str,

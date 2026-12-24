@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use xd_core::control::{Event, Stop};
-use xd_store_kit::{Pool, StoreError, StoredEvent, append, listen, open, prepare};
+use xd_store_kit::{Pool, StoreError, StoredEvent, append, listen, open, prepare, stored_events};
 
 fn completed(id: &str) -> Event {
     Event::Completed { id: id.into() }
@@ -273,4 +273,32 @@ async fn a_store_written_by_a_newer_version_is_refused_at_start() {
     .unwrap();
     let error = prepare(&pool).await.unwrap_err();
     assert_eq!(error.code(), "store.newer");
+}
+
+#[tokio::test]
+async fn stored_events_come_back_oldest_first_with_their_numbers() {
+    let (_dir, pool) = fresh().await;
+    assert!(stored_events(&pool).await.expect("empty").is_empty());
+    let first = add(&pool, completed("a")).await;
+    let second = add(&pool, completed("b")).await;
+    let all = stored_events(&pool).await.expect("all");
+    let seen: Vec<_> = all.iter().map(|e| (e.id, e.event.clone())).collect();
+    assert_eq!(seen, [(first, completed("a")), (second, completed("b"))]);
+}
+
+#[tokio::test]
+async fn an_unreadable_event_or_an_unprepared_store_is_an_error() {
+    let (_dir, pool) = fresh().await;
+    add(&pool, completed("a")).await;
+    pool.write(|tx| {
+        tx.execute("UPDATE kit_event SET json = '{'", [])?;
+        Ok(())
+    })
+    .await
+    .expect("damage");
+    let error = stored_events(&pool).await.expect_err("damaged event");
+    assert_eq!(error.code(), "store.failed");
+    let dir = TempDir::new().expect("temp dir");
+    let bare = open(&dir.path().join("bare.db")).await.expect("open");
+    assert!(stored_events(&bare).await.is_err());
 }

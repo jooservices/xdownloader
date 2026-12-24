@@ -20,6 +20,8 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
 xd-api-kit = { path = "../kits/api-kit" }
 xd-core = { path = "../core" }
 xd-store-kit = { path = "../kits/store-kit" }
+xd-test-kit = { path = "../kits/test-kit" }
+rusqlite = "0.44"
 xd-platform-os = { path = "../platform/os" }
 utoipa = "6"
 utoipa-axum = "0.3"
@@ -32,7 +34,6 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
-xd-test-kit = { path = "../kits/test-kit" }
 
 [lints]
 workspace = true
