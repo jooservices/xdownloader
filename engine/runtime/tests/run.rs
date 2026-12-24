@@ -177,13 +177,10 @@ async fn a_home_that_is_a_file_is_a_start_error() {
 }
 
 #[tokio::test]
-async fn a_database_that_is_not_one_is_a_start_error() {
+async fn a_database_that_cannot_be_opened_is_a_start_error() {
+    // A file that is no database is served as `engine.not_ready` (see tests/backups.rs).
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("engine.db"),
-        "this is not sqlite at all, just text",
-    )
-    .unwrap();
+    std::fs::create_dir(dir.path().join("engine.db")).unwrap();
     let error = failure(dir.path(), free_port().await).await;
     assert!(matches!(error, StartError::Store(_)), "{error}");
     assert_eq!(error.exit_code(), 1);

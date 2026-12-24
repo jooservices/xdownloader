@@ -1,5 +1,7 @@
 //! Assembly of the engine: the only place that names the modules.
 mod commands;
+mod daily;
+mod damaged;
 mod direct;
 mod home;
 pub mod http;
@@ -131,6 +133,14 @@ impl EngineFile {
     pub fn read(home: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(home.join(Self::NAME)).ok()?;
         serde_json::from_str(&text).ok()
+    }
+
+    fn new(port: u16) -> Self {
+        Self {
+            port,
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
     }
 
     fn write(&self, home: &Path) -> io::Result<()> {
@@ -303,11 +313,13 @@ pub async fn serve(
     }
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
-    let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
+    let log = Arc::new(Log::open(&options.home.join("logs")).map_err(StartError::Key)?);
     let key = http::write_key(&options.home).map_err(StartError::Key)?;
-    let pool = xd_store_kit::open(&options.home.join("engine.db"))
-        .await
-        .map_err(StartError::Store)?;
+    let Some(pool) =
+        damaged::store(&options.home, options.port, options.listen, &log, &stop).await?
+    else {
+        return Ok(());
+    };
     let events = Events(broadcast::channel(256).0);
     let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
     let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
@@ -318,13 +330,30 @@ pub async fn serve(
     let (registry, cx) = core(wired, pool.clone(), &events, &folder, secrets).await?;
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
     let modules = http::Modules::new(registry.clone(), manifests, settings);
+    let folder = damaged::folder(&options.home);
+    let backups = Arc::new(http::Backups::ready(
+        pool.clone(),
+        options.home.join("engine.db"),
+        folder.clone(),
+    ));
+    let daily = daily::Daily {
+        pool: pool.clone(),
+        folder,
+        log: log.clone(),
+        clock: Arc::new(daily::system_clock),
+    };
+    let copies = tokio::spawn(daily.run(stop.clone()));
     let state = ApiState {
         downloads: cx.downloads,
         pool,
         events,
     };
     let (router, _) = xd_api_kit::assemble(
-        vec![http::routes(app), http::modules(Arc::new(modules))],
+        vec![
+            http::routes(app),
+            http::modules(Arc::new(modules)),
+            http::backup_routes(&backups),
+        ],
         state,
     );
     let (listener, port) = http::bind(options.port, options.listen).await?;
@@ -346,6 +375,7 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
+    let _ = copies.await;
     let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;

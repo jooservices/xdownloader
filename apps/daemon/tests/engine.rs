@@ -124,7 +124,8 @@ fn mistakes_end_with_two_and_other_failures_with_one() {
         .unwrap();
     assert_eq!(wrong.status.code(), Some(2));
     assert!(text(&wrong).contains("usage: xdownloader"));
-    std::fs::write(home.path().join("engine.db"), "not a database, only text").unwrap();
+    // A file that is no database is served as `engine.not_ready`; a database that cannot be opened fails.
+    std::fs::create_dir(home.path().join("engine.db")).unwrap();
     let broken = command(home.path(), &["--no-browser"]).output().unwrap();
     assert_eq!(broken.status.code(), Some(1));
     assert!(text(&broken).contains("store."), "{}", text(&broken));

@@ -7,6 +7,7 @@
 //! In front of every route stands the guard of the local key ([`protect`]): only programs that know
 //! the key of this computer, and the own Web UI, may call the engine.
 mod assets;
+mod backups;
 mod convert;
 mod downloads;
 mod filter;
@@ -35,6 +36,7 @@ use xd_core::files::Files;
 use xd_core::module::Registry;
 
 pub use assets::{assets, complete};
+pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
 pub use health::routes as health;
 pub use listen::Listen;
 pub(crate) use listen::bind;

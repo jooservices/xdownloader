@@ -10,6 +10,7 @@
 //!
 //! The migration module name `kit` (tables `kit_*`) is reserved for this crate.
 
+mod backup;
 mod migrate;
 mod outbox;
 mod upgrade;
@@ -26,6 +27,9 @@ use tokio::sync::watch;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 
+pub use backup::{
+    Saved, copy, find, io_error, list, restore, restore_file, snapshot, verify, verify_file,
+};
 pub use migrate::{Migration, migrate};
 pub use outbox::{StoredEvent, append, listen, prepare, stored_events};
 pub use upgrade::{Opened, open_checked};
@@ -163,6 +167,15 @@ impl Pool {
             Ok(value)
         })
         .await
+    }
+
+    /// Run `f` on the writer connection, outside a transaction.
+    pub(crate) async fn exclusive<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let writer = Arc::clone(&self.writer);
+        blocking(move || f(&mut lock(&writer))).await
     }
 
     /// Run `f` on one of the reader connections.

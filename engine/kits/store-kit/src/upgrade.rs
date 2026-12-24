@@ -45,7 +45,7 @@ fn unique_backup_path(directory: &Path, version: u32, mut timestamp: u128) -> Pa
     }
 }
 
-fn validate_integrity(integrity: String) -> Result<(), StoreError> {
+pub(crate) fn validate_integrity(integrity: String) -> Result<(), StoreError> {
     if integrity == "ok" {
         Ok(())
     } else {
@@ -90,7 +90,7 @@ fn trim_backups(directory: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn sql_error(error: impl std::fmt::Display) -> StoreError {
+pub(crate) fn sql_error(error: impl std::fmt::Display) -> StoreError {
     StoreError::Sql(error.to_string())
 }
 
@@ -105,7 +105,7 @@ fn remove_sidecar(path: &Path, suffix: &str) -> Result<(), StoreError> {
     }
 }
 
-fn restore(path: &Path, backup: &Path) -> Result<(), StoreError> {
+pub(crate) fn restore(path: &Path, backup: &Path) -> Result<(), StoreError> {
     remove_sidecar(path, "-wal")?;
     remove_sidecar(path, "-shm")?;
     std::fs::copy(backup, path).map_err(sql_error)?;
