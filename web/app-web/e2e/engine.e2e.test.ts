@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, request, test } from "@playwright/test";
 
 // The real engine serves the built page (--web-dir) and a fake server of the test kit holds the file.
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -62,13 +62,14 @@ test("the page of the real engine has no CSP error and no 404 and lists the down
     const link = `${await firstLine(fake)}/a.bin`;
     const key = await until("engine.key", () => (existsSync(join(home, "engine.json")) ? readFileSync(join(home, "engine.key"), "utf8").trim() : undefined));
     const base = `http://127.0.0.1:${String(port)}`;
-    const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
-    const added = await fetch(`${base}/api/v1/downloads`, { method: "POST", headers, body: JSON.stringify({ url: link }) });
-    expect(added.status).toBe(201);
+    const api = await request.newContext({ baseURL: base, extraHTTPHeaders: { authorization: `Bearer ${key}` } });
+    const added = await api.post("/api/v1/downloads", { data: { url: link } });
+    expect(added.status()).toBe(201);
     await until("the download completes", async () => {
-      const page = (await (await fetch(`${base}/api/v1/downloads`, { headers })).json()) as { items: { state: string }[] };
+      const page = (await (await api.get("/api/v1/downloads")).json()) as { items: { state: string }[] };
       return page.items.some((item) => item.state === "completed") ? true : undefined;
     });
+    await api.dispose();
 
     const context = await browser.newContext({ extraHTTPHeaders: { authorization: `Bearer ${key}` } });
     const page = await context.newPage();
