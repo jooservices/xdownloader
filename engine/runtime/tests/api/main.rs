@@ -4,5 +4,6 @@ mod contract;
 mod downloads;
 mod guarded;
 mod local_auth;
+mod notifications;
 mod probes;
 mod start_code;
