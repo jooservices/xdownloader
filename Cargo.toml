@@ -5,6 +5,7 @@ members = [
     "apps/daemon",
     "engine/core",
     "engine/features/capture",
+    "engine/features/insight",
     "engine/kits/api-kit",
     "engine/kits/net-kit",
     "engine/kits/store-kit",
