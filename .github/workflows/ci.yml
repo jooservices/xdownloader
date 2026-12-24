@@ -37,6 +37,8 @@ jobs:
           cache: npm
       - name: Install the web packages
         run: npm ci
+      - name: Install the Chromium that Playwright drives
+        run: npx playwright install --with-deps chromium
       - name: Test the web packages
         run: npm test
   gates:
