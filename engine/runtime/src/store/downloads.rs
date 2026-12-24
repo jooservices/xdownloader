@@ -44,9 +44,9 @@ impl SqliteDownloads {
         mark: Option<&Mark>,
         event: Option<&Event>,
     ) -> Result<(), Error> {
-        let row = Raw::of(s)?;
+        let row = Raw::of(s);
         let id = s.id.clone();
-        let mark = mark.map(mark_text).transpose()?;
+        let mark = mark.map(mark_text);
         let event = event.cloned();
         self.0
             .write(move |tx| {
@@ -120,7 +120,7 @@ impl SqliteDownloads {
         let more = items.len() > limit;
         items.truncate(limit);
         let next = match items.last() {
-            Some((last, key)) if more => Some(token(key, &last.id)?),
+            Some((last, key)) if more => Some(token(key, &last.id)),
             _ => None,
         };
         Ok(Page {
@@ -161,12 +161,13 @@ impl SqliteDownloads {
         let text = self
             .0
             .read(move |c| {
-                Ok(c.query_row(
+                c.query_row(
                     "SELECT json FROM core_mark WHERE download_id = ?1",
                     params![id],
                     |r| r.get::<_, String>(0),
                 )
-                .optional()?)
+                .optional()
+                .map_err(Error::from)
             })
             .await?;
         text.as_deref().map(mark_of).transpose()
@@ -178,14 +179,14 @@ fn marks() -> String {
 }
 
 fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {
-    match mark {
+    let written = match mark {
         Some(json) => tx.execute(
             "INSERT OR REPLACE INTO core_mark(download_id, json) VALUES (?1, ?2)",
             params![id, json],
         ),
         None => tx.execute("DELETE FROM core_mark WHERE download_id = ?1", params![id]),
-    }?;
-    Ok(())
+    };
+    written.map(drop).map_err(Error::from)
 }
 
 /// The error of the kit as the suite names it.

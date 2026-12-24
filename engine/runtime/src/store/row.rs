@@ -63,8 +63,10 @@ pub(super) fn damaged(error: impl std::fmt::Display) -> StoreError {
     StoreError::Damaged(error.to_string())
 }
 
-fn json<T: Serialize>(value: &T) -> Result<String, StoreError> {
-    serde_json::to_string(value).map_err(|e| StoreError::Sql(e.to_string()))
+/// The JSON of a value. Writing these types cannot fail: their keys are text. Were it to happen,
+/// the empty text is stored and reading the row reports `store.damaged`.
+fn json<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
 }
 
 fn parse<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
@@ -179,29 +181,29 @@ impl Raw {
         })
     }
 
-    pub(super) fn of(s: &Snapshot) -> Result<Self, StoreError> {
-        Ok(Self {
+    pub(super) fn of(s: &Snapshot) -> Self {
+        Self {
             id: s.id.clone(),
             owner: s.owner.clone(),
             by_whom: s.by.clone(),
             group_id: s.group.clone(),
             name: s.name.clone(),
             site: s.request.site().to_owned(),
-            target_json: json(&s.target)?,
-            request_json: json(&RequestRow::of(&s.request))?,
+            target_json: json(&s.target),
+            request_json: json(&RequestRow::of(&s.request)),
             desired: name_of(&DESIRED, s.desired).to_owned(),
             state: state_text(s.state).to_owned(),
-            hold: s.hold.as_ref().map(json).transpose()?,
+            hold: s.hold.as_ref().map(json),
             paused_by: s.paused_by.clone(),
             done: number(s.done),
             size: s.size.map(number),
             queue: s.plan.queue.clone(),
             priority: i64::from(s.plan.priority),
-            plan_json: json(&s.plan)?,
-            failure_json: s.failure.as_ref().map(json).transpose()?,
+            plan_json: json(&s.plan),
+            failure_json: s.failure.as_ref().map(json),
             revision: number(s.revision),
             added_at: s.added_at,
-        })
+        }
     }
 
     /// The values in the order of [`COLUMNS`], ready to bind.
@@ -259,7 +261,7 @@ impl Raw {
 }
 
 /// The mark as JSON, and back.
-pub(super) fn mark_text(mark: &xd_core::resume::Mark) -> Result<String, StoreError> {
+pub(super) fn mark_text(mark: &xd_core::resume::Mark) -> String {
     json(mark)
 }
 

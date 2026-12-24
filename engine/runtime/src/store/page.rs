@@ -40,9 +40,10 @@ pub(super) struct Built {
     pub text_key: bool,
 }
 
-pub(super) fn token(key: &Key, id: &str) -> Result<String, StoreError> {
-    let json = serde_json::to_vec(&(key, id)).map_err(|e| StoreError::Sql(e.to_string()))?;
-    Ok(URL_SAFE_NO_PAD.encode(json))
+/// The `next` that starts after the entry with this key and id. A pair of text and numbers is
+/// always written; were it not, the token is empty and `place` refuses it.
+pub(super) fn token(key: &Key, id: &str) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&(key, id)).unwrap_or_default())
 }
 
 fn place(after: &str) -> Result<(Key, String), StoreError> {
