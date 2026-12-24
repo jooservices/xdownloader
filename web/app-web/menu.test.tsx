@@ -14,7 +14,7 @@ import { Providers as Real } from "./providers.tsx";
 import { full } from "./properties-model.test.ts";
 import { routes } from "./routes.tsx";
 
-vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }) }));
+vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
 type Engine = ReturnType<typeof startEngine>;

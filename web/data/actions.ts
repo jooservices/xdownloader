@@ -1,5 +1,4 @@
 import { ProblemError, api } from "../api-client/index.ts";
-import { readCapabilities, useList } from "./lists.ts";
 import type { Download } from "./store.ts";
 
 export type Outcome = { kind: "done" } | { kind: "failed"; code: string };
@@ -39,6 +38,3 @@ const ACTIONS: RowActions = { open, again };
 
 // The actions hold no state, so every component gets the same object.
 export const useRowActions = (): RowActions => ACTIONS;
-
-// What the engine offers on this computer, for example system.open and fleet.move. Without an answer: nothing.
-export const useCapabilities = (): string[] => useList(readCapabilities);

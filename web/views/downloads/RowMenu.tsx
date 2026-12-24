@@ -121,7 +121,7 @@ export function DownloadMenu(p: { item: Download; open?: boolean; onAsk?(kind: A
       ))}
     </div>
   );
-  const groups = groupsOf(actionsFor(p.item, useCapabilities()), queues.length > 0);
+  const groups = groupsOf(actionsFor(p.item, useCapabilities()?.capabilities ?? []), queues.length > 0);
   return (
     <>
       <Menu position="bottom-end" width={250} defaultOpened={p.open === true}>

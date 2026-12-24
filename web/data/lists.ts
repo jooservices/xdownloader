@@ -21,10 +21,6 @@ export async function readRoots(): Promise<Root[]> {
   return (await api.GET("/storage/roots", { fetch: viaGlobal })).data ?? [];
 }
 
-export async function readCapabilities(): Promise<string[]> {
-  return (await api.GET("/capabilities", { fetch: viaGlobal })).data?.capabilities ?? [];
-}
-
 export async function readQueues(): Promise<Queue[]> {
   return (await api.GET("/queues", { fetch: viaGlobal })).data ?? [];
 }
