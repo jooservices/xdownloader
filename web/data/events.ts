@@ -1,3 +1,4 @@
+import workerFile from "./events.worker.ts?worker&url";
 import { BUILD_VERSION, createFeed, type Feed, type Message, type Up } from "./feed.ts";
 import { store, type Connection, type Event, type Store } from "./store.ts";
 
@@ -7,7 +8,7 @@ export type Page = { online(): boolean; on(fn: (online: boolean) => void): void 
 type Kind = Event["kind"];
 
 export function workerLink(Shared: typeof SharedWorker): Link {
-  const { port } = new Shared(new URL("./events.worker.ts", import.meta.url), { type: "module", name: "xd-events" });
+  const { port } = new Shared(new URL(workerFile, globalThis.location.href), { type: "module", name: "xd-events" });
   return {
     send: (m) => port.postMessage(m),
     listen(fn) {
