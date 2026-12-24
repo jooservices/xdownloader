@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use xd_core::control::{Failure, Secret};
+use xd_core::control::{Failure, Secret, Secrets};
+use xd_core::lane::Lanes;
 use xd_core::step::{Step, StepContext, StepError};
 use xd_test_kit::{Fixture, step_suite};
 
@@ -31,18 +32,21 @@ fn error(code: &str) -> StepError {
 
 /// Uses what the suite gives a step, so the suite shows that it works.
 async fn poke(cx: &StepContext<'_>) {
-    assert!(cx.secrets.open("ref").await.is_err());
-    assert!(
-        cx.secrets
-            .put("name", Secret("value".into()))
-            .await
-            .is_err()
-    );
-    assert!(cx.secrets.remove("ref").await.is_err());
-    assert!(cx.lanes.allowed().is_empty());
-    let waited = tokio::time::timeout(Duration::from_secs(1), cx.lanes.changed()).await;
-    assert!(waited.is_err());
+    poke_secrets(cx.secrets).await;
+    poke_lanes(cx.lanes).await;
     assert_eq!(cx.download.revision, 1);
+}
+
+async fn poke_secrets(secrets: &dyn Secrets) {
+    assert!(secrets.open("ref").await.is_err());
+    assert!(secrets.put("name", Secret("value".into())).await.is_err());
+    assert!(secrets.remove("ref").await.is_err());
+}
+
+async fn poke_lanes(lanes: &dyn Lanes) {
+    assert!(lanes.allowed().is_empty());
+    let waited = tokio::time::timeout(Duration::from_secs(1), lanes.changed()).await;
+    assert!(waited.is_err());
 }
 
 #[async_trait]
