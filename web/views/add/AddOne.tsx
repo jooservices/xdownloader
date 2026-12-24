@@ -1,0 +1,187 @@
+import { Button, Select, Textarea } from "@mantine/core";
+import { useEffect, useRef, useState, type JSX, type RefObject } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { useAdd, useConnection, useLanes, useProbe, useQueues, useRoots, type Probe, type Probing, type Queue, type Root } from "@xdownloader/data";
+import { useText } from "@xdownloader/design/i18n";
+import { Dialog } from "@xdownloader/design/kit";
+import { Message } from "@xdownloader/design/Message";
+import { NO_MORE, isLink, pickQueue, pickRoot, stepOf, toDraft, type More } from "./add-model.ts";
+import { Found } from "./Found.tsx";
+import { MoreOptions } from "./MoreOptions.tsx";
+import "./AddOne.css";
+
+const LIST = "/downloads";
+const WIDTH = 620;
+
+// The buttons stay disabled until this is a file; so the two sends always have its probe.
+// A file with no further question can start here; page, media, torrent and duplicate go to their own view first.
+function fileOf(probing: Probing): Probe | undefined {
+  return probing.state === "ready" && stepOf(probing.probe) === "none" ? probing.probe : undefined;
+}
+
+function Lost() {
+  const t = useText();
+  return (
+    <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("connection.lost")}>
+      {t("connection.lost_text")}
+    </Message>
+  );
+}
+
+type Place = { root: string; queue: string };
+
+function Where(p: { place: Place; roots: Root[]; queues: Queue[]; off: boolean; set(change: Partial<Place>): void }) {
+  const t = useText();
+  const { roots, queues } = p;
+  return (
+    <div className="add-cols">
+      <Select
+        label={t("add.save_to")}
+        data={roots.map((root) => ({ value: root.id, label: root.path }))}
+        value={pickRoot(roots, p.place.root)}
+        allowDeselect={false}
+        disabled={p.off}
+        onChange={(value) => p.set({ root: String(value) })}
+      />
+      <Select
+        label={t("add.queue")}
+        data={queues.map((queue) => ({ value: queue.id, label: queue.name }))}
+        value={pickQueue(queues, p.place.queue)}
+        allowDeselect={false}
+        disabled={p.off}
+        onChange={(value) => p.set({ queue: String(value) })}
+      />
+    </div>
+  );
+}
+
+function LinkField(p: { link: string; ok: boolean; off: boolean; focus: boolean; set(text: string): void }) {
+  const t = useText();
+  return (
+    <Textarea
+      data-autofocus={p.focus ? true : undefined}
+      autosize
+      minRows={1}
+      maxRows={4}
+      label={t("add.link")}
+      description={t("add.link_hint")}
+      value={p.link}
+      disabled={p.off}
+      error={p.link.trim() !== "" && !p.ok ? t("add.link_bad") : undefined}
+      onChange={(e) => p.set(e.currentTarget.value)}
+    />
+  );
+}
+
+function Failed(p: { code: string | undefined }) {
+  const t = useText();
+  if (p.code === undefined) {
+    return null;
+  }
+  return (
+    <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("add.failed_title")}>
+      {t("add.failed", { code: p.code })}
+    </Message>
+  );
+}
+
+function Footer(p: { can: boolean; start: RefObject<HTMLButtonElement | null>; send(later: boolean): void }) {
+  const t = useText();
+  return (
+    <>
+      <Button variant="default" disabled={!p.can} onClick={() => p.send(true)}>
+        {t("add.later")}
+      </Button>
+      <Button ref={p.start} disabled={!p.can} onClick={() => p.send(false)}>
+        {t("add.now")}
+      </Button>
+    </>
+  );
+}
+
+function Links(p: { go(path: string): void }) {
+  const t = useText();
+  return (
+    <div className="add-links">
+      <span>{t("add.many")}</span>
+      <Button variant="subtle" size="compact-sm" onClick={() => p.go("many")}>
+        {t("add.many_go")}
+      </Button>
+      <Button variant="subtle" size="compact-sm" onClick={() => p.go("scan")}>
+        {t("add.scan")}
+      </Button>
+      <Button variant="subtle" size="compact-sm" onClick={() => p.go("")}>
+        {t("design.close")}
+      </Button>
+    </div>
+  );
+}
+
+/** The dialog that adds one link: /downloads/add, with the link in ?link= when it was pasted in the list. */
+export function AddOne(): JSX.Element {
+  const t = useText();
+  const navigate = useNavigate();
+  const pasted = useSearchParams()[0].get("link") ?? "";
+  const [link, setLink] = useState(pasted);
+  const [key] = useState(() => crypto.randomUUID());
+  const [more, setMore] = useState<More>(NO_MORE);
+  const [place, setPlace] = useState<Place>({ root: "", queue: "" });
+  const [failed, setFailed] = useState<string>();
+  const [sending, setSending] = useState(false);
+  const roots = useRoots().filter((root) => root.writable);
+  const queues = useQueues();
+  const lanes = useLanes();
+  const add = useAdd();
+  const off = useConnection().state !== "open";
+  const ok = isLink(link);
+  const probing = useProbe(ok ? link.trim() : "");
+  const start = useRef<HTMLButtonElement>(null);
+  const file = fileOf(probing);
+  const canStart = ok && file !== undefined && !off && !sending;
+
+  useEffect(() => {
+    if (pasted !== "" && canStart) {
+      start.current?.focus();
+    }
+  }, [canStart, pasted]);
+
+  const go = (path: string) => void navigate(path === "" ? LIST : `${LIST}/add/${path}?link=${encodeURIComponent(link.trim())}`);
+
+  async function send(later: boolean) {
+    const root = pickRoot(roots, place.root);
+    const queue = pickQueue(queues, place.queue);
+    setSending(true);
+    setFailed(undefined);
+    const draft = toDraft({ link, probe: file as Probe, root, queue, more, later });
+    const added = await add(draft, key, more.tags);
+    setSending(false);
+    if (added.kind === "added") {
+      void navigate(LIST);
+    } else {
+      setFailed(added.code);
+    }
+  }
+
+  return (
+    <Dialog
+      title={t("add.title")}
+      size={WIDTH}
+      onClose={() => go("")}
+      footer={<Footer can={canStart} start={start} send={(later) => void send(later)} />}
+    >
+      {off && <Lost />}
+      <Failed code={failed} />
+      <LinkField link={link} ok={ok} off={off} focus={pasted === ""} set={setLink} />
+      <Found probing={probing} go={go} />
+      <Where place={place} roots={roots} queues={queues} off={off} set={(change) => setPlace((now) => ({ ...now, ...change }))} />
+      <MoreOptions
+        more={more}
+        set={(name, value) => setMore((now) => ({ ...now, [name]: value }))}
+        lanes={lanes}
+        off={off}
+        placeholder={probing.state === "ready" ? probing.probe.name : ""}
+      />
+      <Links go={go} />
+    </Dialog>
+  );
+}

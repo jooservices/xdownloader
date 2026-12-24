@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { readCredentials, readLanes, useList } from "./lists.ts";
+import { readCredentials, readLanes, readQueues, readRoots, useList } from "./lists.ts";
 import { startEngine } from "./testkit.ts";
 
 test("lanes and credentials are read from the engine", async () => {
@@ -39,6 +39,10 @@ test("an engine that answers nothing gives empty lists", async () => {
   const engine = startEngine();
   engine.lists.lanes = null;
   engine.lists.credentials = null;
+  engine.lists.roots = null;
+  engine.lists.queues = null;
   expect(await readLanes()).toEqual([]);
   expect(await readCredentials()).toEqual([]);
+  expect(await readRoots()).toEqual([]);
+  expect(await readQueues()).toEqual([]);
 });

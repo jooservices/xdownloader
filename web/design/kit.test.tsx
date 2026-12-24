@@ -143,6 +143,16 @@ test("a dialog without footer has no footer area", async () => {
   expect(document.querySelector(".over-foot")).toBeNull();
 });
 
+test("a dialog is 560 wide unless it asks for more", async () => {
+  shown(
+    <Dialog title="Wide" size={620} onClose={() => undefined}>
+      <p>body</p>
+    </Dialog>,
+  );
+  await screen.findByRole("dialog", { name: "Wide" });
+  expect(document.querySelector(".mantine-Modal-root")?.getAttribute("style")).toContain("--modal-size: calc(38.75rem");
+});
+
 test("Page is a named region with a head, a hint and actions", () => {
   shown(
     <Page title="Downloads" hint="All of them" actions={<button>Add</button>} wide>

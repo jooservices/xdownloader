@@ -1,5 +1,6 @@
 import { Navigate, useParams, type RouteObject } from "react-router";
 import { useText } from "@xdownloader/design/i18n";
+import { AddOne } from "../views/add/AddOne.tsx";
 import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
 import { pages, type PageEntry } from "./pages.ts";
@@ -22,6 +23,7 @@ function DetailRoute() {
 export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
   return [
     { path: HOME, element: <List /> },
+    { path: `${HOME}/add`, element: <AddOne /> },
     { path: `${HOME}/:id/settings`, element: <Properties /> },
     { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },
     { path: "/settings/:page", element: null },

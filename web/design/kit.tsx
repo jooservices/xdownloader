@@ -144,6 +144,7 @@ export function EditButton(p: { name: string; onEdit(): void }) {
 
 interface OverProps {
   title: string;
+  size?: number;
   onClose(): void;
   children: ReactNode;
   footer?: ReactNode;
@@ -182,7 +183,7 @@ function useOver(p: OverProps, closeLabel: string) {
 export function Dialog(p: OverProps) {
   const t = useText();
   return (
-    <Modal {...useOver(p, t("design.close"))} size={560} centered>
+    <Modal {...useOver(p, t("design.close"))} size={p.size ?? 560} centered>
       {body(p)}
     </Modal>
   );

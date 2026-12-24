@@ -8,7 +8,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       allowExternal: true,
-      include: ["*.ts", "*.tsx", "../views/detail/Detail.tsx", "../views/detail/Properties.tsx", "../views/detail/PropertiesFields.tsx", "../views/detail/properties-model.ts"],
+      include: ["*.ts", "*.tsx", "../views/add/*.ts", "../views/add/*.tsx", "../views/detail/Detail.tsx", "../views/detail/Properties.tsx", "../views/detail/PropertiesFields.tsx", "../views/detail/properties-model.ts"],
       exclude: ["*.test.*", "*.config.*"],
       reporter: ["text"],
       thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },

@@ -4,6 +4,8 @@ import type { components } from "../api-client/schema.ts";
 
 export type Lane = components["schemas"]["Lane"];
 export type Credential = components["schemas"]["Credential"];
+export type Root = components["schemas"]["Root"];
+export type Queue = components["schemas"]["Queue"];
 
 const viaGlobal = (request: Request) => globalThis.fetch(request);
 
@@ -13,6 +15,14 @@ export async function readLanes(): Promise<Lane[]> {
 
 export async function readCredentials(): Promise<Credential[]> {
   return (await api.GET("/credentials", { fetch: viaGlobal })).data ?? [];
+}
+
+export async function readRoots(): Promise<Root[]> {
+  return (await api.GET("/storage/roots", { fetch: viaGlobal })).data ?? [];
+}
+
+export async function readQueues(): Promise<Queue[]> {
+  return (await api.GET("/queues", { fetch: viaGlobal })).data ?? [];
 }
 
 // A list the engine does not give stays empty: the choice "automatic" is always there.

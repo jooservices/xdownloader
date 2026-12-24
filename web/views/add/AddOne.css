@@ -1,0 +1,11 @@
+.add-found { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); min-width: 0; }
+.add-found > div { display: grid; flex: 1; min-width: 0; }
+.add-found .strong { font-weight: 600; font-size: 17px; overflow-wrap: anywhere; }
+.add-found .sub { color: var(--ink-2); font-size: 14px; }
+.add-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; }
+.add-more { display: grid; gap: 14px; }
+.add-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--ink-2); }
+@media (max-width: 600px) {
+  .add-cols { grid-template-columns: minmax(0, 1fr); }
+  .add-found { flex-wrap: wrap; }
+}
