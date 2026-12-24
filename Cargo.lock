@@ -4556,6 +4556,7 @@ dependencies = [
  "xd-api-kit",
  "xd-core",
  "xd-net-kit",
+ "xd-platform-files",
  "xd-store-kit",
 ]
 

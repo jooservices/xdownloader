@@ -15,10 +15,12 @@ use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
 
 use errors::classify;
 use reserve::{RESERVE, missing_space, starts_block};
+pub use space::space;
 
 mod errors;
 mod publish;
 mod reserve;
+mod space;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -39,6 +41,27 @@ impl DiskFiles {
         Self {
             roots: RwLock::new(roots),
         }
+    }
+
+    /// Allows one more folder under `id`; an old folder with the same id is replaced.
+    pub fn add_root(&self, id: &str, path: PathBuf) {
+        let mut roots = self.roots.write().unwrap_or_else(PoisonError::into_inner);
+        roots.insert(id.to_owned(), path);
+    }
+
+    /// Takes the folder `id` away; true when it was allowed. The files in it stay.
+    pub fn remove_root(&self, id: &str) -> bool {
+        let mut roots = self.roots.write().unwrap_or_else(PoisonError::into_inner);
+        roots.remove(id).is_some()
+    }
+
+    /// The allowed folders: id and path, ordered by id.
+    pub fn roots(&self) -> Vec<(String, PathBuf)> {
+        let roots = self.roots.read().unwrap_or_else(PoisonError::into_inner);
+        roots
+            .iter()
+            .map(|(id, path)| (id.clone(), path.clone()))
+            .collect()
     }
 
     /// Resolves a place and refuses paths or links outside its configured root.

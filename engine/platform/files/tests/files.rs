@@ -398,3 +398,30 @@ async fn a_root_that_is_gone_is_a_missing_folder() {
         "disk.folder_missing"
     );
 }
+
+#[test]
+fn the_space_of_a_folder_is_free_and_total_bytes() {
+    let folder = Folder::new();
+    let (free, total) = xd_platform_files::space(&folder.root).expect("space");
+    assert!(total > 0);
+    assert!(free <= total);
+}
+
+#[test]
+fn the_space_of_a_missing_folder_is_an_error() {
+    let folder = Folder::new();
+    assert!(xd_platform_files::space(&folder.root.join("missing")).is_err());
+}
+
+#[tokio::test]
+async fn folders_can_be_added_and_taken_away() {
+    let folder = Folder::new();
+    let files = folder.files();
+    files.add_root("r_1", folder.outside());
+    let ids: Vec<String> = files.roots().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["d", "r_1"]);
+    assert!(files.free("r_1").await.is_ok());
+    assert!(files.remove_root("r_1"));
+    assert!(!files.remove_root("r_1"));
+    assert!(files.free("r_1").await.is_err());
+}

@@ -7,17 +7,18 @@
 mod app;
 mod http;
 mod remote;
+mod roots;
 mod store;
 
 use xd_store_kit::{Migration, Pool, StoreError};
 
 pub use app::duplicates::{Record, groups};
-pub use http::{Remotes, routes};
+pub use http::{Local, Remotes, Storage, routes, storage_routes};
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 2] = [
+const MIGRATIONS: [Migration; 3] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -27,6 +28,11 @@ const MIGRATIONS: [Migration; 2] = [
         module: MODULE,
         version: 2,
         sql: "CREATE TABLE library_duplicate(download_id TEXT PRIMARY KEY, group_no INTEGER)",
+    },
+    Migration {
+        module: MODULE,
+        version: 3,
+        sql: "CREATE TABLE library_root(id TEXT PRIMARY KEY, path TEXT)",
     },
 ];
 

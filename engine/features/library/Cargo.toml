@@ -21,6 +21,7 @@ utoipa-axum = "0.3"
 xd-api-kit = { path = "../../kits/api-kit" }
 xd-core = { path = "../../core" }
 xd-net-kit = { path = "../../kits/net-kit" }
+xd-platform-files = { path = "../../platform/files" }
 xd-store-kit = { path = "../../kits/store-kit" }
 
 [dev-dependencies]
