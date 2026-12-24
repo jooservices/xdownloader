@@ -11,7 +11,7 @@ mod suite;
 
 pub use lane_suite::lane_suite;
 pub use markers::{assert_absent, assert_text_absent};
-pub use network::{Shape, ShapedLane};
+pub use network::{Shape, ShapedLane, TcpLane};
 pub use server::{Act, FakeServer, SeenRequest};
 pub use source_suite::source_suite;
 pub use step_suite::{Fixture, step_suite};

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep, sleep, sleep_until};
 use xd_core::lane::{Binding, Endpoint, Lane, LaneError, Stream};
 
@@ -30,6 +31,27 @@ pub struct Shape {
     pub cut_after: Option<u64>,
     /// After this many bytes a read never answers and the connection stays open.
     pub silent_after: Option<u64>,
+}
+
+/// A lane that opens a plain TCP connection to the endpoint it is given.
+pub struct TcpLane;
+
+#[async_trait]
+impl Lane for TcpLane {
+    fn id(&self) -> &str {
+        "tcp"
+    }
+
+    async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
+        Ok(None)
+    }
+
+    async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+        let stream = TcpStream::connect((to.host.as_str(), to.port))
+            .await
+            .map_err(|_| LaneError::Refused)?;
+        Ok(Box::new(stream))
+    }
 }
 
 /// A lane that shapes every connection of the lane it wraps.

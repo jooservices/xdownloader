@@ -10,26 +10,7 @@ use xd_core::{
 use xd_source_http::HttpSource;
 use xd_test_kit::SeenRequest;
 
-/// A lane that opens a plain TCP connection to the endpoint it is given.
-pub struct TcpLane;
-
-#[async_trait]
-impl Lane for TcpLane {
-    fn id(&self) -> &str {
-        "tcp"
-    }
-
-    async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
-        Ok(None)
-    }
-
-    async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        let stream = TcpStream::connect((to.host.as_str(), to.port))
-            .await
-            .map_err(|_| LaneError::Refused)?;
-        Ok(Box::new(stream))
-    }
-}
+pub use xd_test_kit::TcpLane;
 
 /// A lane that ignores the name and port of the endpoint and connects to a fixed local port.
 pub struct MapLane {

@@ -1,36 +1,9 @@
 //! The client of the sources: who chose the address, and which version of HTTP answers.
-use async_trait::async_trait;
 use bytes::Bytes;
 use hyper::{Request, Version};
-use std::net::IpAddr;
-use tokio::net::TcpStream;
-use xd_core::{
-    lane::{Endpoint, Lane, LaneError, Stream},
-    source::{Purpose, SourceError},
-};
+use xd_core::source::{Purpose, SourceError};
 use xd_net_kit::Client;
-use xd_test_kit::FakeServer;
-
-/// A lane that opens a plain TCP connection to the endpoint it is given.
-struct TcpLane;
-
-#[async_trait]
-impl Lane for TcpLane {
-    fn id(&self) -> &str {
-        "tcp"
-    }
-
-    async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
-        Ok(None)
-    }
-
-    async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        let stream = TcpStream::connect((to.host.as_str(), to.port))
-            .await
-            .map_err(|_| LaneError::Refused)?;
-        Ok(Box::new(stream))
-    }
-}
+use xd_test_kit::{FakeServer, TcpLane};
 
 fn get(link: &str) -> Request<Bytes> {
     Request::get(link).body(Bytes::new()).unwrap()

@@ -1,35 +1,15 @@
 use async_trait::async_trait;
 use futures_util::stream;
-use std::{net::IpAddr, ops::Range, sync::Mutex};
-use tokio::net::TcpStream;
+use std::{ops::Range, sync::Mutex};
 use xd_core::{
-    lane::{Endpoint, Lane, LaneError, Stream},
+    lane::Lane,
     source::{
         Fit, Item, Managed, ManagedSource, Opened, Probe, RangedSource, Request, Source,
         SourceError, Transfer,
     },
 };
 
-/// A lane that opens a plain TCP connection to the endpoint it is given.
-pub struct TcpLane;
-
-#[async_trait]
-impl Lane for TcpLane {
-    fn id(&self) -> &str {
-        "tcp"
-    }
-
-    async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
-        Ok(None)
-    }
-
-    async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        let stream = TcpStream::connect((to.host.as_str(), to.port))
-            .await
-            .map_err(|_| LaneError::Refused)?;
-        Ok(Box::new(stream))
-    }
-}
+pub use xd_test_kit::TcpLane;
 
 /// A source of HTTP that writes down the links it is asked for.
 #[derive(Default)]
