@@ -8,6 +8,9 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::schema::{ObjectBuilder, Schema, SchemaType, Type};
+use utoipa::{PartialSchema, ToSchema};
 use xd_core::control::Failure;
 use xd_store_kit::StoreError;
 
@@ -95,3 +98,28 @@ impl IntoResponse for Problem {
         response
     }
 }
+
+/// How the API file describes every error, so a route can name it as the body of its answer.
+impl PartialSchema for Problem {
+    fn schema() -> RefOr<Schema> {
+        let text = || ObjectBuilder::new().schema_type(Type::String);
+        let values = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(text()));
+        let fields = ObjectBuilder::new()
+            .property(
+                "type",
+                ObjectBuilder::new().schema_type(SchemaType::AnyValue),
+            )
+            .property("status", ObjectBuilder::new().schema_type(Type::Integer))
+            .property("code", text())
+            .property("values", values)
+            .property("request_id", text());
+        ["type", "status", "code", "values", "request_id"]
+            .into_iter()
+            .fold(fields, ObjectBuilder::required)
+            .into()
+    }
+}
+
+impl ToSchema for Problem {}

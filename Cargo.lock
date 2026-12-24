@@ -2823,6 +2823,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures-util",
  "http-body",
  "http-body-util",
  "rusqlite",

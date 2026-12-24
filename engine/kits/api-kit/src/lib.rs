@@ -6,6 +6,7 @@
 
 mod compare;
 mod etag;
+mod events;
 mod idempotency;
 mod page;
 mod problem;
@@ -19,6 +20,7 @@ use xd_store_kit::Pool;
 
 pub use compare::compare;
 pub use etag::{IfMatch, etag};
+pub use events::{Live, Progress, ProgressHub};
 pub use idempotency::{once, scope};
 pub use page::{DEFAULT_LIMIT, MAX_LIMIT, Page, limit};
 pub use problem::Problem;

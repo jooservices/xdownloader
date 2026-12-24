@@ -1,74 +1,19 @@
-use std::sync::Arc;
+mod common;
 
-use async_trait::async_trait;
 use axum::Json;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::state;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use xd_api_kit::{ApiState, Routes, Switch, assemble, assemble_with, compare, document, run};
-use xd_core::control::{
-    ControlError, Desired, Downloads, Events, Failure, New, Page, Patch, Query, Snapshot,
-};
-use xd_core::files::Removal;
+use xd_api_kit::{Routes, Switch, assemble, assemble_with, compare, document, run};
 
 use axum::Router;
 use utoipa::ToSchema;
 use utoipa::openapi::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
-
-struct Nothing;
-
-const GONE: ControlError = ControlError::NotFound;
-
-#[async_trait]
-impl Downloads for Nothing {
-    async fn add(&self, _new: New) -> Result<String, ControlError> {
-        Err(GONE)
-    }
-    async fn set(&self, _id: &str, _d: Desired, _rev: Option<u64>) -> Result<(), ControlError> {
-        Err(GONE)
-    }
-    async fn hold(&self, _id: &str, _why: Failure) -> Result<(), ControlError> {
-        Err(GONE)
-    }
-    async fn clear(&self, _id: &str, _code: &str) -> Result<(), ControlError> {
-        Err(GONE)
-    }
-    async fn patch(&self, _id: &str, _p: Patch, _rev: Option<u64>) -> Result<(), ControlError> {
-        Err(GONE)
-    }
-    async fn remove(
-        &self,
-        _id: &str,
-        _files: Option<Removal>,
-        _rev: Option<u64>,
-    ) -> Result<(), ControlError> {
-        Err(GONE)
-    }
-    async fn get(&self, _id: &str) -> Option<Snapshot> {
-        None
-    }
-    async fn list(&self, _query: Query) -> Page {
-        Page::default()
-    }
-}
-
-async fn state() -> (TempDir, ApiState) {
-    let dir = TempDir::new().expect("temp dir");
-    let pool = xd_store_kit::open(&dir.path().join("xd.db"))
-        .await
-        .expect("open");
-    let (sender, _) = tokio::sync::broadcast::channel(4);
-    let state = ApiState {
-        downloads: Arc::new(Nothing),
-        pool,
-        events: Events(sender),
-    };
-    (dir, state)
-}
 
 #[derive(serde::Serialize, ToSchema)]
 struct Demo {
