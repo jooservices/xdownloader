@@ -11,6 +11,8 @@ description = "Fake server, network shaping and shared test suites"
 workspace = true
 
 [dependencies]
+async-trait = "0.1"
+xd-core = { path = "../../core" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.10"
