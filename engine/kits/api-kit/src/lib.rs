@@ -5,6 +5,10 @@
 //! against the approved file `api/openapi.yaml`.
 
 mod compare;
+mod etag;
+mod idempotency;
+mod page;
+mod problem;
 mod routes;
 mod run;
 
@@ -14,6 +18,10 @@ use xd_core::control::{Downloads, Events};
 use xd_store_kit::Pool;
 
 pub use compare::compare;
+pub use etag::{IfMatch, etag};
+pub use idempotency::{once, scope};
+pub use page::{DEFAULT_LIMIT, MAX_LIMIT, Page, limit};
+pub use problem::Problem;
 pub use routes::{Routes, Switch, assemble, assemble_with, document};
 pub use run::run;
 
