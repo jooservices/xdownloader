@@ -22,6 +22,7 @@ members = [
     "engine/sources/http",
     "engine/sources/s3",
     "engine/steps/checksum",
+    "engine/steps/extract",
     "engine/steps/mux",
     "engine/steps/run",
     "engine/steps/scan",
