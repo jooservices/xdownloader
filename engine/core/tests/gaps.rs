@@ -440,3 +440,18 @@ fn a_way_without_sockets_binds_nothing() {
     let lane: &dyn Lane = &Delta("a");
     assert!(lane.binding().is_none());
 }
+#[tokio::test]
+async fn the_registry_lists_the_manifests_of_the_modules_that_run() {
+    let mut r = Registry::start(
+        vec![
+            Arc::new(M("alpha", &[], Contributions::default)),
+            Arc::new(M("beta", &["alpha"], Contributions::default)),
+        ],
+        cx(),
+    )
+    .await;
+    let ids = |r: &Registry| r.manifests().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(&r), ["alpha", "beta"]);
+    r.stop("beta").await;
+    assert_eq!(ids(&r), ["alpha"]);
+}

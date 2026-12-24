@@ -25,7 +25,7 @@ pub(super) fn nullable_number() -> Schema {
     nullable(Type::Number)
 }
 
-fn any_value() -> Schema {
+pub(super) fn any_value() -> Schema {
     Schema::Object(
         ObjectBuilder::new()
             .schema_type(SchemaType::AnyValue)

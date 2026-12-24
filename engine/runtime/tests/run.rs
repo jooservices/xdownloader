@@ -85,6 +85,21 @@ async fn it_runs_writes_engine_json_and_stops_cleanly() {
     assert!(get(port, "/nothing").await.starts_with("HTTP/1.1 401"));
     let unknown = get_with_key(dir.path(), port, "/nothing").await;
     assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+    let health = get(port, "/api/v1/health").await;
+    assert!(
+        health.starts_with("HTTP/1.1 200") && health.contains("\"ready\""),
+        "{health}"
+    );
+    assert!(
+        get(port, "/api/v1/capabilities")
+            .await
+            .starts_with("HTTP/1.1 401")
+    );
+    let caps = get_with_key(dir.path(), port, "/api/v1/capabilities").await;
+    assert!(
+        caps.starts_with("HTTP/1.1 200") && caps.contains("\"modules\""),
+        "{caps}"
+    );
     assert!(dir.path().join("engine.db").is_file());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("engine.key"))

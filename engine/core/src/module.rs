@@ -166,6 +166,10 @@ impl Registry {
         }
         out
     }
+    /// What the running modules say about themselves, in the order they started.
+    pub fn manifests(&self) -> impl Iterator<Item = Manifest> + '_ {
+        self.up.iter().map(|u| u.man)
+    }
     /// Contributions of all running modules.
     pub fn adds(&self) -> impl Iterator<Item = &Contributions> {
         self.up.iter().map(|u| &u.adds)

@@ -457,6 +457,13 @@ pub struct Rig {
     pub app: Arc<App>,
     pub lanes: Arc<Mutex<Vec<String>>>,
     pub folder: std::path::PathBuf,
+    /// The modules that run; a test adds and stops modules here.
+    pub registry: Arc<RwLock<Registry>>,
+    /// What the modules are lent.
+    pub cx: Context,
+    pub state: ApiState,
+    /// The home folder: `engine.db` is in it.
+    pub home: std::path::PathBuf,
     pub _dir: TempDir,
 }
 
@@ -470,7 +477,7 @@ pub async fn rig_with(parts: Parts) -> Rig {
 
 pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
     let dir = TempDir::new().expect("temp dir");
-    let pool = xd_store_kit::open(&dir.path().join("xd.db"))
+    let pool = xd_store_kit::open(&dir.path().join("engine.db"))
         .await
         .expect("open");
     xd_runtime::store::SqliteDownloads::open(pool.clone())
@@ -494,22 +501,27 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
         parts,
         lanes: lanes.clone(),
     };
-    let registry = Registry::start(vec![Arc::new(module)], cx).await;
+    let registry = Registry::start(vec![Arc::new(module)], cx.clone()).await;
+    let registry = Arc::new(RwLock::new(registry));
     let folder = dir.path().join("Downloads");
-    let app = App::new(Arc::new(RwLock::new(registry)), files, &folder);
+    let app = App::new(registry.clone(), files, &folder);
     let app = Arc::new(app.with_channels(channels));
     let state = ApiState {
         downloads: fake.clone(),
         pool,
         events,
     };
-    let (router, _) = assemble(vec![routes(app.clone())], state);
+    let (router, _) = assemble(vec![routes(app.clone())], state.clone());
     Rig {
         router,
         fake,
         app,
         lanes,
         folder,
+        registry,
+        cx,
+        state,
+        home: dir.path().to_path_buf(),
         _dir: dir,
     }
 }
