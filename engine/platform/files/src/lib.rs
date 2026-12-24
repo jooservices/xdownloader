@@ -13,7 +13,12 @@ use fs4::FileExt;
 use xd_core::control::Failure;
 use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
 
+use errors::classify;
+use reserve::{RESERVE, missing_space, starts_block};
+
+mod errors;
 mod publish;
+mod reserve;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -64,15 +69,14 @@ impl Files for DiskFiles {
     async fn create(&self, at: &Place, size: Option<u64>) -> Result<Box<dyn FileHandle>, Failure> {
         let path = self.real_path(at)?;
         let size = size.unwrap_or(0);
-        let missing = size.saturating_sub(free_space(&path));
-        if missing > 0 {
+        if let Some(missing) = missing_space(size, free_space(&path), RESERVE) {
             return Err(full(missing));
         }
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         let file = open_file(&mut options, &path)?;
         reserve(&file, size)?;
-        Ok(handle(file, path))
+        Ok(handle(file, path, &at.root))
     }
 
     async fn open(&self, at: &Place) -> Result<Box<dyn FileHandle>, Failure> {
@@ -80,7 +84,7 @@ impl Files for DiskFiles {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         let file = open_file(&mut options, &path)?;
-        Ok(handle(file, path))
+        Ok(handle(file, path, &at.root))
     }
 
     async fn publish(&self, from: &Place, to: &Place, rule: OnExisting) -> Result<Place, Failure> {
@@ -107,22 +111,56 @@ impl Files for DiskFiles {
 struct DiskHandle {
     file: Mutex<File>,
     path: PathBuf,
+    folder: String,
 }
 
-fn handle(file: File, path: PathBuf) -> Box<dyn FileHandle> {
+fn handle(file: File, path: PathBuf, folder: &str) -> Box<dyn FileHandle> {
     Box::new(DiskHandle {
         file: Mutex::new(file),
         path,
+        folder: folder.to_owned(),
     })
+}
+
+impl DiskHandle {
+    /// Refuses a write when the folder or the file is gone or cannot be written.
+    fn check_place(&self) -> Result<(), Failure> {
+        let folder = self.path.parent().unwrap_or(&self.path);
+        for target in [folder, &self.path] {
+            let metadata = fs::metadata(target).map_err(|error| self.translate(&error, None))?;
+            if metadata.permissions().readonly() {
+                let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+                return Err(self.translate(&denied, None));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a write of `len` bytes that would leave less than the reserve free.
+    fn check_room(&self, len: u64) -> Result<(), Failure> {
+        match missing_space(len, free_space(&self.path), RESERVE) {
+            Some(missing) => Err(full(missing)),
+            None => Ok(()),
+        }
+    }
+
+    fn translate(&self, error: &io::Error, missing: Option<u64>) -> Failure {
+        classify(error, &self.folder, missing)
+    }
 }
 
 #[async_trait]
 impl FileHandle for DiskHandle {
     async fn write_at(&self, offset: u64, data: Bytes) -> Result<(), Failure> {
+        let len = data.len() as u64;
+        self.check_place()?;
+        if starts_block(offset, len) {
+            self.check_room(len)?;
+        }
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         file.seek(SeekFrom::Start(offset))
             .and_then(|_| file.write_all(&data))
-            .map_err(|error| write_failure(&error, data.len() as u64, &self.path))
+            .map_err(|error| write_failure(&error, len, &self.path, &self.folder))
     }
 
     async fn read_at(&self, offset: u64, len: u32) -> Result<Bytes, Failure> {
@@ -162,8 +200,8 @@ fn free_space(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn write_failure(error: &io::Error, len: u64, path: &Path) -> Failure {
-    failure_with(error, len.saturating_sub(free_space(path)))
+fn write_failure(error: &io::Error, len: u64, path: &Path, folder: &str) -> Failure {
+    classify(error, folder, Some(len.saturating_sub(free_space(path))))
 }
 
 fn outside() -> Failure {
@@ -199,18 +237,8 @@ fn ensure_inside(root: &Path, path: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Translates a system error to a stable code; `missing` is used when the disk is full.
-fn failure_with(error: &io::Error, missing: u64) -> Failure {
-    match error.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => full(missing),
-        io::ErrorKind::NotFound => Failure::new("disk.folder_missing"),
-        io::ErrorKind::AlreadyExists => Failure::new("file.exists"),
-        _ => Failure::new("disk.denied"),
-    }
-}
-
 fn io_failure(error: io::Error) -> Failure {
-    failure_with(&error, 1)
+    classify(&error, "", None)
 }
 
 #[cfg(test)]
