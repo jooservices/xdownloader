@@ -22,6 +22,7 @@ pub const EVIL: &str = "https://evil.com";
 
 pub struct Guarded {
     pub router: Router,
+    pub access: Arc<Access>,
     /// The fake core behind the routes: what it saw is what ran.
     pub rig: Rig,
     pub key: String,
@@ -43,9 +44,10 @@ pub async fn guarded_with(setup: impl FnOnce(Access) -> Access) -> Guarded {
         "/api/v1/health",
         get(|| async { Json(json!({ "status": "ready", "version": "test" })) }),
     );
-    let router = protect(rig.router.clone().merge(health), access);
+    let router = protect(rig.router.clone().merge(health), access.clone());
     Guarded {
         router,
+        access,
         rig,
         key: secret,
         _home: home,

@@ -2,18 +2,18 @@
 //!
 //! A web page in the browser can reach 127.0.0.1, so a request is answered only when it names a
 //! local host, comes from no page or from a known one, and carries the key of this computer (as
-//! `Bearer`). The three checks come in this order; the answer to the first that fails is the
-//! answer to the request, and no route has run.
+//! `Bearer`) or the cookie that a start code bought. The three checks come in this order; the answer
+//! to the first that fails is the answer to the request, and no route has run.
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, HOST, ORIGIN};
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::uri::Authority;
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
@@ -21,12 +21,16 @@ use axum::response::{IntoResponse, Response};
 use tokio::time::Instant;
 use xd_api_kit::Problem;
 
+use super::start_code::{self, SESSION};
+
 /// The file in the home folder that holds the key.
 const KEY_FILE: &str = "engine.key";
 /// 32 random bytes: 64 characters.
 const KEY_BYTES: usize = 32;
+/// The cookie of a session holds 32 random bytes as well.
+const SESSION_BYTES: usize = 32;
 /// Routes that need no key. The host and the origin are still checked.
-const OPEN: [&str; 1] = ["/api/v1/health"];
+const OPEN: [&str; 2] = ["/api/v1/health", start_code::PATH];
 /// What the `Host` of a request may name, without the port.
 const LOCAL_HOSTS: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
 /// The schemes of the origins of an extension: Chrome and Edge, Firefox.
@@ -51,6 +55,9 @@ pub struct Access {
     pub port: u16,
     /// The start codes that were made and not yet used, with the time each was made.
     pub codes: Mutex<BTreeMap<String, Instant>>,
+    /// The cookies of the sessions that start codes opened. They are kept in memory only, so they
+    /// end with the process.
+    sessions: Mutex<Vec<String>>,
     /// The `Origin` of every extension that may call the engine; none until one is given.
     extensions: Vec<String>,
 }
@@ -72,6 +79,7 @@ impl Access {
             key,
             port,
             codes: Mutex::new(BTreeMap::new()),
+            sessions: Mutex::new(Vec::new()),
             extensions: Vec::new(),
         }
     }
@@ -84,13 +92,23 @@ impl Access {
         self
     }
 
+    /// Opens a session: its cookie, 32 random bytes as hex, is kept in memory from now on.
+    pub(super) fn open_session(&self) -> String {
+        let cookie = random_hex(SESSION_BYTES);
+        held(&self.sessions).push(cookie.clone());
+        cookie
+    }
+
     /// The first failed check, as the answer to the request.
     fn judge(&self, request: &Request) -> Result<(), Problem> {
         if !(local_host(request) && self.known_origin(request.headers())) {
             return Err(Problem::new(StatusCode::FORBIDDEN, "access.origin"));
         }
         let headers = request.headers();
-        if OPEN.contains(&request.uri().path()) || self.has_key(headers) {
+        if OPEN.contains(&request.uri().path())
+            || self.has_key(headers)
+            || self.has_session(headers)
+        {
             return Ok(());
         }
         Err(Problem::new(StatusCode::UNAUTHORIZED, "access.no_key"))
@@ -114,6 +132,12 @@ impl Access {
             .filter_map(|value| value.to_str().ok())
             .filter_map(bearer)
             .any(|token| same(token, &self.key.0))
+    }
+
+    /// The cookie of an open session.
+    fn has_session(&self, headers: &HeaderMap) -> bool {
+        let open = held(&self.sessions);
+        cookies(headers).any(|cookie| open.iter().any(|session| same(session, cookie)))
     }
 }
 
@@ -160,6 +184,12 @@ pub(super) fn random_hex(count: usize) -> String {
     let mut bytes = vec![0; count];
     getrandom::fill(&mut bytes).expect("the system gives random bytes");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What a lock holds, also when another thread panicked while it held it: the data behind these
+/// locks is whole between two statements.
+pub(super) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Closes the file to everybody but the user: mode 0600.
@@ -236,6 +266,17 @@ fn bearer(value: &str) -> Option<&str> {
         .then_some(token.trim())
 }
 
+/// The value of every cookie `xdl_session` of the request, in all of its `Cookie` headers.
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter_map(|(name, value)| (name == SESSION).then_some(value))
+}
+
 /// Every host that the request names, in `Host` and in its target, is `127.0.0.1`, `[::1]` or
 /// `localhost`, with any port; and it names one at least.
 fn local_host(request: &Request) -> bool {
@@ -268,7 +309,9 @@ pub async fn guard(State(access): State<Arc<Access>>, request: Request, next: Ne
     }
 }
 
-/// Puts the guard in front of every route of the router.
+/// Puts the start route next to the routes of the engine, and the guard in front of all of them.
 pub fn protect(router: Router, access: Arc<Access>) -> Router {
-    router.layer(from_fn_with_state(access, guard))
+    router
+        .merge(start_code::route(access.clone()))
+        .layer(from_fn_with_state(access, guard))
 }

@@ -326,9 +326,11 @@ fn the_key_is_never_printed() {
     let key = LocalKey("0123456789abcdef".repeat(4));
     assert_eq!(format!("{key:?}"), "LocalKey(***)");
     let access = Access::new(key, PORT);
+    let code = access.issue_code();
     let text = format!("{access:?}");
     assert!(text.contains(&PORT.to_string()), "{text}");
     assert!(!text.contains("0123456789abcdef"), "{text}");
+    assert!(!text.contains(&code), "{text}");
 }
 
 #[test]
