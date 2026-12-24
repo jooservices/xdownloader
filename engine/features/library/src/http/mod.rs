@@ -1,6 +1,7 @@
 //! The routes of the module `library`.
 
 mod remotes;
+mod search;
 mod storage;
 
 use std::collections::BTreeMap;
@@ -40,6 +41,12 @@ pub fn routes(remotes: Arc<Remotes>) -> Routes {
         module: crate::MODULE,
         router,
     }
+}
+
+/// Saved filters, without the `/api/v1` prefix.
+#[must_use]
+pub fn saved_filter_routes() -> Routes {
+    search::routes()
 }
 
 pub use storage::{Local, Storage, storage_routes};

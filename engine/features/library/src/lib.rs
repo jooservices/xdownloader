@@ -5,6 +5,7 @@
 //! trait [`xd_net_kit::Listing`]; the module that knows the kind gives it to [`Remotes`].
 
 mod app;
+pub mod domain;
 mod http;
 mod remote;
 mod roots;
@@ -13,12 +14,13 @@ mod store;
 use xd_store_kit::{Migration, Pool, StoreError};
 
 pub use app::duplicates::{Record, groups};
-pub use http::{Local, Remotes, Storage, routes, storage_routes};
+pub use domain::filter::{Clause, fold, parse};
+pub use http::{Local, Remotes, Storage, routes, saved_filter_routes, storage_routes};
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 3] = [
+const MIGRATIONS: [Migration; 5] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -33,6 +35,16 @@ const MIGRATIONS: [Migration; 3] = [
         module: MODULE,
         version: 3,
         sql: "CREATE TABLE library_root(id TEXT PRIMARY KEY, path TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 4,
+        sql: "CREATE TABLE library_saved_filter(id TEXT PRIMARY KEY, owner TEXT, name TEXT, filter TEXT, pinned INTEGER)",
+    },
+    Migration {
+        module: MODULE,
+        version: 5,
+        sql: "CREATE TABLE library_search(download_id TEXT PRIMARY KEY, folded TEXT)",
     },
 ];
 

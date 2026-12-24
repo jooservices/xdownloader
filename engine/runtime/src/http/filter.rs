@@ -12,9 +12,9 @@ use xd_api_kit::Problem;
 pub(super) struct ListQuery {
     /// Part of the name or the site.
     q: Option<String>,
-    /// `state:running|failed,...`
+    /// The grammar from the API Book.
     filter: Option<String>,
-    /// `added`, `name`, `size` or `state`; `-` turns it round.
+    /// `added`, `name`, `size`, `state` or `place`; `-` turns it round.
     sort: Option<String>,
     /// `next` of the page before.
     cursor: Option<String>,
@@ -35,34 +35,6 @@ fn given(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|text| !text.is_empty())
 }
 
-fn state_of(name: &str) -> Option<State> {
-    [
-        ("held", State::Held),
-        ("queued", State::Queued),
-        ("running", State::Running),
-        ("paused", State::Paused),
-        ("completed", State::Completed),
-        ("failed", State::Failed),
-    ]
-    .into_iter()
-    .find_map(|(text, state)| (text == name).then_some(state))
-}
-
-/// `state:running|failed,state:paused`; every other filter belongs to a module that stores its field.
-fn states(text: &str) -> Result<Vec<State>, Problem> {
-    let mut all = Vec::new();
-    for part in text.split(',').filter(|part| !part.is_empty()) {
-        let (key, value) = part.split_once(':').unwrap_or((part, ""));
-        if key != "state" {
-            return Err(filter("filter", key));
-        }
-        for name in value.split('|') {
-            all.push(state_of(name).ok_or_else(|| filter("filter", "state"))?);
-        }
-    }
-    Ok(all)
-}
-
 fn sort(text: &str) -> Result<Sort, Problem> {
     let (down, name) = text
         .strip_prefix('-')
@@ -72,7 +44,8 @@ fn sort(text: &str) -> Result<Sort, Problem> {
         "name" => SortBy::Name,
         "size" => SortBy::Size,
         "state" => SortBy::State,
-        other => return Err(filter("sort", other)),
+        "place" => SortBy::Place,
+        other => return Err(filter(other, other)),
     };
     Ok(Sort { by, down })
 }
@@ -82,12 +55,60 @@ fn number<T: std::str::FromStr>(field: &str, text: Option<&str>) -> Result<Optio
         .transpose()
 }
 
-/// The query of an operation on a filter text such as `state:failed`: every download of the owner
-/// that the filter finds, one page of the largest size at a time.
+struct Clauses {
+    states: Vec<State>,
+    filters: Vec<(String, String)>,
+    queue: Option<String>,
+    group: Option<String>,
+}
+
+fn parsed(text: &str) -> Result<Clauses, Problem> {
+    let clauses = xd_feature_library::parse(text).map_err(|field| filter(&field, &field))?;
+    let mut states = Vec::new();
+    let mut modules = Vec::new();
+    let mut queue = None;
+    let mut group = None;
+    for clause in clauses {
+        match clause {
+            xd_feature_library::Clause::State(found) => states.extend(found),
+            xd_feature_library::Clause::Queue(found) => queue = Some(found),
+            xd_feature_library::Clause::Group(found) => group = Some(found),
+            clause => modules.push(module_filter(clause)?),
+        }
+    }
+    Ok(Clauses {
+        states,
+        filters: modules,
+        queue,
+        group,
+    })
+}
+
+fn module_filter(clause: xd_feature_library::Clause) -> Result<(String, String), Problem> {
+    use xd_feature_library::Clause;
+    match clause {
+        Clause::Site(value) => Ok(("site".into(), value)),
+        Clause::SizeFrom(value) => Ok(("size_from".into(), value.to_string())),
+        Clause::SizeTo(value) => Ok(("size_to".into(), value.to_string())),
+        Clause::AddedWithin(value) => Ok(("added_within".into(), value.as_secs().to_string())),
+        Clause::Duplicate(value) => Ok(("duplicate".into(), value.to_string())),
+        Clause::Meaning(_) => Err(filter("filter", "meaning")),
+        Clause::Tag(_) => Err(filter("filter", "tag")),
+        Clause::Kind(_) => Err(filter("filter", "kind")),
+        Clause::Missing(_) => Err(filter("filter", "missing")),
+        Clause::State(_) | Clause::Queue(_) | Clause::Group(_) => Err(filter("filter", "filter")),
+    }
+}
+
+/// The query of an operation on a filter text such as `state:failed`.
 pub(super) fn matching(text: &str) -> Result<Query, Problem> {
+    let clauses = parsed(text)?;
     Ok(Query {
         owner: Some(super::OWNER.to_owned()),
-        states: states(text)?,
+        states: clauses.states,
+        filter: clauses.filters,
+        queue: clauses.queue,
+        group: clauses.group,
         limit: core_limit(xd_api_kit::MAX_LIMIT),
         ..Query::default()
     })
@@ -102,15 +123,52 @@ impl ListQuery {
         if after.is_some() && skip > 0 {
             return Err(filter("skip", "skip"));
         }
+        let clauses = parsed(self.filter.as_deref().unwrap_or(""))?;
+        let sort = given(&self.sort).map_or_else(|| Ok(Sort::default()), sort)?;
+        if sort.by == SortBy::Place && clauses.queue.is_none() {
+            return Err(filter("place", "place"));
+        }
         Ok(Query {
             owner: Some(super::OWNER.to_owned()),
-            states: states(self.filter.as_deref().unwrap_or(""))?,
+            states: clauses.states,
+            filter: clauses.filters,
+            queue: clauses.queue,
+            group: clauses.group,
             search: given(&self.q).map(str::to_owned),
-            sort: given(&self.sort).map_or_else(|| Ok(Sort::default()), sort)?,
+            sort,
             skip,
             after,
             limit: core_limit(limit),
-            ..Query::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_are_routed_and_meaning_waits_for_its_module() {
+        let query = parsed(
+            "site:example,queue:q,group:g,size_from:4,size_to:9,added_within:7d,duplicate:false",
+        )
+        .unwrap();
+        assert_eq!(query.queue.as_deref(), Some("q"));
+        assert_eq!(query.group.as_deref(), Some("g"));
+        assert_eq!(query.filters.len(), 5);
+        assert!(parsed("meaning:words").is_err());
+    }
+
+    #[test]
+    fn unavailable_filter_data_is_named_in_the_problem() {
+        for (clause, name) in [
+            (xd_feature_library::Clause::Meaning("x".into()), "meaning"),
+            (xd_feature_library::Clause::Tag("x".into()), "tag"),
+            (xd_feature_library::Clause::Kind("x".into()), "kind"),
+            (xd_feature_library::Clause::Missing(true), "missing"),
+        ] {
+            let problem = module_filter(clause).unwrap_err();
+            assert_eq!(problem.values["name"], name);
+        }
     }
 }

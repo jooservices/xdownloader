@@ -39,6 +39,8 @@ impl SqliteDownloads {
     pub async fn open(pool: Pool) -> Result<Self, Error> {
         prepare(&pool).await?;
         migrate(&pool, "core", &MIGRATIONS).await?;
+        xd_feature_library::prepare(&pool).await?;
+        rebuild_search(&pool).await?;
         Ok(Self(pool))
     }
 
@@ -68,6 +70,7 @@ impl SqliteDownloads {
     ) -> Result<(), Error> {
         let row = Raw::of(s);
         let id = s.id.clone();
+        let folded = xd_feature_library::fold(&format!("{} {}", s.name, s.request.site()));
         let mark = mark.map(mark_text);
         let events = events.to_vec();
         self.0
@@ -78,6 +81,10 @@ impl SqliteDownloads {
                         marks()
                     ),
                     row.values(),
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO library_search(download_id, folded) VALUES (?1, ?2)",
+                    params![id, folded],
                 )?;
                 put_mark(tx, &id, mark.as_deref())?;
                 events
@@ -180,6 +187,10 @@ impl SqliteDownloads {
         self.0
             .write(move |tx| {
                 tx.execute("DELETE FROM core_download WHERE id = ?1", params![id])?;
+                tx.execute(
+                    "DELETE FROM library_search WHERE download_id = ?1",
+                    params![id],
+                )?;
                 append(tx, &event).map(drop)
             })
             .await
@@ -214,6 +225,34 @@ impl SqliteDownloads {
             .await?;
         text.as_deref().map(mark_of).transpose()
     }
+}
+
+async fn rebuild_search(pool: &Pool) -> Result<(), Error> {
+    let rows = pool
+        .read(|db| {
+            let mut statement = db.prepare("SELECT id, name, site FROM core_download")?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Error::from)
+        })
+        .await?;
+    pool.write(move |tx| {
+        for (id, name, site) in rows {
+            let folded = xd_feature_library::fold(&format!("{name} {site}"));
+            tx.execute(
+                "INSERT OR REPLACE INTO library_search(download_id, folded) VALUES (?1, ?2)",
+                params![id, folded],
+            )?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn marks() -> String {

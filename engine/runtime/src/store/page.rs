@@ -5,6 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
 use xd_core::control::{Query, Sort, SortBy};
 use xd_store_kit::StoreError;
 
@@ -92,6 +93,52 @@ impl Conditions {
         }
     }
 
+    fn module_filter(&mut self, field: &str, text: &str) {
+        match field {
+            "site" => self.add("site LIKE ? ESCAPE '\\'", [Value::Text(like(text))]),
+            "size_from" => self.bound("size >= ?", text, true),
+            "size_to" => self.bound("size <= ?", text, false),
+            "added_within" => self.recent(text),
+            "duplicate" => self.duplicate(text),
+            "tag" | "kind" | "missing" => self.add("0", []),
+            _ => self.add("0", []),
+        }
+    }
+
+    fn bound(&mut self, clause: &str, text: &str, lower: bool) {
+        match text.parse::<i64>() {
+            Ok(value) => self.add(clause, [Value::Integer(value)]),
+            Err(_) if lower => self.add("0", []),
+            Err(_) => {}
+        }
+    }
+
+    fn recent(&mut self, text: &str) {
+        let seconds = text.parse::<u64>().ok();
+        let millis = seconds.and_then(|value| value.checked_mul(1000));
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        if let Some(window) = millis {
+            let cutoff = now.saturating_sub(i64::try_from(window).unwrap_or(i64::MAX));
+            self.add("added_at >= ?", [Value::Integer(cutoff)]);
+        }
+    }
+
+    fn duplicate(&mut self, text: &str) {
+        let clause = match text {
+            "true" => {
+                "EXISTS (SELECT 1 FROM library_duplicate WHERE download_id = core_download.id)"
+            }
+            "false" => {
+                "NOT EXISTS (SELECT 1 FROM library_duplicate WHERE download_id = core_download.id)"
+            }
+            _ => "0",
+        };
+        self.add(clause, []);
+    }
+
     fn of(query: &Query) -> Self {
         let mut found = Self::default();
         found.equal("owner", query.owner.as_ref());
@@ -106,12 +153,12 @@ impl Conditions {
             found.add(&format!("state IN ({marks})"), states);
         }
         if let Some(text) = &query.search {
-            let pattern = Value::Text(like(text));
-            let clause = "(name LIKE ? ESCAPE '\\' OR site LIKE ? ESCAPE '\\')";
-            found.add(clause, [pattern.clone(), pattern]);
+            let pattern = Value::Text(like(&xd_feature_library::fold(text)));
+            let clause = "library_search.folded LIKE ? ESCAPE '\\'";
+            found.add(clause, [pattern]);
         }
-        if !query.filter.is_empty() {
-            found.add("0", []);
+        for (field, value) in &query.filter {
+            found.module_filter(field, value);
         }
         found
     }
@@ -138,7 +185,7 @@ pub(super) fn build(query: &Query) -> Result<Built, StoreError> {
     };
     let way = if query.sort.down { "DESC" } else { "ASC" };
     let sql = format!(
-        "SELECT {COLUMNS}, {key} FROM core_download WHERE {wanted} \
+        "SELECT {COLUMNS}, {key} FROM core_download LEFT JOIN library_search ON library_search.download_id = core_download.id WHERE {wanted} \
          ORDER BY {key} {way}, id LIMIT {} OFFSET {}",
         limit + 1,
         query.skip
