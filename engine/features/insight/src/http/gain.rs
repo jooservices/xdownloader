@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Actor, Guarded, Problem, Role, Routes, may};
 
-use crate::domain::gain::{LaneShare, gain};
+use crate::domain::gain::{LaneShare, gain, seconds};
 
 /// What was measured for one finished download.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,10 +45,6 @@ pub struct GainBody {
     pub saved_seconds: u64,
 }
 
-fn rounded(time: Duration) -> u64 {
-    (time + Duration::from_millis(500)).as_secs()
-}
-
 /// The answer for a measured download.
 ///
 /// # Errors
@@ -58,7 +54,7 @@ pub fn body(measured: &Measured) -> Result<GainBody, Problem> {
         .map(|g| GainBody {
             main_bytes_per_sec: g.main_bytes_per_sec,
             all_bytes_per_sec: g.all_bytes_per_sec,
-            saved_seconds: rounded(g.saved),
+            saved_seconds: seconds(g.saved),
         })
         .ok_or_else(|| Problem::new(StatusCode::NOT_FOUND, "gain.one_lane"))
 }

@@ -55,3 +55,9 @@ pub fn gain(shares: &[LaneShare], main: &str, total: Duration) -> Option<Gain> {
         saved: Duration::from_nanos(u64::try_from(saved).unwrap_or(u64::MAX)),
     })
 }
+
+/// Whole seconds of a time, rounded to the nearest second.
+#[must_use]
+pub fn seconds(time: Duration) -> u64 {
+    (time + Duration::from_millis(500)).as_secs()
+}
