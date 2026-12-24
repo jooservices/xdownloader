@@ -4,7 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "node --check index.mjs",
-    "test": "node --test"
+    "build": "node --check index.mjs && node --check check-views.mjs",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include=check-views.mjs --test-coverage-include=check-views/*.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "axe-core": "4.14.1"
   }
 }

@@ -1,0 +1,10 @@
+{
+  "V08": { "path": "/setup" },
+  "V10": { "path": "/sign-in" },
+  "V13": { "path": "/downloads" },
+  "V15": { "path": "/downloads/dl_0/overview" },
+  "V16": { "path": "/downloads/dl_0/connections" },
+  "V17": { "path": "/downloads/dl_3/log" },
+  "V20": { "path": "/downloads/dl_3/preview" },
+  "V39": { "path": "/downloads/dl_0/torrent" }
+}
