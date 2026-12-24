@@ -279,7 +279,7 @@ test("the dots open the page of the download and the finished one saves to this 
   await userEvent.click(screen.getByRole("button", { name: "Tải về máy này" }));
   expect(opener).toHaveBeenCalledWith("/api/v1/downloads/dl_1/content", "_self");
   await userEvent.click(screen.getByRole("button", { name: "Thao tác khác" }));
-  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/dl_1/overview"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/dl_1/menu"));
 });
 
 test("boxes select one row, shift selects a range, the head box selects every loaded row", async () => {

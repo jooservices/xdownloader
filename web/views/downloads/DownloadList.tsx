@@ -95,7 +95,7 @@ function useActions(list: Page, say: (code: string) => void, pick: (id: string, 
       resume: (id) => save(id, "running"),
       fix: (id, fix) => fixes[fix](id),
       saveHere: (id) => window.open(`/api/v1/downloads/${id}/content`, "_self"),
-      menu: (id) => void navigate(`${LIST}/${id}/overview`),
+      menu: (id) => void navigate(`${LIST}/${id}/menu`),
     };
   }, [navigate, change, say, pick, list]);
 }
