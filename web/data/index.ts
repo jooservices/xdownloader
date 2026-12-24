@@ -2,7 +2,9 @@ export { UNREACHABLE, WAIT_MS, useAdd, useProbe, useQueues, useRoots } from "./a
 export type { Added, NewDownload, Probe, Probing } from "./add.ts";
 export { useRowActions } from "./actions.ts";
 export type { Outcome, RowActions } from "./actions.ts";
-export { useChange, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
+export { PAGE, BEFORE, createListing, useDownloadList } from "./downloads.ts";
+export type { DownloadList, ListQuery, Listing } from "./downloads.ts";
+export { useChange, useChanges, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
 export type { Connection, Download, DownloadChange, Progress, Saved } from "./store.ts";
 export type { Credential, Lane, Queue, Root } from "./lists.ts";
 export { pauseAll, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";

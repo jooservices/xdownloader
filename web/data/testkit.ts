@@ -81,6 +81,7 @@ export function startEngine() {
   const openingAnswers: Answer[] = [];
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
+  let onList: ((url: URL) => Response) | undefined;
   let version = "1.0.0";
   let capabilities: string[] = [];
   let capabilitiesStatus = 200;
@@ -99,6 +100,9 @@ export function startEngine() {
   }
 
   function list(url: URL): Response {
+    if (onList !== undefined) {
+      return onList(url);
+    }
     const at = Number(url.searchParams.get("cursor") ?? 0);
     const next = at + 1 < pages.length ? String(at + 1) : null;
     return json({ items: pages[at] ?? [], next, total: 0 });
@@ -187,6 +191,7 @@ export function startEngine() {
     openingAnswers,
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
     creating: (fn: (body: Body) => Reply) => void (onCreate = fn),
+    listing: (fn: (url: URL) => Response) => void (onList = fn),
     script: (...next: Answer[]) => void answers.push(...next),
     setCapabilityList: (list: string[]) => void (capabilities = list),
     setVersion: (v: string) => void (version = v),
