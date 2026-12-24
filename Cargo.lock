@@ -2962,6 +2962,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-step-mux"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "xd-core",
+ "xd-tool-kit",
+]
+
+[[package]]
 name = "xd-step-run"
 version = "0.1.0"
 dependencies = [
