@@ -44,3 +44,7 @@ unsafe_code = "forbid"
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The fake server makes the bytes of a file for every request: unoptimised, 200 MB take seconds.
+[profile.dev.package.xd-test-kit]
+opt-level = 3
