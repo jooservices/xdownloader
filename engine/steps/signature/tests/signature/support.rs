@@ -209,9 +209,10 @@ impl Sink {
     }
 }
 
-struct NoSecrets;
+/// Both services answer "nothing here"; the step never needs them.
+struct Nothing;
 #[async_trait]
-impl Secrets for NoSecrets {
+impl Secrets for Nothing {
     async fn open(&self, _: &str) -> Result<Secret, SecretError> {
         Err(SecretError::Missing)
     }
@@ -222,11 +223,10 @@ impl Secrets for NoSecrets {
         Err(SecretError::Missing)
     }
 }
-struct NoLanes;
 #[async_trait]
-impl Lanes for NoLanes {
+impl Lanes for Nothing {
     fn allowed(&self) -> Vec<Arc<dyn Lane>> {
-        vec![]
+        Vec::new()
     }
     async fn changed(&self) {}
 }
@@ -234,22 +234,22 @@ impl Lanes for NoLanes {
 fn snapshot() -> Snapshot {
     Snapshot {
         id: "dl_01".into(),
+        owner: "local".into(),
+        revision: 1,
         name: "file".into(),
+        by: "user".into(),
+        state: State::Completed,
+        hold: None,
+        failure: None,
+        paused_by: None,
+        group: None,
+        size: None,
+        done: 0,
+        added_at: 0,
         target: Default::default(),
         request: Default::default(),
         desired: Default::default(),
-        state: State::Completed,
-        hold: None,
-        paused_by: None,
-        done: 0,
-        size: None,
-        owner: "local".into(),
-        by: "user".into(),
-        group: None,
         plan: Default::default(),
-        failure: None,
-        added_at: 0,
-        revision: 1,
     }
 }
 
@@ -276,8 +276,8 @@ impl Rig {
         use xd_core::step::Step;
         let cx = StepContext {
             download: &self.snapshot,
-            secrets: &NoSecrets,
-            lanes: &NoLanes,
+            secrets: &Nothing,
+            lanes: &Nothing,
             stop: self.stop.clone(),
         };
         self.step.run(files, &serde_json::Value::Null, cx).await
