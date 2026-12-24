@@ -40,6 +40,8 @@ pub enum Act {
     ChangeFile,
     /// Promise the whole body, send this many bytes and close the connection.
     CutAfter(u64),
+    /// Answer 207 with this XML as the body, the answer of a WebDAV server to `PROPFIND`.
+    Multistatus(String),
 }
 
 /// One request the server has received.
@@ -332,6 +334,7 @@ fn act_reply(seed: u64, entry: &mut Entry, act: Act, range: Option<Range<u64>>) 
         Act::RetryAfter { status, seconds } => with_header(plain(status), "Retry-After", seconds),
         Act::Redirect(location) => with_header(plain(302), "Location", location),
         Act::HtmlPage => html_page(),
+        Act::Multistatus(xml) => multistatus(xml),
         Act::ExpireAfter(limit) if entry.scripted_at.elapsed() >= limit => plain(403),
         Act::IgnoreRange => serve(seed, entry, None, None),
         Act::CutAfter(sent) => serve(seed, entry, range, Some(sent)),
@@ -360,6 +363,12 @@ fn with_header(mut reply: Reply, name: &str, value: impl ToString) -> Reply {
 fn html_page() -> Reply {
     let mut reply = with_header(plain(200), "Content-Type", "text/html");
     reply.body = b"<html><body>Please sign in</body></html>".to_vec();
+    reply
+}
+
+fn multistatus(xml: String) -> Reply {
+    let mut reply = with_header(plain(207), "Content-Type", "application/xml; charset=utf-8");
+    reply.body = xml.into_bytes();
     reply
 }
 
