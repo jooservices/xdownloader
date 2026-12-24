@@ -7,6 +7,14 @@ rust-version.workspace = true
 repository.workspace = true
 description = "The engine program"
 
+[[bin]]
+name = "xdownloader"
+path = "src/main.rs"
+
+[[bin]]
+name = "xdownloader-icon"
+path = "src/icon.rs"
+
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "signal", "sync", "macros"] }
 xd-runtime = { path = "../../engine/runtime" }
