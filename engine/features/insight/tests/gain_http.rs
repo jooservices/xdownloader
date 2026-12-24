@@ -1,14 +1,14 @@
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
-use serde_json::{Value, json};
+use axum::http::StatusCode;
+use common::get;
+use serde_json::json;
 use tempfile::TempDir;
-use tower::ServiceExt;
 use xd_api_kit::{Actor, ApiState, Role, Via, assemble_guarded};
 use xd_core::control::Events;
 use xd_insight::domain::gain::LaneShare;
@@ -30,8 +30,6 @@ fn measured(shares: Vec<LaneShare>) -> Measured {
         total: Duration::from_secs(100),
     }
 }
-
-mod common;
 
 struct Fixed;
 
@@ -68,32 +66,10 @@ async fn router() -> (TempDir, Router) {
     (dir, router)
 }
 
-async fn get(router: &Router, id: &str, actor: Option<Actor>) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .uri(format!("/api/v1/downloads/{id}/gain"))
-        .body(Body::empty())
-        .expect("request");
-    if let Some(actor) = actor {
-        request.extensions_mut().insert(actor);
-    }
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
 #[tokio::test]
 async fn a_download_over_two_lines_states_the_gain_ac1() {
     let (_dir, router) = router().await;
-    let (status, json) = get(&router, "two", None).await;
+    let (status, json) = get(&router, "two/gain", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         json,
@@ -104,7 +80,7 @@ async fn a_download_over_two_lines_states_the_gain_ac1() {
 #[tokio::test]
 async fn a_download_over_one_line_states_no_gain_ac2() {
     let (_dir, router) = router().await;
-    let (status, json) = get(&router, "one", None).await;
+    let (status, json) = get(&router, "one/gain", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["code"], "gain.one_lane");
 }
@@ -112,7 +88,7 @@ async fn a_download_over_one_line_states_no_gain_ac2() {
 #[tokio::test]
 async fn an_unknown_download_is_missing() {
     let (_dir, router) = router().await;
-    let (status, json) = get(&router, "none", None).await;
+    let (status, json) = get(&router, "none/gain", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["code"], "download.missing");
 }
@@ -125,10 +101,10 @@ async fn the_download_of_another_user_is_missing_for_a_member() {
         role: Role::Member,
         via: Via::Web,
     };
-    let (status, json) = get(&router, "other", Some(member)).await;
+    let (status, json) = get(&router, "other/gain", Some(member)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json["code"], "download.missing");
-    let (status, _) = get(&router, "other", None).await;
+    let (status, _) = get(&router, "other/gain", None).await;
     assert_eq!(status, StatusCode::OK);
 }
 

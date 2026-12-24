@@ -1,17 +1,15 @@
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
+use axum::http::StatusCode;
+use common::get;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tower::ServiceExt;
 use xd_api_kit::{Actor, ApiState, Role, Via, assemble_guarded};
 use xd_core::control::Events;
 use xd_insight::store::log::{note, note_at};
-
-mod common;
 
 async fn router() -> (TempDir, Router, xd_store_kit::Pool) {
     let dir = TempDir::new().expect("temp dir");
@@ -27,28 +25,6 @@ async fn router() -> (TempDir, Router, xd_store_kit::Pool) {
     };
     let (router, _) = assemble_guarded(vec![xd_insight::http::log::routes()], state);
     (dir, router, pool)
-}
-
-async fn get(router: &Router, uri: &str, actor: Option<Actor>) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .uri(format!("/api/v1/downloads/{uri}"))
-        .body(Body::empty())
-        .expect("request");
-    if let Some(actor) = actor {
-        request.extensions_mut().insert(actor);
-    }
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
 }
 
 #[tokio::test]

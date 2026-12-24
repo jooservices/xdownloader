@@ -1,5 +1,12 @@
 //! A fake list of downloads: `mine` belongs to `local`, `other` to someone else.
 use async_trait::async_trait;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request as HttpRequest, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+use xd_api_kit::Actor;
 use xd_core::control::{
     ControlError, Desired, Downloads, Failure, New, Page, Patch, Plan, Query, Snapshot, State,
     Target,
@@ -63,4 +70,27 @@ impl Downloads for Known {
     async fn list(&self, _query: Query) -> Page {
         Page::default()
     }
+}
+
+/// Asks `/api/v1/downloads/{path}` and returns the status and the JSON of the answer.
+pub async fn get(router: &Router, path: &str, actor: Option<Actor>) -> (StatusCode, Value) {
+    let mut request = HttpRequest::builder()
+        .uri(format!("/api/v1/downloads/{path}"))
+        .body(Body::empty())
+        .expect("request");
+    if let Some(actor) = actor {
+        request.extensions_mut().insert(actor);
+    }
+    let response = router.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
