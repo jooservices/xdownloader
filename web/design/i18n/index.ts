@@ -24,6 +24,10 @@ export function translate<K extends string>(
   );
 }
 
+export function useLanguage(): Language {
+  return useContext(LanguageContext);
+}
+
 export function useText(): (key: Key, values?: Values) => string {
   const table = TABLES[useContext(LanguageContext)];
   return (key, values) => translate(table, key, values);

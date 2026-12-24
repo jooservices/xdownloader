@@ -6,7 +6,8 @@ export default defineConfig({
     setupFiles: ["./test-setup.ts"],
     coverage: {
       provider: "v8",
-      include: ["MediaPlayer.tsx"],
+      include: ["*.tsx"],
+      exclude: ["*.test.tsx"],
       reporter: ["text"],
       thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
     },

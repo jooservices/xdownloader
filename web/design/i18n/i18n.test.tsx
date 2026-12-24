@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { expect, test } from "vitest";
-import { LanguageProvider, bytes, speed, translate, useText } from "./index.ts";
+import { LanguageProvider, bytes, speed, translate, useLanguage, useText } from "./index.ts";
 import { checkKeys, missingKeys } from "./check.ts";
 import en from "./en.json" with { type: "json" };
 import vi from "./vi.json" with { type: "json" };
@@ -81,4 +81,16 @@ test("the runner reads the files and exits with 1 when a key is missing", () => 
   writeFileSync(join(dir, "en.json"), '{"list.empty":"y"}');
   expect(spawnSync("node", [run, dir]).status).toBe(0);
   rmSync(dir, { recursive: true });
+});
+
+test("useLanguage gives the language of the provider, Vietnamese without one", () => {
+  function Which() {
+    return createElement("p", null, useLanguage());
+  }
+  const html = (language?: "vi" | "en") =>
+    renderToString(
+      language ? createElement(LanguageProvider, { language }, createElement(Which)) : createElement(Which),
+    );
+  expect(html()).toContain("vi");
+  expect(html("en")).toContain("en");
 });
