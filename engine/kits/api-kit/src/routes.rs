@@ -9,9 +9,10 @@ use axum::response::{IntoResponse, Response};
 use utoipa::openapi::{InfoBuilder, OpenApi, OpenApiBuilder};
 use utoipa_axum::router::OpenApiRouter;
 
-use crate::{ApiState, Problem};
+use crate::actor::guard;
+use crate::{ApiState, Guarded, Problem};
 
-const PREFIX: &str = "/api/v1";
+pub(crate) const PREFIX: &str = "/api/v1";
 
 /// The routes of one module.
 pub struct Routes {
@@ -125,6 +126,16 @@ pub fn assemble(all: Vec<Routes>, state: ApiState) -> (Router, OpenApi) {
 pub fn assemble_with(all: Vec<Routes>, state: ApiState, switch: Switch) -> (Router, OpenApi) {
     let (router, api) = build(all, &switch).split_for_parts();
     (router.with_state(state), api)
+}
+
+/// Like [`assemble`] for routes that state their role: a route without a role does not compile
+/// into the router, and a request is refused with 403 `access.denied` when its actor is too weak.
+///
+/// # Panics
+/// With `<METHOD> <path> has no role` when a route has no entry in `needs`, and when a path is
+/// given by two modules.
+pub fn assemble_guarded(all: Vec<Guarded>, state: ApiState) -> (Router, OpenApi) {
+    assemble(guard(all), state)
 }
 
 /// The description of the routes alone, for the binary and the gate.

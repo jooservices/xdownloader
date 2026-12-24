@@ -4,6 +4,7 @@
 //! the OpenAPI description that the Web UI is generated from. [`compare`] checks the description
 //! against the approved file `api/openapi.yaml`.
 
+mod actor;
 mod compare;
 mod etag;
 mod events;
@@ -18,13 +19,14 @@ use std::sync::Arc;
 use xd_core::control::{Downloads, Events};
 use xd_store_kit::Pool;
 
+pub use actor::{Actor, Guarded, Role, Via, may};
 pub use compare::compare;
 pub use etag::{IfMatch, etag};
 pub use events::{Live, Progress, ProgressHub};
 pub use idempotency::{once, scope};
 pub use page::{DEFAULT_LIMIT, MAX_LIMIT, Page, limit};
 pub use problem::Problem;
-pub use routes::{Routes, Switch, assemble, assemble_with, document};
+pub use routes::{Routes, Switch, assemble, assemble_guarded, assemble_with, document};
 pub use run::run;
 
 /// What every route of every module can reach.
