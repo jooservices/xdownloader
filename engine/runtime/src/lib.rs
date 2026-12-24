@@ -151,14 +151,6 @@ fn new_key() -> String {
         .collect()
 }
 
-fn key(home: &Path) -> Result<(), StartError> {
-    let path = home.join("engine.key");
-    if path.is_file() {
-        return Ok(());
-    }
-    std::fs::write(path, new_key()).map_err(StartError::Key)
-}
-
 async fn bind(first: u16) -> Result<(TcpListener, u16), StartError> {
     for port in first..=LAST_PORT.max(first) {
         if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
@@ -197,7 +189,7 @@ async fn serve(
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
     let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
-    key(&options.home)?;
+    let key = http::write_key(&options.home).map_err(StartError::Key)?;
     let pool = xd_store_kit::open(&options.home.join("engine.db"))
         .await
         .map_err(StartError::Store)?;
@@ -217,6 +209,8 @@ async fn serve(
     };
     let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
     let (listener, port) = bind(options.port).await?;
+    let access = Arc::new(http::Access::new(key, port));
+    let router = http::protect(router, access);
     let engine = EngineFile {
         port,
         pid: std::process::id(),

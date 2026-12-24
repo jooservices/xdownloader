@@ -2816,6 +2816,7 @@ dependencies = [
  "axum",
  "base64",
  "bytes",
+ "getrandom 0.4.4",
  "http",
  "http-body-util",
  "serde",
