@@ -10,8 +10,9 @@ const ROOT = resolve(import.meta.dirname, "../../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
 const DIST = resolve(import.meta.dirname, "../dist");
 // Routes that other tickets build; the page asks for them and the engine answers 404 until they land.
-// Remove a route from this list when its ticket merges: capabilities (XDWL-117), module settings
-// (XDWL-113), summary and preferences (XDWL-481), saved filters (XDWL-215).
+// Remove a route from this list when its ticket merges: capabilities (XDWL-117), summary and
+// preferences (XDWL-481), saved filters (XDWL-215). The engine has no module "core" yet, so its
+// settings (the speed limit) answer 404 module.missing; no ticket owns that yet.
 const NOT_BUILT_YET = ["/api/v1/capabilities", "/api/v1/modules/core/settings", "/api/v1/summary", "/api/v1/me/preferences", "/api/v1/saved-filters"];
 
 function build(...args: string[]): void {
