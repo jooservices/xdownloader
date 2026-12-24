@@ -1,5 +1,5 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
-use crate::{HttpSource, client::bad_link};
+use crate::HttpSource;
 use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
@@ -16,6 +16,7 @@ use xd_core::{
     lane::Lane,
     source::{Purpose, Request, SourceError},
 };
+use xd_net_kit::bad_link;
 use xd_net_kit::next_hop;
 
 /// The answer that ended the redirects, and the address it came from.

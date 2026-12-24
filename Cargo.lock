@@ -4630,10 +4630,18 @@ name = "xd-net-kit"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
  "tokio",
+ "tokio-rustls",
  "url",
  "xd-core",
+ "xd-test-kit",
 ]
 
 [[package]]
@@ -4726,7 +4734,6 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",

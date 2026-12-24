@@ -28,7 +28,8 @@ use xd_core::{
     lane::{Endpoint, Lane},
     source::{Purpose, SourceError},
 };
-use xd_net_kit::connect;
+
+use crate::connect;
 
 /// Sends requests over the stream of a lane.
 pub struct Client {
@@ -290,13 +291,14 @@ fn tls_error(error: std::io::Error) -> SourceError {
     }
 }
 
-/// The connection broke.
-pub(crate) fn interrupted() -> SourceError {
+/// The connection broke: worth another try.
+pub fn interrupted() -> SourceError {
     SourceError::Transient {
         retry_after_secs: None,
     }
 }
 
-pub(crate) fn bad_link() -> SourceError {
+/// The address is not one this client can open.
+pub fn bad_link() -> SourceError {
     SourceError::Permanent(Failure::new("source.bad_link"))
 }
