@@ -65,6 +65,8 @@ impl Running {
             home: dir.path().to_path_buf(),
             port,
             open_browser: false,
+            web_dir: None,
+            listen: None,
         };
         let engine = tokio::spawn(run(options, Stop(rx)));
         until("engine.json", || EngineFile::read(dir.path()).is_some()).await;

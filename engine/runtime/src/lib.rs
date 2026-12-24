@@ -315,7 +315,9 @@ pub async fn serve(
     EngineFile::remove(&options.home);
     let log = Arc::new(Log::open(&options.home.join("logs")).map_err(StartError::Key)?);
     let key = http::write_key(&options.home).map_err(StartError::Key)?;
-    let Some(pool) = damaged::store(&options.home, options.port, &log, &stop).await? else {
+    let Some(pool) =
+        damaged::store(&options.home, options.port, options.listen, &log, &stop).await?
+    else {
         return Ok(());
     };
     let events = Events(broadcast::channel(256).0);
