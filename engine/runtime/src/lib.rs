@@ -5,6 +5,7 @@ mod home;
 pub mod http;
 mod lock;
 mod log;
+pub mod settings;
 pub mod store;
 mod transfer;
 mod unready;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::ApiState;
 pub use xd_core::control::Stop;
-use xd_core::control::{Downloads, Events};
+use xd_core::control::{Downloads, Events, Secrets};
 use xd_core::files::Files;
 use xd_core::module::{Context, Module, Registry};
 use xd_platform_files::DiskFiles;
@@ -32,6 +33,7 @@ use xd_store_kit::StoreError;
 pub use home::{Env, Host, download_dir, home_dir, show};
 pub use lock::{LockFile, acquire};
 pub use log::{Log, scrub};
+pub use settings::Settings;
 
 /// The last port that is tried.
 pub const LAST_PORT: u16 = 17489;
@@ -213,12 +215,13 @@ fn context(
     events: &Events,
     downloads: Arc<dyn Downloads>,
     files: Arc<dyn Files>,
+    secrets: Arc<dyn Secrets>,
 ) -> (Context, watch::Sender<serde_json::Value>) {
     let (settings_tx, settings) = watch::channel(serde_json::Value::Null);
     let cx = Context {
         events: events.clone(),
         downloads,
-        secrets: Arc::new(unready::NoSecrets),
+        secrets,
         files,
         settings,
     };
@@ -229,7 +232,8 @@ fn context(
 #[cfg(test)]
 fn test_context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
     let downloads = Arc::new(unready::stubs::NoDownloads);
-    context(events, downloads, Arc::new(unready::stubs::NoFiles))
+    let files = Arc::new(unready::stubs::NoFiles);
+    context(events, downloads, files, Arc::new(unready::NoSecrets))
 }
 
 /// The disk the engine may write to: the download folder, made when it is missing.
@@ -246,6 +250,7 @@ async fn core(
     pool: xd_store_kit::Pool,
     events: &Events,
     folder: &Path,
+    secrets: Arc<dyn Secrets>,
 ) -> Result<(Arc<RwLock<Registry>>, Context), StartError> {
     let opened = store::SqliteDownloads::open(pool).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
@@ -255,7 +260,7 @@ async fn core(
     let registry = Arc::new(RwLock::new(Registry::default()));
     let work = Arc::new(transfer::Transfer::new(registry.clone(), files.clone()));
     let commands = Arc::new(commands::Commands::new(store, work, events.clone()));
-    let (cx, _settings) = context(events, commands.clone(), files);
+    let (cx, _settings) = context(events, commands.clone(), files, secrets);
     *registry.write().await = Registry::start(all, cx.clone()).await;
     commands.adopt_stored().await.map_err(StartError::Store)?;
     Ok((registry, cx))
@@ -304,15 +309,24 @@ pub async fn serve(
         .await
         .map_err(StartError::Store)?;
     let events = Events(broadcast::channel(256).0);
-    let ids: Vec<_> = all.iter().map(|m| m.manifest().id).collect();
-    let (registry, cx) = core(all, pool.clone(), &events, &folder).await?;
+    let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
+    let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
+    let secrets: Arc<dyn Secrets> = Arc::new(unready::NoSecrets);
+    let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
+    let settings = Arc::new(opened.map_err(StartError::Store)?);
+    let wired = all.into_iter().map(|m| settings.wire(m)).collect();
+    let (registry, cx) = core(wired, pool.clone(), &events, &folder, secrets).await?;
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
+    let modules = http::Modules::new(registry.clone(), manifests, settings);
     let state = ApiState {
         downloads: cx.downloads,
         pool,
         events,
     };
-    let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
+    let (router, _) = xd_api_kit::assemble(
+        vec![http::routes(app), http::modules(Arc::new(modules))],
+        state,
+    );
     let (listener, port) = http::bind(options.port, options.listen).await?;
     let access = access_for(key, port, options.listen);
     let router = http::protect(router.merge(http::health()), access.clone());

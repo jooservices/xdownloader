@@ -7,4 +7,5 @@ mod local_auth;
 mod notifications;
 mod operations;
 mod probes;
+mod settings;
 mod start_code;
