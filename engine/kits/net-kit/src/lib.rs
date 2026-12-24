@@ -1,6 +1,7 @@
 //! One rule for every outgoing connection.
 
 mod address;
+mod listing;
 mod redirect;
 
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
@@ -13,6 +14,7 @@ use xd_core::{
 };
 
 pub use address::is_private;
+pub use listing::{ListedEntry, Listing, PAGE, page, parse_list, parse_mlsd};
 pub use redirect::next_hop;
 
 const STAGGER: Duration = Duration::from_millis(250);
