@@ -99,7 +99,7 @@ export function DownloadMenu(p: { item: Download; open?: boolean; onAsk?(kind: A
     <Menu.Item
       key={action}
       leftSection={ICONS[action]}
-      {...(action === "remove" ? { color: "red" } : {})}
+      {...(action === "remove" ? { color: "var(--bad)" } : {})}
       disabled={off}
       onClick={() => void run(() => RUNS[action](p.item))}
     >
