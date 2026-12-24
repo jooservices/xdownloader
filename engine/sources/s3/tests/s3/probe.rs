@@ -1,4 +1,4 @@
-use crate::common::{CREDENTIAL, DeadLane, Mini, TcpLane, reply, source};
+use crate::common::{CREDENTIAL, DeadLane, Mini, RefusedLane, TcpLane, reply, source};
 use xd_core::{
     control::SecretError,
     source::{Fit, Request, Source, SourceError, Transfer},
@@ -322,9 +322,8 @@ async fn a_lane_that_fails_or_a_server_that_breaks_is_tried_again() {
 async fn a_refused_connection_is_permanent() {
     let server = Mini::start(vec![Vec::new()]).await;
     let request = server.request(LINK, true);
-    drop(server);
     let error = source(Ok(CREDENTIAL))
-        .probe(&request, &TcpLane)
+        .probe(&request, &RefusedLane)
         .await
         .err()
         .unwrap();

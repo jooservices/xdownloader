@@ -55,6 +55,24 @@ impl Lane for FixedLane {
     }
 }
 
+/// A lane whose every connection is refused.
+pub struct RefusedLane;
+
+#[async_trait]
+impl Lane for RefusedLane {
+    fn id(&self) -> &str {
+        "refused"
+    }
+
+    async fn lookup(&self, _: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
+        Ok(None)
+    }
+
+    async fn connect(&self, _: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+        Err(LaneError::Refused)
+    }
+}
+
 /// A lane with no way out.
 pub struct DeadLane;
 
