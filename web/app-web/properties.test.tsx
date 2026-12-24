@@ -8,9 +8,12 @@ import { store } from "../data/store.ts";
 import { startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
 import { routes } from "./routes.tsx";
+
+// These tests look at the view alone; the frame around it has its own tests (AppFrame.test.tsx).
+const views = routes.flatMap((route) => route.children ?? [route]);
 import { full } from "./properties-model.test.ts";
 
-vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }) }));
+vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
 type Engine = ReturnType<typeof startEngine>;
@@ -29,7 +32,7 @@ afterEach(() => {
 });
 
 function open(address = "/downloads/a/settings") {
-  const router = createMemoryRouter(routes, { initialEntries: [address] });
+  const router = createMemoryRouter(views, { initialEntries: [address] });
   render(
     <Providers>
       <RouterProvider router={router} />

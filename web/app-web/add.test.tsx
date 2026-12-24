@@ -10,7 +10,10 @@ import { probe, replyJson, replyProblem, startEngine, stubRequest } from "../dat
 import { Providers } from "./providers.tsx";
 import { routes } from "./routes.tsx";
 
-vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }) }));
+// These tests look at the view alone; the frame around it has its own tests (AppFrame.test.tsx).
+const views = routes.flatMap((route) => route.children ?? [route]);
+
+vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
 type Engine = ReturnType<typeof startEngine>;
@@ -44,7 +47,7 @@ afterEach(() => {
 const next = { path: "/downloads/add/:step", element: <p>next</p> };
 
 function open(address = "/downloads/add") {
-  const router = createMemoryRouter([next, ...routes], { initialEntries: [address] });
+  const router = createMemoryRouter([next, ...views], { initialEntries: [address] });
   render(
     <Providers>
       <RouterProvider router={router} />
