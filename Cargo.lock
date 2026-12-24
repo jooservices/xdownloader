@@ -3189,11 +3189,13 @@ dependencies = [
 name = "xd-test-kit"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "rcgen",
  "rustls",
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
+ "xd-core",
 ]
 
 [[package]]
