@@ -50,7 +50,7 @@ impl CliError {
 }
 
 /// One sentence for each code that a command can meet; the catalogue of XDWL-224 replaces it.
-const SENTENCES: [(&str, &str); 11] = [
+const SENTENCES: [(&str, &str); 12] = [
     (
         "source.missing",
         "The link does not lead to a file any more.",
@@ -77,6 +77,10 @@ const SENTENCES: [(&str, &str); 11] = [
     ),
     ("engine.not_ready", "The engine is not ready yet."),
     ("download.failed", "The download failed."),
+    (
+        "source.interrupted",
+        "The connection to the server broke; resume the download to go on.",
+    ),
 ];
 
 fn sentence(code: &str, status: u16) -> String {
@@ -349,6 +353,14 @@ mod tests {
         assert_eq!(
             known.to_string(),
             "source.missing: The link does not lead to a file any more."
+        );
+        let cut = CliError::Api {
+            status: 200,
+            code: "source.interrupted".into(),
+        };
+        assert!(
+            cut.to_string()
+                .starts_with("source.interrupted: The connection")
         );
         let unknown = CliError::Api {
             status: 500,
