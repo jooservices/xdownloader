@@ -9,6 +9,8 @@ description = "System notifications"
 
 [dependencies]
 async-trait = "0.1"
+notify-rust = "4.19.1"
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
