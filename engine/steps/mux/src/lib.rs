@@ -1,6 +1,6 @@
 //! Step `mux`: joins picture and sound into one MP4 or MKV with ffmpeg, without encoding again.
 //!
-//! ffmpeg is a program of others: the step asks for it through `Tools`, and while the user has not
+//! ffmpeg is a program of others: the step asks for it through [`Tools`], and while the user has not
 //! agreed to it every run ends with `tool.off` and the parts stay. The program is started directly
 //! with a list of arguments, never through a shell, with a limit of time. It reads the parts from the
 //! disk only, so a downloaded file that is a playlist cannot make it open a connection of its own.
@@ -9,14 +9,19 @@
 //! other codec need MKV: then MKV is taken, the log says so, and nothing is encoded. Sound without a
 //! picture becomes MP3 with libmp3lame at 192 kbit/s, unless it is MP3 already.
 //!
-//! Wired by later tickets: the programs of others (XDWL-339) as `Tools`, and the log of the
-//! download as `DownloadLog`. `cover`, `metadata`, `cut` and `remove` of [`MuxOptions`] are filled
+//! Wired by later tickets: the programs of others (XDWL-339) as [`Tools`], and the log of the
+//! download as [`DownloadLog`]. `cover`, `metadata`, `cut` and `remove` of [`MuxOptions`] are filled
 //! by XDWL-345 and XDWL-349; the arguments do not use them yet.
 #![deny(missing_docs)]
 
 mod args;
 mod format;
+mod name;
 mod options;
+mod private;
+mod process;
+mod step;
 
 pub use args::arguments;
 pub use options::{Codecs, Container, MuxOptions};
+pub use step::{DownloadLog, LONGEST, Mux, Tools};
