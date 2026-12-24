@@ -3,6 +3,7 @@
   "references": [
     { "path": "web/tools" },
     { "path": "web/design" },
+    { "path": "web/blocks" },
     { "path": "web/api-client" },
     { "path": "web/data" },
     { "path": "web/app-web" },
