@@ -46,6 +46,9 @@ export function startEngine() {
   const answers: Answer[] = [];
   const downloads = new Map<string, Download>();
   const pages: Download[][] = [];
+  const patches: { id: string; ifMatch: string | null; body: Record<string, unknown> }[] = [];
+  const patchAnswers: Answer[] = [];
+  const lists: Record<string, unknown> = { lanes: [], credentials: [] };
   const text = new TextEncoder();
   let version = "1.0.0";
   let capabilitiesStatus = 200;
@@ -69,10 +72,23 @@ export function startEngine() {
     return json({ items: pages[at] ?? [], next, total: 0 });
   }
 
-  function route(request: Request): Response {
-    const url = new URL(request.url);
-    calls.push({ path: url.pathname, lastId: request.headers.get("last-event-id"), query: url.search });
-    const one = /^\/api\/v1\/downloads\/(.+)$/.exec(url.pathname)?.[1];
+  function patch(id: string, ifMatch: string | null, body: Record<string, unknown>): Response {
+    patches.push({ id, ifMatch, body });
+    const answer = patchAnswers.shift();
+    if (answer === "down") {
+      throw new TypeError("no answer");
+    }
+    if (typeof answer === "number") {
+      return answer === 204 ? new Response(null, { status: 204 }) : problem(answer);
+    }
+    const found = downloads.get(id) as Download;
+    const next = { ...found, ...body, revision: found.revision + 1 } as Download;
+    downloads.set(id, next);
+    return json(next);
+  }
+
+  function read(url: URL, one: string | undefined): Response {
+    const named = /^\/api\/v1\/(lanes|credentials)$/.exec(url.pathname)?.[1];
     if (url.pathname === "/api/v1/events") {
       return events();
     }
@@ -82,14 +98,30 @@ export function startEngine() {
     if (url.pathname === "/api/v1/downloads") {
       return list(url);
     }
+    if (named !== undefined) {
+      return json(lists[named]);
+    }
     const found = one === undefined ? undefined : downloads.get(one);
     return found === undefined ? problem(404) : json(found);
   }
 
-  vi.stubGlobal("fetch", async (request: Request) => route(request));
+  async function route(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    calls.push({ path: url.pathname, lastId: request.headers.get("last-event-id"), query: url.search });
+    const one = /^\/api\/v1\/downloads\/(.+)$/.exec(url.pathname)?.[1];
+    if (request.method === "PATCH" && one !== undefined) {
+      return patch(one, request.headers.get("if-match"), (await request.json()) as Record<string, unknown>);
+    }
+    return read(url, one);
+  }
+
+  vi.stubGlobal("fetch", (request: Request) => route(request));
 
   return {
     calls,
+    patches,
+    patchAnswers,
+    lists,
     downloads,
     pages,
     script: (...next: Answer[]) => void answers.push(...next),
