@@ -3173,6 +3173,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-feature-schedule"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "xd-core",
+ "xd-platform-os",
+]
+
+[[package]]
 name = "xd-insight"
 version = "0.1.0"
 dependencies = [

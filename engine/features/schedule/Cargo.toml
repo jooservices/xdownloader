@@ -1,0 +1,20 @@
+[package]
+name = "xd-feature-schedule"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Rules of time and power: when downloads may run"
+
+[dependencies]
+async-trait = "0.1"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+xd-core = { path = "../../core" }
+xd-platform-os = { path = "../../platform/os" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[lints]
+workspace = true
