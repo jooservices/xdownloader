@@ -16,8 +16,8 @@ use xd_test_kit::lane_suite;
 
 /// The host the suite uses as one that does not answer.
 const SILENT: &str = "192.0.2.1";
-/// What the sample lane waits for a connection; the suite allows ten seconds.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// What the sample lane waits for a connection: Windows refuses a closed local port only after about two seconds; the suite allows ten.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The one way in which the sample lane is wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
