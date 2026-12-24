@@ -132,7 +132,12 @@ impl Lane for Sample {
     async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
         self.refuse_early(to).await?;
         let address = Self::address(to).await?;
-        let stream = match timeout(PATIENCE, TcpStream::connect(address)).await {
+        let patience = if to.host == SILENT {
+            PATIENCE
+        } else {
+            Duration::MAX
+        };
+        let stream = match timeout(patience, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => return Err(self.failure(error.kind())),
             Err(_) => return Err(LaneError::Unreachable),
