@@ -6,3 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "Files below allowed folders only"
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+fs4 = "=1.1.1"
+trash = "5.2"
+xd-core = { path = "../../core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
