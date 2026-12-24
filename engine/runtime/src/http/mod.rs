@@ -29,7 +29,7 @@ use axum::Extension;
 use tokio::sync::RwLock;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use xd_api_kit::Routes;
+use xd_api_kit::{ApiState, Routes};
 use xd_core::files::Files;
 use xd_core::module::Registry;
 
@@ -106,12 +106,18 @@ pub fn routes(app: Arc<App>) -> Routes {
         ))
         .routes(routes!(downloads::roots))
         .routes(routes!(notifications::test))
-        .routes(routes!(operations::start))
-        .routes(routes!(operations::read))
-        .routes(routes!(operations::reverse))
+        .merge(operation_routes())
         .layer(Extension(app));
     Routes {
         module: "downloads",
         router,
     }
+}
+
+/// The routes of the bulk operations.
+fn operation_routes() -> OpenApiRouter<ApiState> {
+    OpenApiRouter::new()
+        .routes(routes!(operations::start))
+        .routes(routes!(operations::read))
+        .routes(routes!(operations::reverse))
 }
