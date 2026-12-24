@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Days, NaiveDate};
-use chrono_tz::Tz;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use xd_core::control::{Event, Stop};
 use xd_store_kit::{Pool, StoreError, StoredEvent};
 
@@ -38,7 +39,7 @@ pub trait Facts: Send + Sync {
     /// The measurements of a finished download, or `None` when they are not known.
     async fn finished(&self, id: &str) -> Option<Finished>;
     /// The time zone of the module schedule.
-    async fn zone(&self) -> Tz;
+    async fn zone(&self) -> TimeZone;
     /// Now, as Unix time in milliseconds.
     fn now(&self) -> i64;
 }
@@ -100,11 +101,9 @@ pub struct LaneBytes {
 
 /// The day of a moment in a time zone. `at` is Unix time in milliseconds.
 #[must_use]
-pub fn day_of(at: i64, zone: Tz) -> NaiveDate {
-    DateTime::from_timestamp_millis(at)
-        .unwrap_or(DateTime::UNIX_EPOCH)
-        .with_timezone(&zone)
-        .date_naive()
+pub fn day_of(at: i64, zone: &TimeZone) -> Date {
+    let moment = Timestamp::from_millisecond(at).unwrap_or(Timestamp::UNIX_EPOCH);
+    zone.to_datetime(moment).date()
 }
 
 fn percent_faster(gain: &crate::domain::gain::Gain) -> u64 {
@@ -165,7 +164,7 @@ pub async fn count(pool: &Pool, facts: &dyn Facts, stored: &StoredEvent) -> Resu
     let Some(finished) = facts.finished(id).await else {
         return Ok(());
     };
-    let day = day_of(stored.at, facts.zone().await).to_string();
+    let day = day_of(stored.at, &facts.zone().await).to_string();
     add_once(pool, stored.id, id, adds(&day, &finished)).await?;
     Ok(())
 }
@@ -181,18 +180,19 @@ fn faster_percent(sums: &Sums) -> Option<i64> {
     (sums.faster_bytes > 0).then(|| sums.faster_weighted / sums.faster_bytes)
 }
 
-fn every_day(from: NaiveDate, to: NaiveDate, known: &[(String, i64)]) -> Vec<DayBytes> {
-    from.iter_days()
-        .take_while(|day| *day <= to)
-        .map(|day| {
-            let key = day.to_string();
-            let bytes = known.iter().find(|(d, _)| *d == key).map_or(0, |(_, b)| *b);
-            DayBytes { day: key, bytes }
-        })
-        .collect()
+fn every_day(from: Date, to: Date, known: &[(String, i64)]) -> Vec<DayBytes> {
+    std::iter::successors(Some(from), |day| {
+        day.tomorrow().ok().filter(|next| *next <= to)
+    })
+    .map(|day| {
+        let key = day.to_string();
+        let bytes = known.iter().find(|(d, _)| *d == key).map_or(0, |(_, b)| *b);
+        DayBytes { day: key, bytes }
+    })
+    .collect()
 }
 
-fn shown(from: NaiveDate, to: NaiveDate, period: Period) -> Stats {
+fn shown(from: Date, to: Date, period: Period) -> Stats {
     let total = &period.total;
     let average = total.bytes.checked_div(total.running_seconds).unwrap_or(0);
     Stats {
@@ -227,9 +227,8 @@ fn shown(from: NaiveDate, to: NaiveDate, period: Period) -> Stats {
 /// # Errors
 /// The error of the store.
 pub async fn report(pool: &Pool, facts: &dyn Facts, days: i64) -> Result<Stats, StoreError> {
-    let to = day_of(facts.now(), facts.zone().await);
-    let back = Days::new(u64::try_from(days.clamp(1, MOST_DAYS) - 1).unwrap_or(0));
-    let from = to.checked_sub_days(back).unwrap_or(NaiveDate::MIN);
+    let to = day_of(facts.now(), &facts.zone().await);
+    let from = to.saturating_sub(days.clamp(1, MOST_DAYS).saturating_sub(1).days());
     let found = period(pool, &from.to_string(), &to.to_string()).await?;
     Ok(shown(from, to, found))
 }

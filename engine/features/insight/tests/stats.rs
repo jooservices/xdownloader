@@ -11,8 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::http::StatusCode;
-use chrono::NaiveDate;
-use chrono_tz::Tz;
+use jiff::civil::date;
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -23,7 +23,13 @@ use xd_insight::domain::gain::LaneShare;
 use xd_insight::store::log::note;
 use xd_store_kit::{Pool, StoredEvent};
 
-const VIETNAM: Tz = chrono_tz::Asia::Ho_Chi_Minh;
+fn zone(name: &str) -> TimeZone {
+    TimeZone::get(name).expect("zone")
+}
+
+fn vietnam() -> TimeZone {
+    zone("Asia/Ho_Chi_Minh")
+}
 /// 2026-01-10 16:59 UTC is 23:59 in Vietnam.
 const LATE: i64 = 1_768_064_340_000;
 /// Two minutes later: 00:01 of the next day in Vietnam.
@@ -57,7 +63,7 @@ fn one_lane(site: &str, bytes: u64) -> Finished {
     }
 }
 
-struct Known(Tz);
+struct Known(TimeZone);
 
 #[async_trait]
 impl Facts for Known {
@@ -73,8 +79,8 @@ impl Facts for Known {
             _ => None,
         }
     }
-    async fn zone(&self) -> Tz {
-        self.0
+    async fn zone(&self) -> TimeZone {
+        self.0.clone()
     }
     fn now(&self) -> i64 {
         NOW
@@ -101,7 +107,7 @@ fn stored(id: i64, at: i64, download: &str) -> StoredEvent {
     }
 }
 
-fn router(pool: &Pool, zone: Tz) -> Router {
+fn router(pool: &Pool, zone: TimeZone) -> Router {
     let (sender, _) = tokio::sync::broadcast::channel(4);
     let state = ApiState {
         downloads: Arc::new(known::Known),
@@ -118,24 +124,24 @@ async fn get(router: &Router, query: &str, actor: Option<Actor>) -> (StatusCode,
 
 #[test]
 fn the_day_changes_at_midnight_of_the_zone() {
-    let day = |at, zone| day_of(at, zone).to_string();
-    assert_eq!(day(LATE, VIETNAM), "2026-01-10");
-    assert_eq!(day(EARLY, VIETNAM), "2026-01-11");
-    assert_eq!(day(LATE, chrono_tz::UTC), "2026-01-10");
-    assert_eq!(day(EARLY, chrono_tz::UTC), "2026-01-10");
-    assert_eq!(day(i64::MAX, chrono_tz::UTC), "1970-01-01");
+    let day = |at, zone: TimeZone| day_of(at, &zone).to_string();
+    assert_eq!(day(LATE, vietnam()), "2026-01-10");
+    assert_eq!(day(EARLY, vietnam()), "2026-01-11");
+    assert_eq!(day(LATE, zone("UTC")), "2026-01-10");
+    assert_eq!(day(EARLY, zone("UTC")), "2026-01-10");
+    assert_eq!(day(i64::MAX, zone("UTC")), "1970-01-01");
 }
 
 #[tokio::test]
 async fn a_file_before_and_one_after_midnight_belong_to_two_days() {
     let (_dir, pool) = fresh().await;
-    count(&pool, &Known(VIETNAM), &stored(1, LATE, "one"))
+    count(&pool, &Known(vietnam()), &stored(1, LATE, "one"))
         .await
         .expect("count");
-    count(&pool, &Known(VIETNAM), &stored(2, EARLY, "one"))
+    count(&pool, &Known(vietnam()), &stored(2, EARLY, "one"))
         .await
         .expect("count");
-    let (status, json) = get(&router(&pool, VIETNAM), "?days=2", None).await;
+    let (status, json) = get(&router(&pool, vietnam()), "?days=2", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["from"], "2026-01-10");
     assert_eq!(json["to"], "2026-01-11");
@@ -148,7 +154,7 @@ async fn a_file_before_and_one_after_midnight_belong_to_two_days() {
 #[tokio::test]
 async fn a_period_that_is_too_long_or_not_a_number_is_refused() {
     let (_dir, pool) = fresh().await;
-    let router = router(&pool, VIETNAM);
+    let router = router(&pool, vietnam());
     for query in [
         "?days=400",
         "?days=0",
@@ -169,11 +175,11 @@ async fn a_period_that_is_too_long_or_not_a_number_is_refused() {
 async fn the_same_event_twice_counts_once() {
     let (_dir, pool) = fresh().await;
     for _ in 0..2 {
-        count(&pool, &Known(VIETNAM), &stored(7, EARLY, "one"))
+        count(&pool, &Known(vietnam()), &stored(7, EARLY, "one"))
             .await
             .expect("count");
     }
-    let (_, json) = get(&router(&pool, VIETNAM), "?days=1", None).await;
+    let (_, json) = get(&router(&pool, vietnam()), "?days=1", None).await;
     assert_eq!(json["total_bytes"], 1000);
     assert_eq!(json["files"], 1);
 }
@@ -192,7 +198,7 @@ async fn the_figures_add_up() {
     note(&pool, "one", "download.retry", &[])
         .await
         .expect("note");
-    let facts = Known(VIETNAM);
+    let facts = Known(vietnam());
     count(&pool, &facts, &stored(1, EARLY, "two"))
         .await
         .expect("count");
@@ -210,7 +216,7 @@ async fn the_figures_add_up() {
         },
     };
     count(&pool, &facts, &other).await.expect("count");
-    let (_, json) = get(&router(&pool, VIETNAM), "", None).await;
+    let (_, json) = get(&router(&pool, vietnam()), "", None).await;
     assert_eq!(json["total_bytes"], 11_000);
     assert_eq!(json["files"], 2);
     assert_eq!(json["retries"], 3);
@@ -231,7 +237,7 @@ async fn the_figures_add_up() {
 #[tokio::test]
 async fn the_main_lane_has_no_percent_and_only_ten_sites_are_shown() {
     let (_dir, pool) = fresh().await;
-    let facts = Known(VIETNAM);
+    let facts = Known(vietnam());
     for n in 0..12 {
         let download = format!("site{}", "x".repeat(n));
         count(&pool, &facts, &stored(n as i64 + 1, EARLY, &download))
@@ -241,7 +247,7 @@ async fn the_main_lane_has_no_percent_and_only_ten_sites_are_shown() {
     count(&pool, &facts, &stored(99, EARLY, "none"))
         .await
         .expect("count");
-    let (_, json) = get(&router(&pool, VIETNAM), "?days=1", None).await;
+    let (_, json) = get(&router(&pool, vietnam()), "?days=1", None).await;
     let sites = json["sites"].as_array().expect("sites");
     assert_eq!(sites.len(), 10);
     assert_eq!(sites[0]["key"], format!("site{}", "x".repeat(11)));
@@ -255,7 +261,7 @@ async fn the_main_lane_has_no_percent_and_only_ten_sites_are_shown() {
 #[tokio::test]
 async fn nothing_loaded_gives_zero_figures() {
     let (_dir, pool) = fresh().await;
-    let (_, json) = get(&router(&pool, VIETNAM), "?days=1", None).await;
+    let (_, json) = get(&router(&pool, vietnam()), "?days=1", None).await;
     assert_eq!(json["average_bytes_per_sec"], 0);
     assert_eq!(json["days"], json!([{"day": "2026-01-11", "bytes": 0}]));
     assert_eq!(json["lanes"], json!([]));
@@ -270,7 +276,7 @@ async fn a_role_below_viewer_and_a_broken_store_are_refused() {
         via: Via::Web,
     };
     assert_eq!(
-        get(&router(&pool, VIETNAM), "", Some(guest)).await.0,
+        get(&router(&pool, vietnam()), "", Some(guest)).await.0,
         StatusCode::OK
     );
     pool.write(|tx| {
@@ -279,7 +285,7 @@ async fn a_role_below_viewer_and_a_broken_store_are_refused() {
     })
     .await
     .expect("drop");
-    let (status, json) = get(&router(&pool, VIETNAM), "", None).await;
+    let (status, json) = get(&router(&pool, vietnam()), "", None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(json["code"], "store.failed");
 }
@@ -287,7 +293,7 @@ async fn a_role_below_viewer_and_a_broken_store_are_refused() {
 #[tokio::test]
 async fn the_report_clamps_its_days() {
     let (_dir, pool) = fresh().await;
-    let facts = Known(VIETNAM);
+    let facts = Known(vietnam());
     assert_eq!(
         report(&pool, &facts, 0).await.expect("report").days.len(),
         1
@@ -300,7 +306,7 @@ async fn the_report_clamps_its_days() {
             .len(),
         366
     );
-    let first = NaiveDate::from_ymd_opt(2026, 1, 11).expect("date");
+    let first = date(2026, 1, 11);
     assert_eq!(
         report(&pool, &facts, 1).await.expect("report").from,
         first.to_string()
@@ -335,7 +341,7 @@ async fn the_listener_counts_events_from_the_outbox() {
             .expect("counted");
         sender.send(true).expect("stop");
     };
-    let facts = Arc::new(Known(chrono_tz::UTC));
+    let facts = Arc::new(Known(zone("UTC")));
     tokio::join!(listen(pool.clone(), facts, Stop(receiver)), stopper);
 }
 
@@ -357,7 +363,7 @@ async fn a_store_without_its_tables_fails_the_count() {
             Box::leak(format!("DROP TABLE {table}").into_boxed_str()),
         )
         .await;
-        let result = count(&pool, &Known(VIETNAM), &stored(1, EARLY, "one")).await;
+        let result = count(&pool, &Known(vietnam()), &stored(1, EARLY, "one")).await;
         assert!(result.is_err(), "{table}");
     }
 }
@@ -370,6 +376,6 @@ async fn unreadable_rows_fail_the_report() {
             "INSERT INTO insight_daily VALUES ('2026-01-11', {site}, {lane}, 1, 1, 0, 0, 1, 0, 0)"
         );
         drop_table(&pool, Box::leak(sql.into_boxed_str())).await;
-        assert!(report(&pool, &Known(VIETNAM), 1).await.is_err(), "{site}");
+        assert!(report(&pool, &Known(vietnam()), 1).await.is_err(), "{site}");
     }
 }
