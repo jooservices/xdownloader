@@ -1,17 +1,21 @@
+#[path = "common/fetch.rs"]
+mod fetch_helper;
+#[path = "common/known.rs"]
+mod known;
+
 use std::sync::Arc;
+
+use fetch_helper::fetch;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use chrono::NaiveDate;
 use chrono_tz::Tz;
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
-use tower::ServiceExt;
 use xd_api_kit::{Actor, ApiState, Role, Via, assemble_guarded};
 use xd_core::control::{Event, Events, Stop};
 use xd_insight::app::stats::{Facts, Finished, count, day_of, listen, report};
@@ -100,7 +104,7 @@ fn stored(id: i64, at: i64, download: &str) -> StoredEvent {
 fn router(pool: &Pool, zone: Tz) -> Router {
     let (sender, _) = tokio::sync::broadcast::channel(4);
     let state = ApiState {
-        downloads: Arc::new(Unused),
+        downloads: Arc::new(known::Known),
         pool: pool.clone(),
         events: Events(sender),
     };
@@ -109,77 +113,7 @@ fn router(pool: &Pool, zone: Tz) -> Router {
 }
 
 async fn get(router: &Router, query: &str, actor: Option<Actor>) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .uri(format!("/api/v1/stats{query}"))
-        .body(Body::empty())
-        .expect("request");
-    if let Some(actor) = actor {
-        request.extensions_mut().insert(actor);
-    }
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("body")
-        .to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-struct Unused;
-
-#[async_trait]
-impl xd_core::control::Downloads for Unused {
-    async fn add(
-        &self,
-        _n: xd_core::control::New,
-    ) -> Result<String, xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn set(
-        &self,
-        _id: &str,
-        _d: xd_core::control::Desired,
-        _r: Option<u64>,
-    ) -> Result<(), xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn hold(
-        &self,
-        _id: &str,
-        _why: xd_core::control::Failure,
-    ) -> Result<(), xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn clear(&self, _id: &str, _c: &str) -> Result<(), xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn patch(
-        &self,
-        _id: &str,
-        _p: xd_core::control::Patch,
-        _r: Option<u64>,
-    ) -> Result<(), xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn remove(
-        &self,
-        _id: &str,
-        _f: Option<xd_core::files::Removal>,
-        _r: Option<u64>,
-    ) -> Result<(), xd_core::control::ControlError> {
-        Err(xd_core::control::ControlError::NotFound)
-    }
-    async fn get(&self, _id: &str) -> Option<xd_core::control::Snapshot> {
-        None
-    }
-    async fn list(&self, _q: xd_core::control::Query) -> xd_core::control::Page {
-        xd_core::control::Page::default()
-    }
+    fetch(router, &format!("/api/v1/stats{query}"), actor).await
 }
 
 #[test]
