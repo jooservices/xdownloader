@@ -10,10 +10,11 @@ const ROOT = resolve(import.meta.dirname, "../../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
 const DIST = resolve(import.meta.dirname, "../dist");
 // Routes that other tickets build; the page asks for them and the engine answers 404 until they land.
-// Remove a route from this list when its ticket merges: capabilities (XDWL-117), summary and
-// preferences (XDWL-481), saved filters (XDWL-215). The engine has no module "core" yet, so its
-// settings (the speed limit) answer 404 module.missing; no ticket owns that yet.
-const NOT_BUILT_YET = ["/api/v1/capabilities", "/api/v1/modules/core/settings", "/api/v1/summary", "/api/v1/me/preferences", "/api/v1/saved-filters"];
+// The page must degrade quietly without them. Remove a route from this list when its ticket merges:
+// capabilities (XDWL-117), summary and preferences (XDWL-481), saved filters (XDWL-215). The queues and the lanes
+// are read by the add dialog, and the engine has no routes for them yet; no ticket of this list owns them.
+const NOT_BUILT_YET = ["/api/v1/capabilities", "/api/v1/summary", "/api/v1/me/preferences", "/api/v1/saved-filters", "/api/v1/queues", "/api/v1/lanes"];
+const LOST = "Mất kết nối";
 
 function build(...args: string[]): void {
   const done = spawnSync("cargo", ["build", "--quiet", ...args], { cwd: ROOT, stdio: "inherit" });
@@ -48,11 +49,12 @@ async function firstLine(child: ChildProcess): Promise<string> {
 
 test.setTimeout(300_000);
 
-test("the page of the real engine has no CSP error and no 404 and lists the download", async ({ browser }) => {
-  build("--package", "xdownloader", "--package", "xd-test-kit", "--example", "fake-server");
+test("the page of the real engine has no console error, shows no lost connection, lists the download and adds one", async ({ browser }) => {
+  build("--package", "xdownloader", "--bin", "xdownloader", "--package", "xd-test-kit", "--example", "fake-server");
   const home = mkdtempSync(join(tmpdir(), "xd-home-"));
   const user = mkdtempSync(join(tmpdir(), "xd-user-"));
   const fake = spawn(join(ROOT, "target/debug/examples", `fake-server${EXE}`), ["/a.bin", "5000"], { stdio: ["ignore", "pipe", "inherit"] });
+  const second = spawn(join(ROOT, "target/debug/examples", `fake-server${EXE}`), ["/b.bin", "5000"], { stdio: ["ignore", "pipe", "inherit"] });
   const port = await freePort();
   const engine = spawn(join(ROOT, "target/debug", `xdownloader${EXE}`), ["--no-browser", "--port", String(port), "--home", home, "--web-dir", DIST], {
     env: { ...process.env, XDOWNLOADER_HOME: home, HOME: user, USERPROFILE: user, XDG_DOWNLOAD_DIR: join(user, "Downloads") },
@@ -60,6 +62,7 @@ test("the page of the real engine has no CSP error and no 404 and lists the down
   });
   try {
     const link = `${await firstLine(fake)}/a.bin`;
+    const other = `${await firstLine(second)}/b.bin`;
     const key = await until("engine.key", () => (existsSync(join(home, "engine.json")) ? readFileSync(join(home, "engine.key"), "utf8").trim() : undefined));
     const base = `http://127.0.0.1:${String(port)}`;
     const api = await request.newContext({ baseURL: base, extraHTTPHeaders: { authorization: `Bearer ${key}` } });
@@ -71,22 +74,38 @@ test("the page of the real engine has no CSP error and no 404 and lists the down
     });
     await api.dispose();
 
+    // A person's page holds the cookie of its start code. The test holds the key, and a shared worker does not get the
+    // headers of the test, so the tab reads the event stream itself, as it does where there is no shared worker.
     const context = await browser.newContext({ extraHTTPHeaders: { authorization: `Bearer ${key}` } });
+    await context.addInitScript(() => void delete (window as { SharedWorker?: unknown }).SharedWorker);
     const page = await context.newPage();
     const errors: string[] = [];
     const missing: string[] = [];
-    page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+    // The browser reports every 404 as a console error without naming it; `missing` names each one and is checked below.
+    page.on("console", (message) => message.type() === "error" && !message.text().includes("status of 404") && errors.push(message.text()));
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("response", (response) => response.status() === 404 && missing.push(new URL(response.url()).pathname));
     await page.goto(`${base}/downloads`);
-    await expect(page.getByText("a.bin")).toBeVisible();
+    const rows = page.getByRole("row", { name: /a\.bin/ });
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByText(LOST)).toHaveCount(0);
 
-    expect(errors.filter((text) => text.includes("Content Security Policy"))).toEqual([]);
+    await page.locator(".frame-bar").getByRole("button", { name: "Thêm link" }).click();
+    await page.getByRole("textbox", { name: "Link" }).fill(other);
+    const now = page.getByRole("button", { name: "Tải ngay" });
+    await expect(now).toBeEnabled();
+    await now.click();
+    await expect(page.getByRole("row", { name: /b\.bin/ })).toHaveCount(1);
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByText(LOST)).toHaveCount(0);
+
+    expect(errors).toEqual([]);
     expect(missing.filter((path) => !NOT_BUILT_YET.includes(path))).toEqual([]);
     await context.close();
   } finally {
     engine.kill();
     fake.kill();
+    second.kill();
     rmSync(home, { recursive: true, force: true });
     rmSync(user, { recursive: true, force: true });
   }

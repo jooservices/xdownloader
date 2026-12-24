@@ -25,7 +25,7 @@ beforeEach(() => {
   seen = [];
   handlers.clear();
   store.setConnection("open");
-  routes = {};
+  routes = { "GET /api/v1/modules": () => replyJson([{ id: "core", name: "Core", enabled: true, state: "running", needs: [], failure: null }]) };
   vi.stubGlobal("fetch", async (request: Request) => {
     const text = await request.text();
     const entry: Seen = { method: request.method, path: new URL(request.url).pathname, headers: request.headers, body: text === "" ? undefined : JSON.parse(text) };
@@ -216,6 +216,24 @@ test("useSpeedLimit stays unknown when the engine gives no settings", async () =
   const view = renderHook(() => useSpeedLimit());
   await act(() => Promise.resolve());
   expect(view.result.current.ready).toBe(false);
+});
+
+test("useSpeedLimit asks nothing of core while the engine has no such module", async () => {
+  routes["GET /api/v1/modules"] = () => replyJson([{ id: "http", name: "HTTP", enabled: true, state: "running", needs: [], failure: null }]);
+  const view = renderHook(() => useSpeedLimit());
+  await waitFor(() => expect(calls("/api/v1/modules")).toHaveLength(1));
+  await act(() => Promise.resolve());
+  expect(view.result.current.ready).toBe(false);
+  expect(calls("/api/v1/modules/core/settings")).toEqual([]);
+});
+
+test("useSpeedLimit stays unknown when the engine cannot list its modules", async () => {
+  routes["GET /api/v1/modules"] = () => replyProblem(500);
+  const view = renderHook(() => useSpeedLimit());
+  await waitFor(() => expect(calls("/api/v1/modules")).toHaveLength(1));
+  await act(() => Promise.resolve());
+  expect(view.result.current.ready).toBe(false);
+  expect(calls("/api/v1/modules/core/settings")).toEqual([]);
 });
 
 test("useSpeedLimit refuses to change what it has not read", async () => {

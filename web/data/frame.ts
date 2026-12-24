@@ -101,7 +101,12 @@ export const useSavedFilters = (): SavedFilter[] => useList(readSavedFilters);
 
 type CoreSettings = { limit: number | null; presets: (number | null)[]; etag: string | null };
 
+// The engine may have no module "core" (yet): ask its list first, so that no request for a missing module is made.
 async function readCore(): Promise<CoreSettings | undefined> {
+  const modules = (await api.GET("/modules", { fetch: viaGlobal })).data;
+  if (!modules?.some((module) => module.id === "core")) {
+    return undefined;
+  }
   const reply = await api.GET("/modules/{id}/settings", { params: { path: { id: "core" } }, fetch: viaGlobal });
   const value = reply.data?.value;
   if (value === undefined) {
