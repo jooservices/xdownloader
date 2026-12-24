@@ -9,3 +9,7 @@ test("isSample reads the --sample flag", () => {
 test("the build goes to dist", () => {
   expect(config.build?.outDir).toBe("dist");
 });
+
+test("the events worker is built as a module file, never inlined", () => {
+  expect(config.worker?.format).toBe("es");
+});

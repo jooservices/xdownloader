@@ -8,4 +8,6 @@ export function isSample(argv: readonly string[]): boolean {
 export default defineConfig({
   define: { __SAMPLE__: JSON.stringify(isSample(process.argv)) },
   build: { outDir: "dist", emptyOutDir: true },
+  // The events worker is a module file of its own, served from the engine (CSP default-src 'self' forbids data: workers).
+  worker: { format: "es" },
 });
