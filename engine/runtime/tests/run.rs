@@ -172,3 +172,21 @@ async fn a_lock_file_that_cannot_be_opened_is_a_start_error() {
     std::fs::create_dir(dir.path().join("engine.lock")).unwrap();
     assert!(matches!(acquire(dir.path()), Err(StartError::Store(_))));
 }
+
+#[tokio::test]
+async fn the_downloads_api_answers_over_the_real_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port().await;
+    let (tx, stop) = stop();
+    let engine = tokio::spawn(run(options(dir.path(), port), stop));
+    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    let missing = get(port, "/api/v1/downloads/dl_none").await;
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    assert!(missing.contains("download.missing"), "{missing}");
+    let roots = get(port, "/api/v1/storage/roots").await;
+    assert!(roots.starts_with("HTTP/1.1 200"), "{roots}");
+    assert!(roots.contains("\"id\":\"downloads\""), "{roots}");
+    assert!(!roots.contains('\\'), "{roots}");
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
