@@ -7,10 +7,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { store } from "../data/store.ts";
 import { replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
-import { routes } from "./routes.tsx";
+import { AddOne } from "../views/add/AddOne.tsx";
+import { DownloadList } from "../views/downloads/DownloadList.tsx";
 
 const client = vi.hoisted(() => ({ start: () => () => undefined, retry: vi.fn() }));
-vi.mock("../data/events.ts", () => ({ getClient: () => client }));
+vi.mock("../data/events.ts", () => ({ getClient: () => client, subscribe: () => () => undefined }));
 stubRequest();
 
 type Engine = ReturnType<typeof startEngine>;
@@ -64,8 +65,15 @@ afterEach(() => {
   stubRequest();
 });
 
+// The list alone, as it sits in the frame; the pages it leads to are stand-ins, except the add-link dialog.
+const table = [
+  { path: "/downloads", element: <DownloadList /> },
+  { path: "/downloads/add", element: <AddOne /> },
+  { path: "/downloads/:id/:tab", element: <p>page</p> },
+];
+
 function open(address = "/downloads") {
-  const router = createMemoryRouter(routes, { initialEntries: [address] });
+  const router = createMemoryRouter(table, { initialEntries: [address] });
   render(
     <Providers>
       <RouterProvider router={router} />
