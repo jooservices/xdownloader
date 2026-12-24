@@ -123,11 +123,18 @@ async fn health_is_ready_when_the_store_and_the_disk_work() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+/// A home folder whose database is no database.
+fn damaged_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("engine.db"), vec![b'x'; 4096]).unwrap();
+    home
+}
+
 #[tokio::test]
 async fn ac2_a_database_that_cannot_be_opened_is_not_ready() {
     let rig = rig().await;
-    std::fs::write(rig.home.join("engine.db"), vec![b'x'; 4096]).unwrap();
-    let api = router(&rig, &rig.home);
+    let home = damaged_home();
+    let api = router(&rig, home.path());
     let found = get(&api, "/api/v1/health").await;
     let values = found.problem(503, "engine.not_ready");
     assert_eq!(values["part"], "store");
@@ -137,11 +144,11 @@ async fn ac2_a_database_that_cannot_be_opened_is_not_ready() {
 #[tokio::test]
 async fn a_damaged_store_names_the_time_of_the_newest_backup() {
     let rig = rig().await;
-    std::fs::write(rig.home.join("engine.db"), vec![b'x'; 4096]).unwrap();
-    let backups = rig.home.join("backups");
+    let home = damaged_home();
+    let backups = home.path().join("backups");
     std::fs::create_dir_all(&backups).unwrap();
     std::fs::write(backups.join("engine-1.db"), b"old").unwrap();
-    let api = router(&rig, &rig.home);
+    let api = router(&rig, home.path());
     let found = get(&api, "/api/v1/health").await;
     let values = found.problem(503, "engine.not_ready");
     let at = values["backup_at"].as_str().expect("a time");

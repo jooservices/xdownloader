@@ -468,7 +468,7 @@ async fn a_download_that_a_gate_refuses_now_is_named_by_its_place_when_restored(
 }
 
 fn broken(rig: &Rig, sql: &str) {
-    let db = rusqlite::Connection::open(rig._dir.path().join("xd.db")).expect("the database");
+    let db = rusqlite::Connection::open(rig.home.join("engine.db")).expect("the database");
     db.execute_batch(sql).expect("the damage");
 }
 
