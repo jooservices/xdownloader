@@ -26,6 +26,7 @@ members = [
     "engine/steps/scan",
     "engine/steps/upload",
     "tools/arch-check",
+    "tools/coverage-check",
 ]
 
 [workspace.package]
