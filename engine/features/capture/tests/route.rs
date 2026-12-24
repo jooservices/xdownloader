@@ -17,7 +17,7 @@ use xd_test_kit::FakeServer;
 fn checker() -> Arc<Checker> {
     Arc::new(Checker::new(
         vec![Arc::new(WireSource::new())],
-        Arc::new(TcpLane),
+        Arc::new(TcpLane::default()),
     ))
 }
 
@@ -55,7 +55,7 @@ async fn the_answers_come_in_the_order_of_the_links() {
 
 #[tokio::test]
 async fn a_link_that_no_source_can_ask_is_not_known() {
-    let checker = Arc::new(Checker::new(vec![], Arc::new(TcpLane)));
+    let checker = Arc::new(Checker::new(vec![], Arc::new(TcpLane::default())));
     let body = Bytes::from(json!({ "links": ["ftp://a.test/x"] }).to_string());
     let answers = post(Extension(checker), body).await.unwrap().0;
     assert_eq!(answers[0].alive, None);

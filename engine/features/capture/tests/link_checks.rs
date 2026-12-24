@@ -22,7 +22,7 @@ fn request(link: &str) -> Request {
 }
 
 fn wire_checker(source: WireSource) -> Checker {
-    Checker::new(vec![Arc::new(source)], Arc::new(TcpLane))
+    Checker::new(vec![Arc::new(source)], Arc::new(TcpLane::default()))
 }
 
 #[tokio::test]
@@ -57,7 +57,7 @@ async fn ac2_a_server_that_refuses_head_is_asked_for_one_byte() {
     let answer = check(
         &WireSource::new(),
         &request(&format!("{}/a", server.url)),
-        &TcpLane,
+        &TcpLane::default(),
     )
     .await;
     assert_eq!(answer, Alive::Yes { size: Some(1234) });
@@ -101,7 +101,12 @@ fn stub(answer: fn() -> Result<Probe, SourceError>) -> Stub {
 }
 
 async fn answer_of(answer: fn() -> Result<Probe, SourceError>) -> Alive {
-    check(&stub(answer), &request("https://a.test/x"), &TcpLane).await
+    check(
+        &stub(answer),
+        &request("https://a.test/x"),
+        &TcpLane::default(),
+    )
+    .await
 }
 
 fn files(sizes: &[Option<u64>]) -> Result<Probe, SourceError> {
@@ -188,7 +193,7 @@ async fn a_failure_worth_another_try_is_not_known() {
 
 fn checker_of(sources: Vec<Stub>) -> Checker {
     let sources: Vec<Arc<dyn Source>> = sources.into_iter().map(|s| Arc::new(s) as _).collect();
-    Checker::new(sources, Arc::new(TcpLane))
+    Checker::new(sources, Arc::new(TcpLane::default()))
 }
 
 async fn one(checker: &Checker) -> Alive {
@@ -282,7 +287,10 @@ impl Source for Slow {
 #[tokio::test(start_paused = true)]
 async fn eight_at_a_time_and_two_for_each_site() {
     let busy = Arc::new(Busy::default());
-    let checker = Checker::new(vec![Arc::new(Slow(Arc::clone(&busy)))], Arc::new(TcpLane));
+    let checker = Checker::new(
+        vec![Arc::new(Slow(Arc::clone(&busy)))],
+        Arc::new(TcpLane::default()),
+    );
     let requests: Vec<Request> = (0..40)
         .map(|n| request(&format!("https://site{}.test/{n}", n / 4)))
         .collect();
@@ -300,7 +308,10 @@ async fn eight_at_a_time_and_two_for_each_site() {
 #[tokio::test(start_paused = true)]
 async fn one_site_alone_is_two_at_a_time() {
     let busy = Arc::new(Busy::default());
-    let checker = Checker::new(vec![Arc::new(Slow(Arc::clone(&busy)))], Arc::new(TcpLane));
+    let checker = Checker::new(
+        vec![Arc::new(Slow(Arc::clone(&busy)))],
+        Arc::new(TcpLane::default()),
+    );
     let requests: Vec<Request> = (0..9)
         .map(|n| request(&format!("https://one.test/{n}")))
         .collect();
