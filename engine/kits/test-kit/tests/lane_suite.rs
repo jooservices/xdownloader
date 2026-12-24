@@ -203,7 +203,8 @@ async fn test_a_lane_that_calls_silence_a_refusal_fails_silent_host() {
     run(Flaw::SilenceIsRefused).await;
 }
 
-#[tokio::test(start_paused = true)]
+// The real clock: Windows refuses a closed local port after about two real seconds, which a paused clock would skip.
+#[tokio::test]
 #[should_panic(expected = "silent_host_is_unreachable_within_10_s: ")]
 async fn test_a_lane_that_waits_eleven_seconds_fails_silent_host() {
     run(Flaw::SilenceTakesTooLong).await;
