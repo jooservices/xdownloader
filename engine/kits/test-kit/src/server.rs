@@ -11,11 +11,13 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_rustls::TlsAcceptor;
 
 /// What the server does with one request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub struct FakeServer {
     pub url: String,
     pub requests: Arc<Mutex<Vec<SeenRequest>>>,
     shared: Arc<Shared>,
+    certificate: Option<Vec<u8>>,
     task: JoinHandle<Infallible>,
 }
 
@@ -66,6 +69,7 @@ struct Shared {
 
 struct Entry {
     length: Option<u64>,
+    headers: Vec<(String, String)>,
     version: u64,
     acts: Vec<Act>,
     next: usize,
@@ -100,6 +104,7 @@ impl Entry {
     fn new(length: Option<u64>) -> Self {
         Self {
             length,
+            headers: Vec::new(),
             version: 0,
             acts: Vec::new(),
             next: 0,
@@ -126,6 +131,20 @@ impl FakeServer {
     /// # Panics
     /// When the machine cannot open a local socket.
     pub async fn start(seed: u64) -> Self {
+        Self::listen(seed, None).await
+    }
+
+    /// Like [`FakeServer::start`], but the address is `https` and the certificate is made by
+    /// the server itself for `127.0.0.1` and `localhost`. No client trusts it unless the test
+    /// gives it [`FakeServer::certificate`].
+    ///
+    /// # Panics
+    /// When the machine cannot open a local socket or the certificate cannot be made.
+    pub async fn start_tls(seed: u64) -> Self {
+        Self::listen(seed, Some(self_signed())).await
+    }
+
+    async fn listen(seed: u64, tls: Option<(Vec<u8>, TlsAcceptor)>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("bind 127.0.0.1");
@@ -136,13 +155,36 @@ impl FakeServer {
             requests: Arc::clone(&requests),
             paths: Mutex::new(HashMap::new()),
         });
-        let task = tokio::spawn(accept_loop(listener, Arc::clone(&shared)));
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let (certificate, acceptor) = match tls {
+            Some((der, acceptor)) => (Some(der), Some(acceptor)),
+            None => (None, None),
+        };
+        let task = tokio::spawn(accept_loop(listener, Arc::clone(&shared), acceptor));
         Self {
-            url: format!("http://127.0.0.1:{port}"),
+            url: format!("{scheme}://127.0.0.1:{port}"),
             requests,
             shared,
+            certificate,
             task,
         }
+    }
+
+    /// The certificate of a TLS server in DER form; `None` for a plain server.
+    pub fn certificate(&self) -> Option<Vec<u8>> {
+        self.certificate.clone()
+    }
+
+    /// Set the headers added to every answer of `path`, for example `Content-Disposition`,
+    /// `ETag` or `Last-Modified`. An earlier call for the same path is replaced.
+    pub fn headers(&self, path: &str, headers: &[(&str, &str)]) {
+        lock(&self.shared.paths)
+            .entry(path.to_owned())
+            .or_insert_with(|| Entry::new(None))
+            .headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
     }
 
     /// Make a file of `bytes` bytes at `path`; returns the SHA-256 of its content.
@@ -172,26 +214,57 @@ impl Drop for FakeServer {
     }
 }
 
-async fn accept_loop(listener: TcpListener, shared: Arc<Shared>) -> Infallible {
+fn self_signed() -> (Vec<u8>, TlsAcceptor) {
+    let names = vec!["127.0.0.1".to_owned(), "localhost".to_owned()];
+    let made = rcgen::generate_simple_self_signed(names).expect("make a certificate");
+    let der = made.cert.der().to_vec();
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .expect("use the certificate");
+    (der, TlsAcceptor::from(Arc::new(config)))
+}
+
+async fn accept_loop(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    acceptor: Option<TlsAcceptor>,
+) -> Infallible {
     loop {
         let (stream, _) = listener.accept().await.expect("accept a connection");
-        tokio::spawn(connection(stream, Arc::clone(&shared)));
+        tokio::spawn(connection(stream, Arc::clone(&shared), acceptor.clone()));
     }
 }
 
-async fn connection(mut stream: TcpStream, shared: Arc<Shared>) {
-    // A client that leaves early is not an error of the test.
-    let _ = answer_one(&mut stream, &shared).await;
+async fn connection<S>(stream: S, shared: Arc<Shared>, acceptor: Option<TlsAcceptor>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    // A client that leaves early, or that does not trust the certificate, is not an error of the test.
+    let _ = match acceptor {
+        Some(acceptor) => match acceptor.accept(stream).await {
+            Ok(mut secured) => answer_one(&mut secured, &shared).await,
+            Err(error) => Err(error),
+        },
+        None => {
+            let mut stream = stream;
+            answer_one(&mut stream, &shared).await
+        }
+    };
 }
 
-async fn answer_one(stream: &mut TcpStream, shared: &Shared) -> io::Result<()> {
+async fn answer_one<S>(stream: &mut S, shared: &Shared) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let head = read_head(stream).await?;
     let request = parse_head(&head);
     let reply = decide(shared, request);
     write_reply(stream, &reply).await
 }
 
-async fn read_head(stream: &mut TcpStream) -> io::Result<String> {
+async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<String> {
     let mut head = Vec::new();
     let mut chunk = [0_u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -248,19 +321,25 @@ fn decide(shared: &Shared, mut request: SeenRequest) -> Reply {
         return plain(404);
     };
     let act = entry.take_act();
+    let mut reply = act_reply(shared.seed, entry, act, range);
+    reply.headers.extend(entry.headers.iter().cloned());
+    reply
+}
+
+fn act_reply(seed: u64, entry: &mut Entry, act: Act, range: Option<Range<u64>>) -> Reply {
     match act {
         Act::Status(status) => plain(status),
         Act::RetryAfter { status, seconds } => with_header(plain(status), "Retry-After", seconds),
         Act::Redirect(location) => with_header(plain(302), "Location", location),
         Act::HtmlPage => html_page(),
         Act::ExpireAfter(limit) if entry.scripted_at.elapsed() >= limit => plain(403),
-        Act::IgnoreRange => serve(shared.seed, entry, None, None),
-        Act::CutAfter(sent) => serve(shared.seed, entry, range, Some(sent)),
+        Act::IgnoreRange => serve(seed, entry, None, None),
+        Act::CutAfter(sent) => serve(seed, entry, range, Some(sent)),
         Act::ChangeFile => {
             entry.version += 1;
-            serve(shared.seed, entry, range, None)
+            serve(seed, entry, range, None)
         }
-        Act::Serve | Act::ExpireAfter(_) => serve(shared.seed, entry, range, None),
+        Act::Serve | Act::ExpireAfter(_) => serve(seed, entry, range, None),
     }
 }
 
@@ -309,7 +388,7 @@ fn serve(seed: u64, entry: &Entry, range: Option<Range<u64>>, cut: Option<u64>) 
     }
 }
 
-async fn write_reply(stream: &mut TcpStream, reply: &Reply) -> io::Result<()> {
+async fn write_reply<S: AsyncWrite + Unpin>(stream: &mut S, reply: &Reply) -> io::Result<()> {
     let mut head = format!("HTTP/1.1 {} Fake\r\n", reply.status);
     for (name, value) in &reply.headers {
         head.push_str(&format!("{name}: {value}\r\n"));

@@ -7,5 +7,28 @@ rust-version.workspace = true
 repository.workspace = true
 description = "HTTP and HTTPS source"
 
+[dependencies]
+async-trait = "0.1"
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+tokio = { version = "1", features = ["rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+url = "2"
+xd-core = { path = "../../core" }
+xd-net-kit = { path = "../../kits/net-kit" }
+
+[dev-dependencies]
+futures-util = "0.3"
+hyper = "1"
+tokio = { version = "1", features = ["full", "test-util"] }
+xd-test-kit = { path = "../../kits/test-kit" }
+
 [lints]
 workspace = true
