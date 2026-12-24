@@ -1,0 +1,261 @@
+//! The downloads and their resume marks in the database.
+//!
+//! A change, its resume mark and its event are written in one transaction: either all three are
+//! in the file or none of them. Tables start with `core_`.
+
+use async_trait::async_trait;
+use rusqlite::{OptionalExtension, params};
+use xd_core::control::{Event, Page, Query, Snapshot};
+use xd_core::resume::Mark;
+use xd_store_kit::{Migration, Pool, append, migrate, prepare, stored_events};
+use xd_store_kit::{StoreError as Error, Tx};
+use xd_test_kit::store_suite::{DownloadStore, StoreError};
+
+use super::page::{Key, build, token};
+use super::row::{COLUMNS, Raw, mark_of, mark_text};
+
+const MIGRATIONS: [Migration; 1] = [Migration {
+    module: "core",
+    version: 1,
+    sql: include_str!("downloads.sql"),
+}];
+
+/// The store of downloads on the pool of the engine.
+pub struct SqliteDownloads(Pool);
+
+impl SqliteDownloads {
+    /// Creates the tables of the downloads when they are missing.
+    ///
+    /// # Errors
+    /// The error of the store, for example `store.newer`.
+    pub async fn open(pool: Pool) -> Result<Self, Error> {
+        prepare(&pool).await?;
+        migrate(&pool, "core", &MIGRATIONS).await?;
+        Ok(Self(pool))
+    }
+
+    /// Writes the download, its mark and the event in one transaction.
+    ///
+    /// # Errors
+    /// `Full` when the disk is full, `Busy` when the file is locked; then nothing was written.
+    pub async fn put(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        event: Option<&Event>,
+    ) -> Result<(), Error> {
+        let row = Raw::of(s);
+        let id = s.id.clone();
+        let mark = mark.map(mark_text);
+        let event = event.cloned();
+        self.0
+            .write(move |tx| {
+                tx.execute(
+                    &format!(
+                        "INSERT OR REPLACE INTO core_download({COLUMNS}) VALUES ({})",
+                        marks()
+                    ),
+                    row.values(),
+                )?;
+                put_mark(tx, &id, mark.as_deref())?;
+                event.map_or(Ok(()), |event| append(tx, &event).map(drop))
+            })
+            .await
+    }
+
+    /// Every download with its mark, newest first.
+    ///
+    /// # Errors
+    /// The error of the store; `Damaged` when a row cannot be understood.
+    pub async fn all(&self) -> Result<Vec<(Snapshot, Option<Mark>)>, Error> {
+        let sql = format!(
+            "SELECT {COLUMNS}, (SELECT json FROM core_mark WHERE download_id = id) \
+             FROM core_download ORDER BY added_at DESC, id"
+        );
+        let rows = self
+            .0
+            .read(move |c| {
+                let mut statement = c.prepare(&sql)?;
+                let rows = statement.query_map([], |r| Ok((Raw::read(r)?, r.get(20)?)))?;
+                Ok(rows.collect::<Result<Vec<(Raw, Option<String>)>, _>>()?)
+            })
+            .await?;
+        rows.into_iter()
+            .map(|(raw, mark)| {
+                Ok((
+                    raw.into_snapshot()?,
+                    mark.as_deref().map(mark_of).transpose()?,
+                ))
+            })
+            .collect()
+    }
+
+    /// One page of the list; it reads only this page.
+    ///
+    /// # Errors
+    /// The error of the store; `Damaged` when `after` is not a `next` of this store.
+    pub async fn page(&self, query: &Query) -> Result<Page, Error> {
+        let built = build(query)?;
+        let (limit, text_key) = (built.limit, built.text_key);
+        let rows = self
+            .0
+            .read(move |c| {
+                let mut statement = c.prepare(&built.sql)?;
+                let params = rusqlite::params_from_iter(built.params);
+                let rows = statement.query_map(params, |r| {
+                    let key = if text_key {
+                        Key::Text(r.get(20)?)
+                    } else {
+                        Key::Number(r.get(20)?)
+                    };
+                    Ok((Raw::read(r)?, key))
+                })?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await?;
+        let mut items = rows
+            .into_iter()
+            .map(|(raw, key)| Ok((raw.into_snapshot()?, key)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let more = items.len() > limit;
+        items.truncate(limit);
+        let next = match items.last() {
+            Some((last, key)) if more => Some(token(key, &last.id)),
+            _ => None,
+        };
+        Ok(Page {
+            items: items.into_iter().map(|(snapshot, _)| snapshot).collect(),
+            next,
+        })
+    }
+
+    /// Takes the download and its mark out and writes the event in the same transaction.
+    ///
+    /// # Errors
+    /// The error of the store; then nothing was changed.
+    pub async fn delete(&self, id: &str, event: &Event) -> Result<(), Error> {
+        let (id, event) = (id.to_owned(), event.clone());
+        self.0
+            .write(move |tx| {
+                tx.execute("DELETE FROM core_download WHERE id = ?1", params![id])?;
+                append(tx, &event).map(drop)
+            })
+            .await
+    }
+
+    /// Every stored event, oldest first.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub async fn events(&self) -> Result<Vec<Event>, Error> {
+        let all = stored_events(&self.0).await?;
+        Ok(all.into_iter().map(|stored| stored.event).collect())
+    }
+
+    /// The mark of one download.
+    ///
+    /// # Errors
+    /// `Damaged` when the mark cannot be understood.
+    pub async fn mark(&self, id: &str) -> Result<Option<Mark>, Error> {
+        let id = id.to_owned();
+        let text = self
+            .0
+            .read(move |c| {
+                c.query_row(
+                    "SELECT json FROM core_mark WHERE download_id = ?1",
+                    params![id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(Error::from)
+            })
+            .await?;
+        text.as_deref().map(mark_of).transpose()
+    }
+}
+
+fn marks() -> String {
+    vec!["?"; 20].join(", ")
+}
+
+fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {
+    let written = match mark {
+        Some(json) => tx.execute(
+            "INSERT OR REPLACE INTO core_mark(download_id, json) VALUES (?1, ?2)",
+            params![id, json],
+        ),
+        None => tx.execute("DELETE FROM core_mark WHERE download_id = ?1", params![id]),
+    };
+    written.map(drop).map_err(Error::from)
+}
+
+/// The error of the kit as the suite names it.
+fn outward(error: Error) -> StoreError {
+    match error {
+        Error::Full => StoreError::Full,
+        Error::Busy => StoreError::Busy,
+        Error::Damaged(text) => StoreError::Damaged(text),
+        Error::Newer { found, supported } => StoreError::Newer { found, supported },
+        Error::UpgradeFailed(text) | Error::Sql(text) => StoreError::Sql(text),
+    }
+}
+
+#[async_trait]
+impl DownloadStore for SqliteDownloads {
+    async fn save(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        event: Option<&Event>,
+    ) -> Result<(), StoreError> {
+        self.put(s, mark, event).await.map_err(outward)
+    }
+
+    async fn load(&self) -> Result<Vec<(Snapshot, Option<Mark>)>, StoreError> {
+        self.all().await.map_err(outward)
+    }
+
+    async fn list(&self, query: &Query) -> Result<Page, StoreError> {
+        self.page(query).await.map_err(outward)
+    }
+
+    async fn remove(&self, id: &str, event: &Event) -> Result<(), StoreError> {
+        self.delete(id, event).await.map_err(outward)
+    }
+
+    async fn events(&self) -> Result<Vec<Event>, StoreError> {
+        Self::events(self).await.map_err(outward)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_of_the_kit_reaches_the_suite_with_its_meaning() {
+        let all = [
+            (Error::Full, StoreError::Full),
+            (Error::Busy, StoreError::Busy),
+            (Error::Damaged("a".into()), StoreError::Damaged("a".into())),
+            (
+                Error::Newer {
+                    found: 3,
+                    supported: 2,
+                },
+                StoreError::Newer {
+                    found: 3,
+                    supported: 2,
+                },
+            ),
+            (
+                Error::UpgradeFailed("b".into()),
+                StoreError::Sql("b".into()),
+            ),
+            (Error::Sql("c".into()), StoreError::Sql("c".into())),
+        ];
+        for (kit, suite) in all {
+            assert_eq!(outward(kit), suite);
+        }
+    }
+}

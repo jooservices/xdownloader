@@ -3293,6 +3293,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http",
  "http-body-util",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml_ng",
