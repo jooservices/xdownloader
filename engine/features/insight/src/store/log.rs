@@ -166,12 +166,38 @@ fn page(mut rows: Vec<(i64, Entry, String)>) -> Result<Page, StoreError> {
     let more = rows.len() > PAGE;
     rows.truncate(PAGE);
     let next = rows.last().filter(|_| more).map(|(id, ..)| id.to_string());
-    let items = rows
-        .into_iter()
+    Ok(Page {
+        items: with_values(rows)?,
+        next,
+    })
+}
+
+fn with_values(rows: Vec<(i64, Entry, String)>) -> Result<Vec<Entry>, StoreError> {
+    rows.into_iter()
         .map(|(_, mut entry, json)| {
             entry.values = serde_json::from_str(&json).map_err(|e| damaged(&e))?;
             Ok(entry)
         })
-        .collect::<Result<_, StoreError>>()?;
-    Ok(Page { items, next })
+        .collect()
+}
+
+/// The newest entries of every download that happened at `from` (Unix milliseconds) or later,
+/// at most `most`, oldest first.
+///
+/// # Errors
+/// The error of the store; [`StoreError::Damaged`] when a row has unreadable values.
+pub async fn since(pool: &Pool, from: i64, most: usize) -> Result<Vec<Entry>, StoreError> {
+    let most = i64::try_from(most).unwrap_or(i64::MAX);
+    pool.read(move |db| {
+        let mut statement = db.prepare(
+            "SELECT id, at, code, values_json, count FROM insight_log \
+             WHERE at >= ?1 ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        let mut rows = statement
+            .query_map(params![from, most], entry)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse();
+        with_values(rows)
+    })
+    .await
 }

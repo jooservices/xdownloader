@@ -5,12 +5,11 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes, may};
 
+use crate::domain::moment::rfc3339;
 use crate::store::log::{Entry, read};
 
 /// The query of the route.
@@ -39,14 +38,6 @@ pub struct LogBody {
     pub items: Vec<LogEntry>,
     /// The cursor of the next page, `null` at the end.
     pub next: Option<String>,
-}
-
-fn rfc3339(milliseconds: i64) -> String {
-    let nanoseconds = i128::from(milliseconds) * 1_000_000;
-    OffsetDateTime::from_unix_timestamp_nanos(nanoseconds)
-        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
-        .format(&Rfc3339)
-        .unwrap_or_default()
 }
 
 fn shown(entry: Entry) -> LogEntry {
