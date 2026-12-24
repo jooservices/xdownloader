@@ -1,6 +1,7 @@
 //! The routes of the module `library`.
 
 mod remotes;
+mod storage;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -40,3 +41,5 @@ pub fn routes(remotes: Arc<Remotes>) -> Routes {
         router,
     }
 }
+
+pub use storage::{Local, Storage, storage_routes};

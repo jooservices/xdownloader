@@ -14,50 +14,14 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use xd_api_kit::{ApiState, assemble};
-use xd_core::control::{
-    ControlError, Desired, Downloads, Events, Failure, New, Page, Patch, Query, Snapshot,
-};
-use xd_core::files::Removal;
+use xd_core::control::{Events, Failure};
 use xd_core::lane::{Endpoint, Lane, LaneError, Lanes, Stream};
 use xd_core::source::{Request as Link, SourceError};
 use xd_feature_library::{Remotes, prepare, routes};
 use xd_net_kit::{ListedEntry, Listing, page};
 
-/// A core without downloads.
-struct Empty;
-
-#[async_trait]
-impl Downloads for Empty {
-    async fn add(&self, _what: New) -> Result<String, ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn set(&self, _a: &str, _b: Desired, _c: Option<u64>) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn hold(&self, _a: &str, _b: Failure) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn clear(&self, _a: &str, _b: &str) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn patch(&self, _a: &str, _b: Patch, _c: Option<u64>) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn remove(
-        &self,
-        _a: &str,
-        _b: Option<Removal>,
-        _c: Option<u64>,
-    ) -> Result<(), ControlError> {
-        Err(ControlError::NotFound)
-    }
-    async fn get(&self, _a: &str) -> Option<Snapshot> {
-        None
-    }
-    async fn list(&self, _a: Query) -> Page {
-        Page::default()
-    }
-}
+mod common;
+use common::Fake;
 
 struct Way;
 
@@ -151,7 +115,7 @@ async fn setup(servers: Vec<(&str, Arc<Server>)>, lanes: Vec<Arc<dyn Lane>>) -> 
     prepare(&pool).await.unwrap();
     let (sender, _) = tokio::sync::broadcast::channel(4);
     let api = ApiState {
-        downloads: Arc::new(Empty),
+        downloads: Arc::new(Fake::default()),
         pool,
         events: Events(sender),
     };
