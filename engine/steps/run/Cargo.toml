@@ -1,0 +1,32 @@
+[package]
+name = "xd-step-run"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Runs a program of the user with a finished file, without a shell"
+
+[[bin]]
+# Test helper: prints its arguments, ends with a code, hangs or starts a child that hangs.
+name = "xd-run-probe"
+path = "probe/main.rs"
+test = false
+doc = false
+
+[dependencies]
+async-trait = "0.1"
+# Exact version: it puts the program in a process group (Unix) or a Job Object (Windows), so the whole tree can be stopped.
+process-wrap = { version = "=11.1.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+xd-core = { path = "../../core" }
+
+[dev-dependencies]
+async-trait = "0.1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[lints]
+workspace = true
