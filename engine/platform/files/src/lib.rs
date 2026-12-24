@@ -96,7 +96,11 @@ impl Files for DiskFiles {
     }
 
     async fn free(&self, root: &str) -> Result<u64, Failure> {
-        fs4::available_space(self.root_path(root)?).map_err(io_failure)
+        let path = self.root_path(root)?;
+        if !path.is_dir() {
+            return Err(Failure::new("disk.folder_missing"));
+        }
+        fs4::available_space(path).map_err(io_failure)
     }
 }
 
