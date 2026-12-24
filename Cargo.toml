@@ -22,6 +22,7 @@ members = [
     "engine/steps/mux",
     "engine/steps/run",
     "engine/steps/scan",
+    "engine/steps/upload",
     "tools/arch-check",
 ]
 
@@ -34,3 +35,6 @@ repository = "https://github.com/jooservices/xdownloader"
 [workspace.lints.rust]
 # platform/* and lanes/wan do not inherit this table: they call the system and explain every unsafe block with // SAFETY:
 unsafe_code = "forbid"
+
+[profile.dev.package.sha2]
+opt-level = 3
