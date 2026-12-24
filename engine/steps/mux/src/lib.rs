@@ -10,12 +10,18 @@
 //! picture becomes MP3 with libmp3lame at 192 kbit/s, unless it is MP3 already.
 //!
 //! Wired by later tickets: the programs of others (XDWL-339) as [`Tools`], and the log of the
-//! download as [`DownloadLog`]. `cover`, `metadata`, `cut` and `remove` of [`MuxOptions`] are filled
-//! by XDWL-345 and XDWL-349; the arguments do not use them yet.
+//! download as [`DownloadLog`].
+//!
+//! Cover, title, chapters and parts to leave out (XDWL-345): [`metadata_file`] writes the file of
+//! title and chapters, the step takes it with the cover and a list of parts to remove. A cover that
+//! is not there is left out and the log says `media.no_cover`; the video is complete without it.
+//! `cut` of [`MuxOptions`] is filled by XDWL-349; the arguments do not use it yet.
 #![deny(missing_docs)]
 
 mod args;
+mod cut;
 mod format;
+mod metadata;
 mod name;
 mod options;
 mod private;
@@ -23,5 +29,6 @@ mod process;
 mod step;
 
 pub use args::arguments;
+pub use metadata::{Chapter, VideoExtras, metadata_file};
 pub use options::{Codecs, Container, MuxOptions};
 pub use step::{DownloadLog, LONGEST, Mux, Tools};

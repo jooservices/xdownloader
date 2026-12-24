@@ -12,6 +12,9 @@
 //! - `exit <n>`: ends with this code (the output is not written)
 //! - `abort`: ends without a code, as if a signal ended it (Unix: a kill by itself; Windows: abort)
 //!
+//! A list for the concat reader (a file that ends in `.concat`) is copied to `<name>.seen` in the folder of the
+//! output before it is read, because the step removes its lists when the call ends.
+//!
 //! Without `exit` or `abort` it writes the output and ends with 0. Every call appends its arguments
 //! to `xd-fake-ffmpeg.calls` next to the output: one line per call, the arguments joined by `\u{1f}`.
 use std::env;
@@ -139,10 +142,36 @@ fn act(directive: &str, call: &Call) -> Option<i32> {
     None
 }
 
+/// Keeps what a list said at the time of the call.
+fn keep_lists(call: &Call) {
+    for input in &call.inputs {
+        let name = input.file_name().expect("a name").to_string_lossy();
+        if name.ends_with(".concat") {
+            let seen = call.output.with_file_name(format!("{name}.seen"));
+            fs::copy(input, seen).expect("copy of a list");
+        }
+    }
+}
+
+/// The file a list names first: a list stands for the part it reads.
+fn behind(input: &Path) -> PathBuf {
+    let text = fs::read_to_string(input).unwrap_or_default();
+    let first = text.lines().find_map(|line| line.strip_prefix("file '"));
+    first.map_or_else(
+        || input.to_path_buf(),
+        |name| PathBuf::from(name.trim_end_matches('\'').replace("'\\''", "'")),
+    )
+}
+
 fn directives(call: &Call) -> Vec<String> {
     let mut all = Vec::new();
     for input in &call.inputs {
-        match fs::read_to_string(input) {
+        let input = if input.extension().is_some_and(|ending| ending == "concat") {
+            behind(input)
+        } else {
+            input.clone()
+        };
+        match fs::read_to_string(&input) {
             Ok(text) => all.extend(text.lines().map(str::to_owned)),
             Err(_) => {
                 eprintln!("{}: No such file or directory", input.display());
@@ -157,6 +186,7 @@ fn main() {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let call = parse(&args);
     record(&call, &args);
+    keep_lists(&call);
     for directive in directives(&call) {
         if let Some(code) = act(&directive, &call) {
             process::exit(code);
