@@ -9,6 +9,8 @@ export default defineConfig({
         "theme.ts",
         "i18n/index.ts",
         "i18n/check.ts",
+        "errors/catalogue.ts",
+        "errors/codes.ts",
         "kit.tsx",
         "Message.tsx",
         "IconAction.tsx",
