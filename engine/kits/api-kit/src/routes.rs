@@ -1,17 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use axum::Json;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 use utoipa::openapi::{InfoBuilder, OpenApi, OpenApiBuilder};
 use utoipa_axum::router::OpenApiRouter;
 
-use crate::ApiState;
+use crate::{ApiState, Problem};
 
 const PREFIX: &str = "/api/v1";
 
@@ -61,19 +59,7 @@ impl Switch {
 }
 
 fn module_off() -> Response {
-    let body = json!({
-        "type": "about:blank",
-        "status": 404,
-        "code": "module.off",
-        "values": {},
-        "request_id": "",
-    });
-    let mut response = (StatusCode::NOT_FOUND, Json(body)).into_response();
-    response.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/problem+json"),
-    );
-    response
+    Problem::new(StatusCode::NOT_FOUND, "module.off").into_response()
 }
 
 async fn gate(
