@@ -240,7 +240,7 @@ impl Inner {
             Signal::Start => e.snapshot.desired = Desired::Running,
             Signal::Stop => e.snapshot.desired = Desired::Paused,
             Signal::Turn => e.attempt += 1,
-            Signal::Probed(probe) => e.probe = probe,
+            Signal::Probed(probe) => keep_probe(e, probe),
             Signal::Checkpoint => self.pull(e).await,
             _ => {}
         }
@@ -349,6 +349,13 @@ fn guard(report: Report, task: Task) {
                 .await;
         }
     });
+}
+
+/// The probe waits for the workers; the size it found is the size of the download, so the list can show it.
+fn keep_probe(e: &mut Entry, probe: Probe) {
+    let found = probe.items.first().and_then(|item| item.size);
+    e.snapshot.size = found.or(e.snapshot.size);
+    e.probe = probe;
 }
 
 /// A signal of a worker that belongs to an older attempt is dropped.

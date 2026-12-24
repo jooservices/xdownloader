@@ -224,7 +224,11 @@ mod tests {
         let store = Arc::new(SqliteDownloads::open(pool).await.unwrap());
         let files = Arc::new(DiskFiles::new(BTreeMap::new()));
         let registry = Arc::new(RwLock::new(Registry::default()));
-        let work = Arc::new(crate::transfer::Transfer::new(registry, files));
+        let work = Arc::new(crate::transfer::Transfer::new(
+            registry,
+            files,
+            Arc::new(xd_api_kit::ProgressHub::new()),
+        ));
         let events = Events(broadcast::channel(16).0);
         (Commands::new(store.clone(), work, events), store)
     }

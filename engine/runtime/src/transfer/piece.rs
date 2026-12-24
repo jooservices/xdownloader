@@ -7,6 +7,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use xd_api_kit::ProgressHub;
 use xd_core::control::{Failure, Stop};
 use xd_core::lane::Lane;
 use xd_core::resume::SavedPiece;
@@ -17,6 +18,7 @@ use xd_core::writer::Chunk;
 
 use super::Live;
 use super::layout::PIECE;
+use super::meter::Meter;
 
 /// The mark is saved at least this often while data arrives.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
@@ -88,14 +90,22 @@ impl Cadence {
     }
 }
 
+/// What one load counts: when the mark is due, and how far and how fast it is.
+struct Tally {
+    cadence: Cadence,
+    meter: Meter,
+}
+
 /// What one load needs.
 pub(super) struct Job<'a> {
+    pub(super) id: &'a str,
     pub(super) source: &'a dyn RangedSource,
     pub(super) lane: &'a dyn Lane,
     pub(super) request: &'a Request,
     pub(super) item: &'a Item,
     pub(super) live: &'a Mutex<Live>,
     pub(super) report: &'a Report,
+    pub(super) hub: &'a ProgressHub,
 }
 
 impl Job<'_> {
@@ -106,13 +116,19 @@ impl Job<'_> {
         pieces: &[SavedPiece],
         stop: &mut Stop,
     ) -> Result<Ended, Failure> {
-        let mut cadence = Cadence::new();
+        let done = pieces.iter().map(|piece| piece.done).sum();
+        let (meter, first) = Meter::start(self.id, self.item.size, done, Instant::now());
+        self.hub.put(first);
+        let mut tally = Tally {
+            cadence: Cadence::new(),
+            meter,
+        };
         for piece in pieces
             .iter()
             .filter(|piece| piece.start + piece.done < piece.end)
         {
             let missing = piece.start + piece.done..piece.end;
-            if self.load(missing, stop, &mut cadence).await? == Ended::Stopped {
+            if self.load(missing, stop, &mut tally).await? == Ended::Stopped {
                 return Ok(Ended::Stopped);
             }
         }
@@ -123,7 +139,7 @@ impl Job<'_> {
         &self,
         range: Range<u64>,
         stop: &mut Stop,
-        cadence: &mut Cadence,
+        tally: &mut Tally,
     ) -> Result<Ended, Failure> {
         let item = self.item;
         let opened = self
@@ -141,16 +157,19 @@ impl Job<'_> {
             };
             let room = usize::try_from(range.end - at).unwrap_or(usize::MAX);
             let data = data.slice(..data.len().min(room));
-            at += self.take(at, data, cadence).await?;
+            at += self.take(at, data, tally).await?;
         }
         Ok(Ended::Done)
     }
 
     /// Writes what came and, when the mark is due, tells the supervisor. Returns the bytes written.
-    async fn take(&self, at: u64, data: Bytes, cadence: &mut Cadence) -> Result<u64, Failure> {
+    async fn take(&self, at: u64, data: Bytes, tally: &mut Tally) -> Result<u64, Failure> {
         let len = data.len() as u64;
         self.write(at, data).await?;
-        if cadence.note(len) {
+        if let Some(progress) = tally.meter.note(len, Instant::now()) {
+            self.hub.put(progress);
+        }
+        if tally.cadence.note(len) {
             self.report.signal(Signal::Checkpoint).await;
         }
         Ok(len)

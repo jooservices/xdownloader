@@ -55,6 +55,7 @@ test("the page of the real engine has no console error, shows no lost connection
   const user = mkdtempSync(join(tmpdir(), "xd-user-"));
   const fake = spawn(join(ROOT, "target/debug/examples", `fake-server${EXE}`), ["/a.bin", "5000"], { stdio: ["ignore", "pipe", "inherit"] });
   const second = spawn(join(ROOT, "target/debug/examples", `fake-server${EXE}`), ["/b.bin", "5000"], { stdio: ["ignore", "pipe", "inherit"] });
+  const big = spawn(join(ROOT, "target/debug/examples", `fake-server${EXE}`), ["/c.bin", "5000000"], { stdio: ["ignore", "pipe", "inherit"] });
   const port = await freePort();
   const engine = spawn(join(ROOT, "target/debug", `xdownloader${EXE}`), ["--no-browser", "--port", String(port), "--home", home, "--web-dir", DIST], {
     env: { ...process.env, XDOWNLOADER_HOME: home, HOME: user, USERPROFILE: user, XDG_DOWNLOAD_DIR: join(user, "Downloads") },
@@ -63,6 +64,7 @@ test("the page of the real engine has no console error, shows no lost connection
   try {
     const link = `${await firstLine(fake)}/a.bin`;
     const other = `${await firstLine(second)}/b.bin`;
+    const large = `${await firstLine(big)}/c.bin`;
     const key = await until("engine.key", () => (existsSync(join(home, "engine.json")) ? readFileSync(join(home, "engine.key"), "utf8").trim() : undefined));
     const base = `http://127.0.0.1:${String(port)}`;
     const api = await request.newContext({ baseURL: base, extraHTTPHeaders: { authorization: `Bearer ${key}` } });
@@ -99,6 +101,18 @@ test("the page of the real engine has no console error, shows no lost connection
     await expect(rows).toHaveCount(1);
     await expect(page.getByText(LOST)).toHaveCount(0);
 
+    // A 5 MB file added through the dialog: the row shows its size and follows the download to the end, with no reload.
+    await page.locator(".frame-bar").getByRole("button", { name: "Thêm link" }).click();
+    await page.getByRole("textbox", { name: "Link" }).fill(large);
+    await expect(now).toBeEnabled();
+    await now.click();
+    const row = page.getByRole("row", { name: /c\.bin/ });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
+    await expect(row.getByText("Đã xong")).toBeVisible({ timeout: 30_000 });
+    await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
+    await expect(page.getByText(LOST)).toHaveCount(0);
+
     expect(errors).toEqual([]);
     expect(missing.filter((path) => !NOT_BUILT_YET.includes(path))).toEqual([]);
     await context.close();
@@ -106,6 +120,7 @@ test("the page of the real engine has no console error, shows no lost connection
     engine.kill();
     fake.kill();
     second.kill();
+    big.kill();
     rmSync(home, { recursive: true, force: true });
     rmSync(user, { recursive: true, force: true });
   }

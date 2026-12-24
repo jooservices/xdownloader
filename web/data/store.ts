@@ -126,13 +126,15 @@ export function createStore() {
     return have !== undefined && event.revision !== undefined && event.revision <= have.revision;
   }
 
+  // The engine tells the end of a download with `completed` or `failed`, which carry no revision: the state, the size and
+  // the finish are read again, so the row leaves "running" at once.
   async function apply(event: Event): Promise<void> {
     if (event.id === undefined) {
       return;
     }
     if (event.kind === "removed") {
       drop(event.id);
-    } else if (event.kind === "changed" && !stale(event.id, event)) {
+    } else if (event.kind === "completed" || event.kind === "failed" || (event.kind === "changed" && !stale(event.id, event))) {
       await load(event.id);
     }
   }
