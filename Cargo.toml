@@ -21,6 +21,7 @@ members = [
     "engine/runtime",
     "engine/sources/http",
     "engine/steps/checksum",
+    "engine/steps/extract",
     "engine/steps/mux",
     "engine/steps/run",
     "engine/steps/scan",

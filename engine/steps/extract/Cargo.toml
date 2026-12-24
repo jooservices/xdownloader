@@ -1,0 +1,33 @@
+[package]
+name = "xd-step-extract"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Unpacks ZIP, 7z (also in parts) and RAR (with unrar) after a download, inside the folder only"
+
+[[bin]]
+# Test helper: stands in for unrar. It reads the archive parts it is given and acts by what they say.
+name = "xd-fake-unrar"
+path = "tests/support/fake_unrar.rs"
+test = false
+doc = false
+
+[dependencies]
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256"] }
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync", "fs"] }
+xd-core = { path = "../../core" }
+zip = { version = "9.10.1", default-features = false, features = ["deflate", "aes-crypto"] }
+
+[dev-dependencies]
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["aes256", "compress"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync", "fs"] }
+
+[lints]
+workspace = true
