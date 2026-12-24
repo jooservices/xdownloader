@@ -3,6 +3,7 @@
 //! The planner with several connections comes with XDWL-133 and XDWL-138; until then one worker
 //! loads each download.
 mod layout;
+mod meter;
 mod piece;
 
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex as Lock, PoisonError};
 
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
+use xd_api_kit::ProgressHub;
 use xd_core::control::{Failure, Snapshot, Stop};
 use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
 use xd_core::lane::Lane;
@@ -40,14 +42,20 @@ type Shared = Arc<Mutex<Live>>;
 pub(crate) struct Transfer {
     registry: Arc<RwLock<Registry>>,
     files: Arc<dyn Files>,
+    hub: Arc<ProgressHub>,
     live: Lock<HashMap<String, Shared>>,
 }
 
 impl Transfer {
-    pub(crate) fn new(registry: Arc<RwLock<Registry>>, files: Arc<dyn Files>) -> Self {
+    pub(crate) fn new(
+        registry: Arc<RwLock<Registry>>,
+        files: Arc<dyn Files>,
+        hub: Arc<ProgressHub>,
+    ) -> Self {
         Self {
             registry,
             files,
+            hub,
             live: Lock::default(),
         }
     }
@@ -114,12 +122,14 @@ impl Transfer {
         }));
         self.lives().insert(d.id.clone(), live.clone());
         let job = Job {
+            id: &d.id,
             source: ranged,
             lane: lane.as_ref(),
             request: &d.request,
             item: &item,
             live: &live,
             report,
+            hub: &self.hub,
         };
         job.run(&pieces, &mut stop).await
     }

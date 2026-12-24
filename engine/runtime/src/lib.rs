@@ -261,6 +261,7 @@ async fn core(
     events: &Events,
     folder: &Path,
     secrets: Arc<dyn Secrets>,
+    hub: Arc<xd_api_kit::ProgressHub>,
 ) -> Result<(Arc<RwLock<Registry>>, Context), StartError> {
     let opened = store::SqliteDownloads::open(pool).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
@@ -268,7 +269,11 @@ async fn core(
     // The modules need the downloads to start, the downloads need the modules to find a source:
     // the registry is made empty first and filled when the modules have started.
     let registry = Arc::new(RwLock::new(Registry::default()));
-    let work = Arc::new(transfer::Transfer::new(registry.clone(), files.clone()));
+    let work = Arc::new(transfer::Transfer::new(
+        registry.clone(),
+        files.clone(),
+        hub,
+    ));
     let commands = Arc::new(commands::Commands::new(store, work, events.clone()));
     let (cx, _settings) = context(events, commands.clone(), files, secrets);
     *registry.write().await = Registry::start(all, cx.clone()).await;
@@ -327,7 +332,8 @@ pub async fn serve(
     let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let wired = all.into_iter().map(|m| settings.wire(m)).collect();
-    let (registry, cx) = core(wired, pool.clone(), &events, &folder, secrets).await?;
+    let hub = Arc::new(xd_api_kit::ProgressHub::new());
+    let (registry, cx) = core(wired, pool.clone(), &events, &folder, secrets, hub.clone()).await?;
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
     let modules = http::Modules::new(registry.clone(), manifests, settings);
     let folder = damaged::folder(&options.home);
@@ -343,7 +349,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let copies = tokio::spawn(daily.run(stop.clone()));
-    let (live, feed) = live_feed(&pool, &stop);
+    let (live, feed) = live_feed(&pool, &stop, hub);
     let state = ApiState {
         downloads: cx.downloads,
         pool,
@@ -394,8 +400,9 @@ pub async fn serve(
 fn live_feed(
     pool: &xd_store_kit::Pool,
     stop: &Stop,
+    hub: Arc<xd_api_kit::ProgressHub>,
 ) -> (xd_api_kit::Routes, tokio::task::JoinHandle<()>) {
-    let live = xd_api_kit::Live::new(Arc::new(xd_api_kit::ProgressHub::new()));
+    let live = xd_api_kit::Live::new(hub);
     let routes = live.routes();
     let (pool, stop) = (pool.clone(), stop.clone());
     (

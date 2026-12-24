@@ -20,12 +20,32 @@ async fn a_file_is_loaded_and_gets_its_name() {
         (item["done"].as_u64(), item["failure"].is_null()),
         (Some(1000), true)
     );
+    assert_eq!(item["size"].as_u64(), Some(1000));
     assert_eq!(engine.saved("a.bin"), content(1000));
     assert!(!engine.folder().join("a.bin.dang-tai").exists());
     let ranges = script.ranges();
     assert_eq!((ranges.len(), ranges[0].clone()), (1, 0..1000));
     let listed = engine.call("GET", "/downloads", None).await.1;
     assert_eq!(listed["total"], 1);
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn the_progress_of_a_download_that_loads_reaches_the_event_stream_with_its_size() {
+    let script = Script::new(Plan::file(1000));
+    script.change(|plan| plan.after = Some((300, Ending::Hang)));
+    let engine = Engine::start(&script).await;
+    let mut stream = engine.listen().await;
+    let id = engine.add(LINK).await;
+
+    let text = stream.until("event: progress").await;
+    let progress = text.split("event: progress\ndata: ").nth(1).unwrap();
+    let line = progress.lines().next().unwrap();
+    let items: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        (items[0]["id"].as_str(), items[0]["size"].as_u64()),
+        (Some(id.as_str()), Some(1000))
+    );
     engine.end().await;
 }
 

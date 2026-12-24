@@ -38,12 +38,30 @@ test("a removed event drops the download; an event without id or other kinds do 
   await s.ensure("a");
   const watcher = vi.fn();
   s.watchDownload("a", watcher);
-  await s.apply({ kind: "completed", id: "a" });
+  await s.apply({ kind: "module", name: "x.y", version: 1 });
   await s.apply({ kind: "removed" });
   expect(s.download("a")).toBeDefined();
   await s.apply({ kind: "removed", id: "a" });
   expect(s.download("a")).toBeUndefined();
   expect(watcher).toHaveBeenCalledTimes(1);
+});
+
+test("a completed or failed event carries no revision and still loads the download again", async () => {
+  const engine = startEngine();
+  engine.downloads.set("a", download("a", 2));
+  const s = createStore();
+  await s.ensure("a");
+  const mine = vi.fn();
+  s.watchDownload("a", mine);
+  engine.downloads.set("a", { ...download("a", 3), state: "completed", size: 10 });
+  await s.apply({ kind: "completed", id: "a" });
+  expect(s.download("a")).toMatchObject({ revision: 3, state: "completed", size: 10 });
+  engine.downloads.set("a", { ...download("a", 4), state: "failed" });
+  await s.apply({ kind: "failed", id: "a", failure: { code: "source.interrupted", values: {} } });
+  expect(s.download("a")?.state).toBe("failed");
+  expect(mine).toHaveBeenCalledTimes(2);
+  await s.apply({ kind: "completed" });
+  expect(mine).toHaveBeenCalledTimes(2);
 });
 
 test("ensure reads a missing download once and a 404 removes it", async () => {

@@ -411,6 +411,20 @@ impl Engine {
         (status, serde_json::from_str(body).unwrap_or(Value::Null))
     }
 
+    /// Opens `GET /events`: the events and the progress, from now on.
+    pub async fn listen(&self) -> Listener {
+        let request = format!(
+            "GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            self.key
+        );
+        let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        Listener {
+            socket,
+            text: String::new(),
+        }
+    }
+
     /// Adds a download that starts at once; returns its id.
     pub async fn add(&self, link: &str) -> String {
         let body = json!({"url": link, "desired_state": "running"});
@@ -476,4 +490,31 @@ impl Engine {
 /// The bytes of the fake file.
 pub fn content(size: u64) -> Vec<u8> {
     (0..size).map(byte).collect()
+}
+
+/// The stream of `GET /events`, read as it comes.
+pub struct Listener {
+    socket: TcpStream,
+    text: String,
+}
+
+impl Listener {
+    /// Reads until the text holds `needle`; the text so far, or a failure after ten seconds.
+    pub async fn until(&mut self, needle: &str) -> String {
+        let end = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut buffer = [0_u8; 4096];
+        while !self.text.contains(needle) {
+            let read = tokio::time::timeout_at(end, self.socket.read(&mut buffer)).await;
+            let count = read.unwrap_or_else(|_| panic!("no {needle} in:\n{}", self.text));
+            let count = count.unwrap();
+            assert!(
+                count > 0,
+                "the stream ended before {needle}:\n{}",
+                self.text
+            );
+            self.text
+                .push_str(&String::from_utf8_lossy(&buffer[..count]));
+        }
+        self.text.clone()
+    }
 }

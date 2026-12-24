@@ -659,6 +659,30 @@ async fn a_completed_download_refuses_a_start_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn the_size_the_probe_found_is_stored_with_the_download() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "plain").await;
+    rig.reaches("dl_a", State::Completed).await;
+
+    assert_eq!(rig.store.last().size, Some(8));
+}
+
+#[tokio::test]
+async fn a_probe_without_a_size_leaves_the_size_unknown() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Running, "plain").await;
+    let probe = Probe {
+        items: vec![],
+        resumable: false,
+    };
+    rig.supervisor
+        .signal("dl_a", 0, Signal::Probed(probe))
+        .await;
+
+    assert_eq!(rig.store.last().size, None);
+}
+
+#[tokio::test]
 async fn late_signals_of_an_ended_attempt_and_unknown_ids_change_nothing() {
     let rig = rig();
     rig.adopt("dl_a", State::Held, "plain").await;
