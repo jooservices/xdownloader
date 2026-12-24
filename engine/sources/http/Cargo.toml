@@ -13,7 +13,7 @@ bytes = "1"
 futures-util = "0.3"
 http-body-util = "0.1"
 httpdate = "1"
-hyper = { version = "1", features = ["client", "http1"] }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2"
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
@@ -26,7 +26,10 @@ xd-net-kit = { path = "../../kits/net-kit" }
 
 [dev-dependencies]
 futures-util = "0.3"
-hyper = "1"
+h2 = "0.4"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["full", "test-util"] }
 xd-test-kit = { path = "../../kits/test-kit" }
 

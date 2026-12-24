@@ -1,27 +1,22 @@
-//! One request over a lane: connect through net-kit, secure with TLS, follow redirects.
-use crate::HttpSource;
+//! One request with its redirects: the request is built here, the connection is the client's.
+use crate::{HttpSource, client::bad_link};
 use bytes::Bytes;
-use http_body_util::Full;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
     body::Incoming,
     header::{
-        ACCEPT_ENCODING, CONNECTION, HOST, HeaderName, HeaderValue, LOCATION, RANGE, RETRY_AFTER,
+        ACCEPT_ENCODING, HeaderName, HeaderValue, IF_RANGE, LOCATION, RANGE, RETRY_AFTER,
         USER_AGENT,
     },
 };
-use hyper_util::rt::TokioIo;
-use rustls::pki_types::ServerName;
 use std::time::SystemTime;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_rustls::TlsConnector;
 use url::Url;
 use xd_core::{
     control::Failure,
-    lane::{Endpoint, Lane},
+    lane::Lane,
     source::{Purpose, Request, SourceError},
 };
-use xd_net_kit::{connect, next_hop};
+use xd_net_kit::next_hop;
 
 /// The answer that ended the redirects, and the address it came from.
 pub(crate) struct Fetched {
@@ -36,12 +31,15 @@ struct Plan<'a> {
     headers: &'a [(String, String)],
     body: &'a Bytes,
     range: &'a str,
+    if_range: Option<&'a str>,
+    purpose: Purpose,
 }
 
 /// Headers the source sets itself, so the ones of the browser never replace them.
-const OWN_HEADERS: [&str; 6] = [
+const OWN_HEADERS: [&str; 7] = [
     "host",
     "range",
+    "if-range",
     "accept-encoding",
     "connection",
     "content-length",
@@ -49,11 +47,13 @@ const OWN_HEADERS: [&str; 6] = [
 ];
 
 impl HttpSource {
-    /// Sends `req` with `Range: range` and follows redirects, at most ten.
+    /// Sends `req` with `Range: range` and, when there is one, `If-Range: if_range`. Follows
+    /// redirects, at most ten.
     pub(crate) async fn fetch(
         &self,
         req: &Request,
         range: &str,
+        if_range: Option<&str>,
         lane: &dyn Lane,
     ) -> Result<Fetched, SourceError> {
         let mut url = Url::parse(&req.link).map_err(|_| bad_link())?;
@@ -68,8 +68,10 @@ impl HttpSource {
                 headers: &headers,
                 body: &body,
                 range,
+                if_range,
+                purpose: req.purpose,
             };
-            let response = self.send_once(lane, req.purpose, &plan).await?;
+            let response = self.client.send(lane, build_request(&plan)).await?;
             let status = response.status();
             let Some(location) = redirect_location(&response) else {
                 return Ok(Fetched { response, url });
@@ -83,67 +85,32 @@ impl HttpSource {
             (url, headers, hop) = (next, kept, hop + 1);
         }
     }
-
-    async fn send_once(
-        &self,
-        lane: &dyn Lane,
-        purpose: Purpose,
-        plan: &Plan<'_>,
-    ) -> Result<Response<Incoming>, SourceError> {
-        let secure = match plan.url.scheme() {
-            "http" => false,
-            "https" => true,
-            _ => return Err(bad_link()),
-        };
-        let request = build_request(plan);
-        let host = plan
-            .url
-            .host_str()
-            .unwrap_or_default()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let name = ServerName::try_from(host.to_owned()).map_err(|_| bad_link())?;
-        let port = plan.url.port_or_known_default().unwrap_or_default();
-        let to = Endpoint {
-            host: host.to_owned(),
-            port,
-        };
-        let stream = connect(lane, &to, purpose).await.map_err(connect_error)?;
-        if secure {
-            let connector = TlsConnector::from(self.tls.clone());
-            let tls = connector.connect(name, stream).await.map_err(tls_error)?;
-            exchange(tls, request).await
-        } else {
-            exchange(stream, request).await
-        }
-    }
 }
 
-async fn exchange<S>(
-    io: S,
-    request: HttpRequest<Full<Bytes>>,
-) -> Result<Response<Incoming>, SourceError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io))
-        .await
-        .map_err(interrupted_by)?;
-    tokio::spawn(connection);
-    sender.send_request(request).await.map_err(interrupted_by)
-}
-
-fn build_request(plan: &Plan<'_>) -> HttpRequest<Full<Bytes>> {
-    let mut target = plan.url.path().to_owned();
-    if let Some(query) = plan.url.query() {
-        target = format!("{target}?{query}");
-    }
-    let mut request = HttpRequest::new(Full::new(plan.body.clone()));
+fn build_request(plan: &Plan<'_>) -> HttpRequest<Bytes> {
+    let mut request = HttpRequest::new(plan.body.clone());
     *request.method_mut() = plan.method.clone();
     // The address of `Url` is already encoded, so the parser of `Uri` never refuses it.
-    *request.uri_mut() = target.parse::<Uri>().unwrap_or_default();
+    *request.uri_mut() = address(plan.url).parse::<Uri>().unwrap_or_default();
     *request.headers_mut() = request_headers(plan);
+    request.extensions_mut().insert(plan.purpose);
     request
+}
+
+/// The whole address without name and password, which never leave with a request.
+fn address(url: &Url) -> String {
+    let port = url
+        .port()
+        .map_or_else(String::new, |port| format!(":{port}"));
+    let query = url
+        .query()
+        .map_or_else(String::new, |query| format!("?{query}"));
+    format!(
+        "{}://{}{port}{}{query}",
+        url.scheme(),
+        url.host_str().unwrap_or_default(),
+        url.path()
+    )
 }
 
 fn request_headers(plan: &Plan<'_>) -> HeaderMap {
@@ -162,24 +129,16 @@ fn request_headers(plan: &Plan<'_>) -> HeaderMap {
     headers
         .entry(USER_AGENT)
         .or_insert(HeaderValue::from_static(agent));
-    headers.extend(host_header(plan.url).map(|host| (HOST, host)));
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-    headers.insert(CONNECTION, HeaderValue::from_static("close"));
-    headers.extend(
-        HeaderValue::from_str(plan.range)
-            .ok()
-            .map(|range| (RANGE, range)),
-    );
+    headers.extend(header_of(RANGE, Some(plan.range)));
+    headers.extend(header_of(IF_RANGE, plan.if_range));
     headers
 }
 
-/// Name of the site, with the port when it is not the usual one.
-fn host_header(url: &Url) -> Option<HeaderValue> {
-    let host = url.host_str().unwrap_or_default();
-    let value = url
-        .port()
-        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
-    HeaderValue::from_str(&value).ok()
+/// The header, unless there is no value or the value cannot be written in a header.
+fn header_of(name: HeaderName, value: Option<&str>) -> Option<(HeaderName, HeaderValue)> {
+    let value = HeaderValue::from_str(value?).ok()?;
+    Some((name, value))
 }
 
 fn redirect_location(response: &Response<Incoming>) -> Option<String> {
@@ -220,43 +179,6 @@ fn retry_after(headers: &HeaderMap) -> Option<u64> {
                 .map_or(0, |wait| wait.as_secs()),
         )
     })
-}
-
-fn connect_error(failure: Failure) -> SourceError {
-    if failure.code == "network.unreachable" {
-        interrupted()
-    } else {
-        SourceError::Permanent(failure)
-    }
-}
-
-/// An invalid certificate is refused for good; a broken handshake is tried again.
-fn tls_error(error: std::io::Error) -> SourceError {
-    let inner = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
-    match inner {
-        Some(rustls::Error::InvalidCertificate(_)) => {
-            SourceError::Permanent(Failure::new("tls.invalid"))
-        }
-        Some(_) => SourceError::Permanent(Failure::new("tls.failed")),
-        None => interrupted(),
-    }
-}
-
-fn interrupted_by(_: hyper::Error) -> SourceError {
-    interrupted()
-}
-
-/// The connection broke.
-pub(crate) fn interrupted() -> SourceError {
-    SourceError::Transient {
-        retry_after_secs: None,
-    }
-}
-
-fn bad_link() -> SourceError {
-    SourceError::Permanent(Failure::new("source.bad_link"))
 }
 
 /// The server answered something that cannot be right, for example `206` without a range.

@@ -1,9 +1,9 @@
-use crate::common::{TcpLane, only_item, permanent, request};
+use crate::common::{TcpLane, collect, only_item, open_with, permanent, request};
 use futures_util::StreamExt;
 use std::ops::Range;
 use xd_core::{
     resume::Validator,
-    source::{Item, Opened, Request, Source, SourceError, Transfer},
+    source::{Item, Opened, Request, Source, SourceError},
 };
 use xd_source_http::HttpSource;
 use xd_test_kit::{Act, FakeServer};
@@ -19,20 +19,7 @@ async fn probe_item(server: &FakeServer, path: &str) -> (Request, Item) {
 }
 
 async fn open_range(req: &Request, item: &Item, range: Range<u64>) -> Result<Opened, SourceError> {
-    let source = HttpSource::new();
-    let Transfer::Ranged(ranged) = source.transfer() else {
-        panic!("the http source is ranged");
-    };
-    ranged.open(req, item, range, &TcpLane).await
-}
-
-async fn collect(opened: Opened) -> Vec<u8> {
-    let mut stream = opened.stream;
-    let mut bytes = Vec::new();
-    while let Some(part) = stream.next().await {
-        bytes.extend_from_slice(&part.unwrap());
-    }
-    bytes
+    open_with(&HttpSource::new(), req, item, range).await
 }
 
 #[tokio::test]
