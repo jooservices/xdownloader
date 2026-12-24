@@ -3344,6 +3344,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-step-upload"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "xd-core",
+ "xd-test-kit",
+]
+
+[[package]]
 name = "xd-store-kit"
 version = "0.1.0"
 dependencies = [
