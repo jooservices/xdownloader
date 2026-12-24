@@ -15,11 +15,18 @@ use xd_test_kit::store_suite::{DownloadStore, StoreError};
 use super::page::{Key, build, token};
 use super::row::{COLUMNS, Raw, mark_of, mark_text};
 
-const MIGRATIONS: [Migration; 1] = [Migration {
-    module: "core",
-    version: 1,
-    sql: include_str!("downloads.sql"),
-}];
+const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        module: "core",
+        version: 1,
+        sql: include_str!("downloads.sql"),
+    },
+    Migration {
+        module: "core",
+        version: 2,
+        sql: include_str!("operations.sql"),
+    },
+];
 
 /// The store of downloads on the pool of the engine.
 pub struct SqliteDownloads(Pool);

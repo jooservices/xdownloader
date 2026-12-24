@@ -4,11 +4,15 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::http::HeaderMap;
+use axum::response::Response;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
-use xd_api_kit::Problem;
+use xd_api_kit::{ApiState, Problem, once, scope};
 
 use super::problem::invalid;
+use super::{OWNER, PREFIX};
 
 /// A draft is remembered for ten minutes.
 pub(super) const DRAFT_LIFE: Duration = Duration::from_secs(10 * 60);
@@ -17,6 +21,27 @@ pub(super) const DRAFT_LIFE: Duration = Duration::from_secs(10 * 60);
 /// the error catalogue has no code for a damaged body.
 pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Problem> {
     serde_json::from_slice(body).map_err(|_| invalid())
+}
+
+/// Runs `run` once for the `Idempotency-Key` of the request; without a key it runs every time. The
+/// same key with another body is 422 `idempotency.mismatch`.
+pub(super) async fn keyed(
+    api: &ApiState,
+    headers: &HeaderMap,
+    path: &str,
+    body: &[u8],
+    run: impl AsyncFnOnce() -> Response,
+) -> Response {
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok());
+    match key {
+        Some(key) => {
+            let scope = scope(OWNER, "POST", &format!("{PREFIX}{path}"));
+            once(&api.pool, &scope, key, Sha256::digest(body).into(), run).await
+        }
+        None => run().await,
+    }
 }
 
 /// Things that are forgotten after a time.

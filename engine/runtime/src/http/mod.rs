@@ -14,6 +14,7 @@ mod health;
 mod listen;
 mod local_auth;
 mod notifications;
+mod operations;
 mod probes;
 mod problem;
 mod start_code;
@@ -28,7 +29,7 @@ use axum::Extension;
 use tokio::sync::RwLock;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use xd_api_kit::Routes;
+use xd_api_kit::{ApiState, Routes};
 use xd_core::files::Files;
 use xd_core::module::Registry;
 
@@ -38,10 +39,14 @@ pub use listen::Listen;
 pub(crate) use listen::bind;
 pub use local_auth::{Access, LocalKey, guard, protect, write_key};
 pub use notifications::{Channel, Channels};
+pub use operations::{Action, Keep, Operation, OperationInput, OperationTarget, run};
 pub use probes::Draft;
 pub use wire::ProbeAnswer;
 
 use support::{DRAFT_LIFE, Kept};
+
+/// The prefix of every route.
+pub(crate) const PREFIX: &str = "/api/v1";
 
 /// The user of every download until users exist.
 const OWNER: &str = "local";
@@ -57,6 +62,7 @@ pub struct App {
     folder: String,
     drafts: Kept<Draft>,
     channels: Channels,
+    undo: Kept<operations::Undone>,
 }
 
 impl App {
@@ -69,6 +75,7 @@ impl App {
             folder: crate::show(folder),
             drafts: Kept::new(DRAFT_LIFE),
             channels: Channels::default(),
+            undo: Kept::new(operations::UNDO_LIFE),
         }
     }
 
@@ -99,9 +106,18 @@ pub fn routes(app: Arc<App>) -> Routes {
         ))
         .routes(routes!(downloads::roots))
         .routes(routes!(notifications::test))
+        .merge(operation_routes())
         .layer(Extension(app));
     Routes {
         module: "downloads",
         router,
     }
+}
+
+/// The routes of the bulk operations.
+fn operation_routes() -> OpenApiRouter<ApiState> {
+    OpenApiRouter::new()
+        .routes(routes!(operations::start))
+        .routes(routes!(operations::read))
+        .routes(routes!(operations::reverse))
 }
