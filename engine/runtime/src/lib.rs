@@ -343,6 +343,11 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let copies = tokio::spawn(daily.run(stop.clone()));
+    let live = xd_api_kit::Live::new(Arc::new(xd_api_kit::ProgressHub::new()));
+    let feed = tokio::spawn({
+        let (live, pool, stop) = (live.clone(), pool.clone(), stop.clone());
+        async move { live.run(pool, stop).await }
+    });
     let state = ApiState {
         downloads: cx.downloads,
         pool,
@@ -355,6 +360,7 @@ pub async fn serve(
             http::modules(Arc::new(modules)),
             http::backup_routes(&backups),
             http::status_routes(status),
+            live.routes(),
         ],
         state,
     );
@@ -378,6 +384,7 @@ pub async fn serve(
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
     let _ = copies.await;
+    let _ = feed.await;
     let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;
@@ -575,9 +582,9 @@ mod tests {
         assert_eq!(STEPS.load(Ordering::SeqCst), 11);
     }
 
-    /// One request on its own connection, with these header lines; the whole answer as text.
-    async fn fetch(port: u16, path: &str, headers: &[&str]) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// One request on its own connection, with these header lines; the socket to read the answer from.
+    async fn ask(port: u16, path: &str, headers: &[&str]) -> tokio::net::TcpStream {
+        use tokio::io::AsyncWriteExt;
         let lines = ["Host: 127.0.0.1", "Connection: close"]
             .iter()
             .chain(headers);
@@ -587,9 +594,30 @@ mod tests {
             .unwrap();
         let request = format!("GET {path} HTTP/1.1\r\n{head}\r\n");
         socket.write_all(request.as_bytes()).await.unwrap();
+        socket
+    }
+
+    /// The whole answer as text.
+    async fn fetch(port: u16, path: &str, headers: &[&str]) -> String {
+        use tokio::io::AsyncReadExt;
         let mut text = String::new();
-        socket.read_to_string(&mut text).await.unwrap();
+        ask(port, path, headers)
+            .await
+            .read_to_string(&mut text)
+            .await
+            .unwrap();
         text
+    }
+
+    /// The answer up to the end of its head, for a stream that never ends.
+    async fn head(port: u16, path: &str, headers: &[&str]) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut socket = ask(port, path, headers).await;
+        let mut text = Vec::new();
+        while !text.ends_with(b"\r\n\r\n") {
+            text.push(socket.read_u8().await.unwrap());
+        }
+        String::from_utf8(text).unwrap()
     }
 
     /// An engine on a free port, started as a user starts it, with a fake computer that records
@@ -677,6 +705,20 @@ mod tests {
             let sql = format!("SELECT COUNT(*) FROM {table}");
             assert_eq!(db.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         }
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_is_open_for_the_page() {
+        let running = Running::start(false).await;
+        let key = std::fs::read_to_string(running.dir.path().join("engine.key")).unwrap();
+        let auth = format!("Authorization: Bearer {key}");
+        let stream = head(running.port, "/api/v1/events", &[&auth]).await;
+        assert!(stream.starts_with("HTTP/1.1 200"), "{stream}");
+        assert!(
+            stream.contains("content-type: text/event-stream"),
+            "{stream}"
+        );
         running.end().await;
     }
 

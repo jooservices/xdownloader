@@ -40,6 +40,7 @@ function engine() {
       ]),
     "GET /api/v1/me/preferences": () => replyJson(prefs),
     "PATCH /api/v1/me/preferences": (r) => replyJson({ ...prefs, ...(r.body as object) }),
+    "GET /api/v1/modules": () => replyJson([{ id: "core", name: "Core", enabled: true, state: "running", needs: [], failure: null }]),
     "GET /api/v1/modules/core/settings": () => replyJson({ schema: {}, value: { bytes_per_sec: null, speed_presets: [1_000_000, 5_000_000, null] } }),
     "PATCH /api/v1/modules/core/settings": () => replyJson({ value: {} }),
     "POST /api/v1/operations": () => replyJson({ id: "op", state: "running", total: 0, results: [], undo_until: null }, 202),
