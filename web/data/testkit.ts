@@ -77,9 +77,12 @@ export function startEngine() {
   const text = new TextEncoder();
   const probes: Body[] = [];
   const created: { key: string | null; body: Body }[] = [];
+  const openings: { id: string; body: Body }[] = [];
+  const openingAnswers: Answer[] = [];
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let version = "1.0.0";
+  let capabilities: string[] = [];
   let capabilitiesStatus = 200;
   let open: ReadableStreamDefaultController<Uint8Array> | undefined;
 
@@ -122,7 +125,7 @@ export function startEngine() {
       return events();
     }
     if (url.pathname === "/api/v1/capabilities") {
-      return capabilitiesStatus === 200 ? json({ version }) : problem(capabilitiesStatus);
+      return capabilitiesStatus === 200 ? json({ version, capabilities }) : problem(capabilitiesStatus);
     }
     if (url.pathname === "/api/v1/downloads") {
       return list(url);
@@ -134,11 +137,23 @@ export function startEngine() {
     return found === undefined ? problem(404) : json(found);
   }
 
+  function opened(answer: Answer | undefined): Response {
+    if (answer === "down") {
+      throw new TypeError("no answer");
+    }
+    return typeof answer === "number" ? problem(answer) : new Response(null, { status: 204 });
+  }
+
   async function post(url: URL, request: Request): Promise<Response> {
     const body = (await request.json()) as Body;
     if (url.pathname === "/api/v1/probes") {
       probes.push(body);
       return onProbe(body);
+    }
+    const opening = /^\/api\/v1\/downloads\/(.+)\/openings$/.exec(url.pathname)?.[1];
+    if (opening !== undefined) {
+      openings.push({ id: opening, body });
+      return opened(openingAnswers.shift());
     }
     created.push({ key: request.headers.get("idempotency-key"), body });
     return onCreate(body);
@@ -168,9 +183,12 @@ export function startEngine() {
     pages,
     probes,
     created,
+    openings,
+    openingAnswers,
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
     creating: (fn: (body: Body) => Reply) => void (onCreate = fn),
     script: (...next: Answer[]) => void answers.push(...next),
+    setCapabilityList: (list: string[]) => void (capabilities = list),
     setVersion: (v: string) => void (version = v),
     setCapabilities: (status: number) => void (capabilitiesStatus = status),
     emit: (chunk: string) => open?.enqueue(text.encode(chunk)),
