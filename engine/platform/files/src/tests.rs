@@ -6,6 +6,7 @@ use bytes::Bytes;
 use xd_core::files::FileHandle;
 
 use super::*;
+use crate::reserve::BLOCK;
 
 fn code(failure: &Failure) -> &str {
     &failure.code
@@ -19,7 +20,8 @@ fn translates_system_errors_to_codes() {
         (ErrorKind::AlreadyExists, "file.exists"),
         (ErrorKind::StorageFull, "disk.full"),
         (ErrorKind::QuotaExceeded, "disk.full"),
-        (ErrorKind::Other, "disk.denied"),
+        (ErrorKind::ReadOnlyFilesystem, "disk.denied"),
+        (ErrorKind::Other, "disk.failed"),
     ] {
         assert_eq!(code(&io_failure(io::Error::from(kind))), expected);
     }
@@ -28,7 +30,7 @@ fn translates_system_errors_to_codes() {
 #[test]
 fn a_full_disk_says_how_many_bytes_are_missing() {
     let error = io::Error::from(ErrorKind::StorageFull);
-    let known = failure_with(&error, 4096);
+    let known = classify(&error, "d", Some(4096));
     assert_eq!(
         known.values.get("missing_bytes").map(String::as_str),
         Some("4096")
@@ -90,6 +92,7 @@ fn read_only_handle(name: &str) -> (DiskHandle, PathBuf) {
         DiskHandle {
             file: Mutex::new(file),
             path: path.clone(),
+            folder: "d".to_owned(),
         },
         path,
     )
@@ -110,7 +113,7 @@ async fn a_failed_write_is_translated_and_a_poisoned_handle_still_works() {
         .write_at(0, Bytes::from_static(b"x"))
         .await
         .expect_err("read only");
-    assert_eq!(code(&failure), "disk.denied");
+    assert_eq!(code(&failure), "disk.failed");
     assert_eq!(
         handle.read_at(1, 2).await.expect("read"),
         Bytes::from_static(b"at")
@@ -124,7 +127,7 @@ fn a_reservation_that_the_system_refuses_is_translated() {
     let file = handle.file.lock().expect("lock");
     assert_eq!(
         code(&reserve(&file, 10).expect_err("read only")),
-        "disk.denied"
+        "disk.failed"
     );
     drop(file);
     fs::remove_file(path).expect("cleanup");
@@ -133,4 +136,118 @@ fn a_reservation_that_the_system_refuses_is_translated() {
 #[test]
 fn free_space_of_a_missing_folder_is_zero() {
     assert_eq!(free_space(Path::new("xd-files-missing/a")), 0);
+}
+
+#[test]
+fn classify_names_the_folder_but_never_a_path() {
+    let gone = classify(&io::Error::from(ErrorKind::NotFound), "d", None);
+    assert_eq!(gone.values.get("folder").map(String::as_str), Some("d"));
+    let nameless = classify(&io::Error::from(ErrorKind::NotFound), "", None);
+    assert!(nameless.values.is_empty());
+}
+
+#[test]
+fn missing_space_keeps_the_reserve() {
+    assert_eq!(missing_space(50, 300, 200), None);
+    assert_eq!(missing_space(100, 300, 200), None);
+    assert_eq!(missing_space(101, 300, 200), Some(1));
+    assert_eq!(missing_space(150, 0, 200), Some(350));
+    assert_eq!(missing_space(u64::MAX, 1, 200), Some(u64::MAX - 1));
+}
+
+#[test]
+fn free_space_is_read_at_the_start_of_each_block() {
+    assert!(starts_block(0, 1));
+    assert!(!starts_block(1, 10));
+    assert!(starts_block(1, BLOCK));
+    assert!(starts_block(BLOCK, 1));
+    assert!(!starts_block(BLOCK - 10, 10));
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_stops_the_next_write() {
+    let root = std::env::temp_dir().join(format!("xd-files-gone-{}", std::process::id()));
+    let sub = root.join("sub");
+    fs::create_dir_all(&sub).expect("folder");
+    let files = DiskFiles::new(BTreeMap::from([("d".to_owned(), root.clone())]));
+    let at = Place {
+        root: "d".to_owned(),
+        path: "sub/a.part".to_owned(),
+    };
+    let handle = files.create(&at, Some(4)).await.expect("create");
+    handle
+        .write_at(0, Bytes::from_static(b"ab"))
+        .await
+        .expect("first");
+    fs::remove_file(sub.join("a.part")).expect("delete file");
+    let missing_file = handle
+        .write_at(2, Bytes::from_static(b"cd"))
+        .await
+        .expect_err("file gone");
+    assert_eq!(code(&missing_file), "disk.folder_missing");
+    fs::remove_dir_all(&sub).expect("delete");
+    let failure = handle
+        .write_at(2, Bytes::from_static(b"cd"))
+        .await
+        .expect_err("gone");
+    assert_eq!(code(&failure), "disk.folder_missing");
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn a_read_only_file_stops_the_next_write_and_progress_stays() {
+    let root = std::env::temp_dir().join(format!("xd-files-ro-{}", std::process::id()));
+    fs::create_dir_all(&root).expect("folder");
+    let files = DiskFiles::new(BTreeMap::from([("d".to_owned(), root.clone())]));
+    let at = Place {
+        root: "d".to_owned(),
+        path: "a.part".to_owned(),
+    };
+    let handle = files.create(&at, None).await.expect("create");
+    handle
+        .write_at(0, Bytes::from_static(b"ab"))
+        .await
+        .expect("first");
+    let path = root.join("a.part");
+    let writable = fs::metadata(&path).expect("meta").permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&path, locked).expect("lock");
+    let failure = handle
+        .write_at(2, Bytes::from_static(b"cd"))
+        .await
+        .expect_err("denied");
+    assert_eq!(code(&failure), "disk.denied");
+    fs::set_permissions(&path, writable).expect("unlock");
+    let again = files.open(&at).await.expect("open");
+    again
+        .write_at(2, Bytes::from_static(b"cd"))
+        .await
+        .expect("continue");
+    assert_eq!(
+        again.read_at(0, 10).await.expect("read"),
+        Bytes::from_static(b"abcd")
+    );
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[tokio::test]
+async fn a_write_that_would_leave_less_than_the_reserve_stops_with_the_missing_bytes() {
+    let root = std::env::temp_dir();
+    let files = DiskFiles::new(BTreeMap::from([("d".to_owned(), root.clone())]));
+    let free = files.free("d").await.expect("free");
+    let path = root.join(format!("xd-files-reserve-{}", std::process::id()));
+    let file = File::create(&path).expect("file");
+    let handle = DiskHandle {
+        file: Mutex::new(file),
+        path: path.clone(),
+        folder: "d".to_owned(),
+    };
+    let wanted = free.saturating_add(RESERVE);
+    let failure = handle.check_room(wanted).expect_err("full");
+    assert_eq!(code(&failure), "disk.full");
+    let missing: u64 = failure.values["missing_bytes"].parse().expect("number");
+    assert!(missing > 0);
+    handle.check_room(1).expect("fits");
+    fs::remove_file(path).expect("cleanup");
 }
