@@ -693,13 +693,13 @@ async fn test_a_probe_without_the_version_fails_changed_file_is_changed() {
     run(Sample::ranged(Flaw::ProbeForgetsTheVersion)).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[should_panic(expected = "stop_within_1_s: ")]
 async fn test_a_stream_that_goes_on_after_it_is_dropped_fails_stop_within_1_s() {
     run(Sample::ranged(Flaw::LeaksTheStream)).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[should_panic(expected = "stop_within_1_s: ")]
 async fn test_an_open_that_goes_on_after_it_is_dropped_fails_stop_within_1_s() {
     run(Sample::ranged(Flaw::LeaksBeforeTheHead)).await;
@@ -735,19 +735,19 @@ async fn test_a_managed_source_that_writes_nothing_fails_budget_is_asked() {
     run(Sample::managed(Flaw::WritesNothing)).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[should_panic(expected = "stop_within_1_s: ")]
 async fn test_a_managed_source_that_ignores_the_stop_fails_stop_within_1_s() {
     run(Sample::managed(Flaw::IgnoresStop)).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[should_panic(expected = "stop_within_1_s: ")]
 async fn test_a_managed_source_that_ignores_the_stop_while_throttled_fails_stop_within_1_s() {
     run(Sample::managed(Flaw::IgnoresStopWhileThrottled)).await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[should_panic(expected = "stop_within_1_s: ")]
 async fn test_a_managed_source_that_answers_the_stop_with_an_error_fails_stop_within_1_s() {
     run(Sample::managed(Flaw::StopIsAnError)).await;
