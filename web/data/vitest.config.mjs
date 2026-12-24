@@ -7,7 +7,7 @@ export default defineConfig({
     include: ["*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      include: ["actions.ts", "frame.ts", "add.ts", "feed.ts", "lists.ts", "events.ts", "events.worker.ts", "store.ts", "hooks.ts", "downloads.ts"],
+      include: ["actions.ts", "operations.ts", "frame.ts", "add.ts", "feed.ts", "lists.ts", "events.ts", "events.worker.ts", "store.ts", "hooks.ts", "downloads.ts"],
       reporter: ["text"],
       thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },
     },

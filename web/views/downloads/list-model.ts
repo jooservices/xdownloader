@@ -1,3 +1,4 @@
+import type { Ran } from "@xdownloader/data";
 import type { Key } from "@xdownloader/design/i18n";
 
 export const LIST = "/downloads";
@@ -56,4 +57,58 @@ export function picked(old: ReadonlySet<string>, ids: string[], id: string): Set
     next.add(id);
   }
   return next;
+}
+
+export type Press = "up" | "down" | "space" | "all" | "escape";
+/** What a key asks of the list: move or choose, pause or start, remove, or open the menu of the row. */
+export type Command = { kind: "press"; key: Press } | { kind: "toggle" } | { kind: "remove" } | { kind: "menu" };
+type Typed = { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean };
+
+const PRESSES = new Map<string, Press>([["ArrowUp", "up"], ["ArrowDown", "down"], [" ", "space"], ["Escape", "escape"]]);
+
+function plain(e: Typed): Command | undefined {
+  const key = PRESSES.get(e.key);
+  if (key !== undefined) {
+    return { kind: "press", key };
+  }
+  if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+    return { kind: "menu" };
+  }
+  if (e.key === "Delete") {
+    return { kind: "remove" };
+  }
+  return e.key.toLowerCase() === "p" ? { kind: "toggle" } : undefined;
+}
+
+export function commandOf(e: Typed): Command | undefined {
+  if (e.altKey) {
+    return undefined;
+  }
+  if (e.ctrlKey || e.metaKey) {
+    return e.key.toLowerCase() === "a" ? { kind: "press", key: "all" } : undefined;
+  }
+  return plain(e);
+}
+
+/** A number with the groups of the language: 10.000 in Vietnamese, 10,000 in English. */
+export function grouped(n: number, lang: "vi" | "en"): string {
+  return new Intl.NumberFormat(lang === "vi" ? "vi-VN" : "en-US").format(n);
+}
+
+/** The box in the head: all chosen, none, or some. */
+export function tickOf(all: boolean, chosen: number, loaded: number): boolean | "some" {
+  if (all || (chosen > 0 && chosen === loaded)) {
+    return true;
+  }
+  return chosen === 0 ? false : "some";
+}
+
+const MISSING = "download.missing";
+
+/** The code to tell the user. A row that another client already removed is no problem: the others went on. */
+export function problemOf(done: Ran): string | undefined {
+  if (done.kind === "failed") {
+    return done.code;
+  }
+  return done.results.find((item) => !item.ok && item.code !== MISSING)?.code ?? undefined;
 }

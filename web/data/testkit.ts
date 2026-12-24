@@ -56,6 +56,19 @@ export function frame(id: number | undefined, event: string, data: unknown): str
   return `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+// What the engine answers to an operation by ids: every item done, and eight seconds to undo it.
+export function operation(body: Body, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const ids = (body.ids as string[] | undefined) ?? [];
+  return {
+    id: "op_1",
+    state: "done",
+    total: ids.length,
+    results: ids.map((id) => ({ id, ok: true, problem: null })),
+    undo_until: new Date(Date.now() + 8000).toISOString(),
+    ...extra,
+  };
+}
+
 function problem(status: number): Response {
   const body = { type: "x", status, code: `test.${status}`, values: {}, request_id: "r" };
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
@@ -79,8 +92,12 @@ export function startEngine() {
   const created: { key: string | null; body: Body }[] = [];
   const openings: { id: string; body: Body }[] = [];
   const openingAnswers: Answer[] = [];
+  const operations: Body[] = [];
+  const reversals: string[] = [];
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
+  let onOperate: (body: Body) => Reply = (body) => replyJson(operation(body), 202);
+  let onReverse: (id: string) => Reply = (id) => replyJson(operation({ ids: [id] }), 202);
   let onList: ((url: URL) => Response) | undefined;
   let version = "1.0.0";
   let capabilities: string[] = [];
@@ -149,10 +166,19 @@ export function startEngine() {
   }
 
   async function post(url: URL, request: Request): Promise<Response> {
+    const reversal = /^\/api\/v1\/operations\/(.+)\/reversals$/.exec(url.pathname)?.[1];
+    if (reversal !== undefined) {
+      reversals.push(reversal);
+      return onReverse(reversal);
+    }
     const body = (await request.json()) as Body;
     if (url.pathname === "/api/v1/probes") {
       probes.push(body);
       return onProbe(body);
+    }
+    if (url.pathname === "/api/v1/operations") {
+      operations.push(body);
+      return onOperate(body);
     }
     const opening = /^\/api\/v1\/downloads\/(.+)\/openings$/.exec(url.pathname)?.[1];
     if (opening !== undefined) {
@@ -189,6 +215,10 @@ export function startEngine() {
     created,
     openings,
     openingAnswers,
+    operations,
+    reversals,
+    operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
+    reversing: (fn: (id: string) => Reply) => void (onReverse = fn),
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
     creating: (fn: (body: Body) => Reply) => void (onCreate = fn),
     listing: (fn: (url: URL) => Response) => void (onList = fn),

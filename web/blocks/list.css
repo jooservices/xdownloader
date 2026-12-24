@@ -4,6 +4,7 @@
 .list-row { position: absolute; inset-inline: 0; top: 0; box-sizing: border-box; border-bottom: 1px solid var(--line); }
 .list-row:hover { background: var(--raised); }
 .list-row[aria-selected='true'] { background: var(--accent-soft); }
+.list-row[aria-current='true'] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .list-head { position: sticky; top: 0; z-index: 2; height: 38px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--ink-2); font: 500 13px var(--font-ui); }
 .cell-check { display: grid; place-items: center; }
 .cell-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
