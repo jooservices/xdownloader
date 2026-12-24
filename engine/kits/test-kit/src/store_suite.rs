@@ -238,14 +238,18 @@ async fn kept(store: &dyn DownloadStore) -> (Vec<(String, Option<Mark>)>, Vec<Ev
 /// `event_with_remove`, `remove`, `reopen` or `store_failed`.
 pub async fn store_suite<F: AsyncFn() -> Arc<dyn DownloadStore>>(reopen: F) {
     let store = reopen().await;
-    check_event_with_change(store.as_ref()).await;
-    check_no_event_without_one(store.as_ref()).await;
-    check_replace(store.as_ref()).await;
-    check_order(store.as_ref()).await;
-    check_remove(store.as_ref()).await;
+    check_all(store.as_ref()).await;
     let again = reopen().await;
     assert!(
         kept(store.as_ref()).await == kept(again.as_ref()).await,
         "reopen: the stored data differs after reopening"
     );
+}
+
+async fn check_all(store: &dyn DownloadStore) {
+    check_event_with_change(store).await;
+    check_no_event_without_one(store).await;
+    check_replace(store).await;
+    check_order(store).await;
+    check_remove(store).await;
 }
