@@ -1,78 +1,6 @@
 //! What the modules get until the real parts exist: every call answers `engine.not_ready`.
 use async_trait::async_trait;
-use xd_core::control::{
-    ControlError, Desired, Downloads, Failure, New, Page, Patch, Query, Secret, SecretError,
-    Secrets, Snapshot,
-};
-use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
-
-const CODE: &str = "engine.not_ready";
-
-fn denied() -> ControlError {
-    ControlError::Denied { code: CODE.into() }
-}
-
-fn failure() -> Failure {
-    Failure::new(CODE)
-}
-
-/// Commands to the core that is not built yet.
-pub(crate) struct NoDownloads;
-
-#[async_trait]
-impl Downloads for NoDownloads {
-    async fn add(&self, _new: New) -> Result<String, ControlError> {
-        Err(denied())
-    }
-    async fn set(&self, _: &str, _: Desired, _: Option<u64>) -> Result<(), ControlError> {
-        Err(denied())
-    }
-    async fn hold(&self, _id: &str, _reason: Failure) -> Result<(), ControlError> {
-        Err(denied())
-    }
-    async fn clear(&self, _id: &str, _code: &str) -> Result<(), ControlError> {
-        Err(denied())
-    }
-    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
-        Err(denied())
-    }
-    async fn remove(
-        &self,
-        _: &str,
-        _: Option<Removal>,
-        _: Option<u64>,
-    ) -> Result<(), ControlError> {
-        Err(denied())
-    }
-    async fn get(&self, _id: &str) -> Option<Snapshot> {
-        None
-    }
-    async fn list(&self, _query: Query) -> Page {
-        Page::default()
-    }
-}
-
-/// The disk, before `platform/files` exists.
-pub(crate) struct NoFiles;
-
-#[async_trait]
-impl Files for NoFiles {
-    async fn create(&self, _: &Place, _: Option<u64>) -> Result<Box<dyn FileHandle>, Failure> {
-        Err(failure())
-    }
-    async fn open(&self, _at: &Place) -> Result<Box<dyn FileHandle>, Failure> {
-        Err(failure())
-    }
-    async fn publish(&self, _: &Place, _: &Place, _: OnExisting) -> Result<Place, Failure> {
-        Err(failure())
-    }
-    async fn remove(&self, _at: &Place, _how: Removal) -> Result<(), Failure> {
-        Err(failure())
-    }
-    async fn free(&self, _root: &str) -> Result<u64, Failure> {
-        Err(failure())
-    }
-}
+use xd_core::control::{Secret, SecretError, Secrets};
 
 /// The store of passwords, before `platform/secrets` exists.
 pub(crate) struct NoSecrets;
@@ -90,9 +18,96 @@ impl Secrets for NoSecrets {
     }
 }
 
+/// Stand-ins for the tests of the modules, which need no download and no disk.
+#[cfg(test)]
+pub(crate) mod stubs {
+    use async_trait::async_trait;
+    use xd_core::control::{
+        ControlError, Desired, Downloads, Failure, New, Page, Patch, Query, Snapshot,
+    };
+    use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
+
+    const CODE: &str = "engine.not_ready";
+
+    fn denied() -> ControlError {
+        ControlError::Denied { code: CODE.into() }
+    }
+
+    fn failure() -> Failure {
+        Failure::new(CODE)
+    }
+
+    /// Commands to the core that is not built yet.
+    pub(crate) struct NoDownloads;
+
+    #[async_trait]
+    impl Downloads for NoDownloads {
+        async fn add(&self, _new: New) -> Result<String, ControlError> {
+            Err(denied())
+        }
+        async fn set(&self, _: &str, _: Desired, _: Option<u64>) -> Result<(), ControlError> {
+            Err(denied())
+        }
+        async fn hold(&self, _id: &str, _reason: Failure) -> Result<(), ControlError> {
+            Err(denied())
+        }
+        async fn clear(&self, _id: &str, _code: &str) -> Result<(), ControlError> {
+            Err(denied())
+        }
+        async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
+            Err(denied())
+        }
+        async fn remove(
+            &self,
+            _: &str,
+            _: Option<Removal>,
+            _: Option<u64>,
+        ) -> Result<(), ControlError> {
+            Err(denied())
+        }
+        async fn get(&self, _id: &str) -> Option<Snapshot> {
+            None
+        }
+        async fn list(&self, _query: Query) -> Page {
+            Page::default()
+        }
+    }
+
+    /// The disk, before `platform/files` exists.
+    pub(crate) struct NoFiles;
+
+    #[async_trait]
+    impl Files for NoFiles {
+        async fn create(&self, _: &Place, _: Option<u64>) -> Result<Box<dyn FileHandle>, Failure> {
+            Err(failure())
+        }
+        async fn open(&self, _at: &Place) -> Result<Box<dyn FileHandle>, Failure> {
+            Err(failure())
+        }
+        async fn publish(&self, _: &Place, _: &Place, _: OnExisting) -> Result<Place, Failure> {
+            Err(failure())
+        }
+        async fn remove(&self, _at: &Place, _how: Removal) -> Result<(), Failure> {
+            Err(failure())
+        }
+        async fn free(&self, _root: &str) -> Result<u64, Failure> {
+            Err(failure())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::stubs::{NoDownloads, NoFiles};
     use super::*;
+    use xd_core::control::{ControlError, Desired, Downloads, Failure, New, Patch, Query};
+    use xd_core::files::{Files, OnExisting, Place, Removal};
+
+    const CODE: &str = "engine.not_ready";
+
+    fn failure() -> Failure {
+        Failure::new(CODE)
+    }
 
     fn denied_error() -> ControlError {
         ControlError::Denied { code: CODE.into() }

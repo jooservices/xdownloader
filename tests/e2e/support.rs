@@ -1,0 +1,353 @@
+//! The real programs for the end-to-end tests: the engine with its own home folder, the command
+//! line, and a valve between them and the fake server that holds the data back on command.
+use std::net::SocketAddr;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
+use xd_test_kit::FakeServer;
+
+/// The file of the tests: its name on the server and its size.
+pub const PATH: &str = "/a.bin";
+pub const SIZE: u64 = 200_000_000;
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// What a run of the command line said.
+pub struct Run {
+    pub code: i32,
+    pub out: String,
+    pub err: String,
+}
+
+/// One test at a time: each one makes a file of 200 MB and runs three programs, so several at once
+/// would only make every one of them slower.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A fake server, a home folder, a download folder, and the engine that may be started in it.
+pub struct World {
+    dir: tempfile::TempDir,
+    pub server: FakeServer,
+    pub sha256: [u8; 32],
+    engine: Option<Child>,
+    /// Last, so that the next test starts when this one has cleaned up.
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+fn program(name: &str) -> PathBuf {
+    let xdl = PathBuf::from(env!("CARGO_BIN_EXE_xdl"));
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    xdl.with_file_name(file)
+}
+
+/// The engine is a program of another package, and `cargo test -p xdl` does not build it: it is
+/// built beside `xdl` when it is not there.
+fn engine_program() -> PathBuf {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    let path = program("xdownloader");
+    BUILD.call_once(|| {
+        if path.exists() {
+            return;
+        }
+        let folder = path
+            .parent()
+            .and_then(Path::parent)
+            .expect("a target folder");
+        let built = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--quiet",
+                "--package",
+                "xdownloader",
+                "--target-dir",
+            ])
+            .arg(folder)
+            .status();
+        assert!(
+            built.is_ok_and(|status| status.success()),
+            "build the engine"
+        );
+    });
+    assert!(path.exists(), "the engine program is missing: {path:?}");
+    path
+}
+
+async fn free_port() -> u16 {
+    let socket = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    socket.local_addr().expect("its address").port()
+}
+
+impl World {
+    /// A server with the file `/a.bin` of 200,000,000 bytes.
+    pub async fn new() -> Self {
+        let turn = TURN.lock().await;
+        let server = FakeServer::start(7).await;
+        let sha256 = server.file(PATH, SIZE);
+        let dir = tempfile::tempdir().expect("a folder");
+        std::fs::create_dir_all(dir.path().join("home")).expect("a home folder");
+        Self {
+            dir,
+            server,
+            sha256,
+            engine: None,
+            _turn: turn,
+        }
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// The folder the engine saves into: it is the "Downloads" of the user of the test.
+    pub fn downloads(&self) -> PathBuf {
+        self.dir.path().join("user").join("Downloads")
+    }
+
+    pub fn link(&self) -> String {
+        format!("{}{PATH}", self.server.url)
+    }
+
+    /// The environment of both programs: nothing leaves the temporary folder.
+    fn environment(&self, command: &mut Command) {
+        let user = self.dir.path().join("user");
+        command
+            .env("XDOWNLOADER_HOME", self.home())
+            .env("HOME", &user)
+            .env("USERPROFILE", &user)
+            .env("XDG_DOWNLOAD_DIR", self.downloads());
+    }
+
+    /// Starts the engine on a free port and returns when it has written `engine.json`.
+    pub async fn start_engine(&mut self) {
+        let port = free_port().await.to_string();
+        let mut command = Command::new(engine_program());
+        command
+            .args(["--no-browser", "--port", &port, "--home"])
+            .arg(self.home())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        self.environment(&mut command);
+        let child = command.spawn().expect("start the engine");
+        let pid = child.id().expect("a process id");
+        self.engine = Some(child);
+        let file = self.home().join("engine.json");
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if json["pid"] == pid {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the engine did not start");
+    }
+
+    /// Ends the engine at once, as a crash or a power cut would.
+    pub async fn kill_engine(&mut self) {
+        let mut child = self.engine.take().expect("a running engine");
+        child.kill().await.expect("kill the engine");
+    }
+
+    /// One run of `xdl`.
+    pub async fn xdl(&self, words: &[&str]) -> Run {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xdl"));
+        command.args(words).stdin(Stdio::null());
+        self.environment(&mut command);
+        let output = command.output().await.expect("run xdl");
+        Run {
+            code: output.status.code().unwrap_or(-1),
+            out: String::from_utf8_lossy(&output.stdout).into_owned(),
+            err: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    /// The id that `xdl add` printed.
+    pub fn id_of(run: &Run) -> String {
+        run.out.lines().next().unwrap_or_default().trim().to_owned()
+    }
+
+    /// The download as `xdl list --json` shows it.
+    pub async fn item(&self, id: &str) -> Value {
+        let run = self.xdl(&["list", "--json"]).await;
+        assert_eq!(run.code, 0, "{}", run.err);
+        let page: Value = serde_json::from_str(&run.out).expect("a document");
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        items
+            .into_iter()
+            .find(|item| item["id"] == id)
+            .expect("the download is listed")
+    }
+
+    /// Waits until the download has this state.
+    pub async fn wait_for(&self, id: &str, state: &str) -> Value {
+        let started = Instant::now();
+        while started.elapsed() < LIMIT {
+            let item = self.item(id).await;
+            if item["state"] == state {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the download did not become {state}");
+    }
+
+    /// The SHA-256 of the file that was saved.
+    pub fn saved(&self) -> [u8; 32] {
+        sha256_of(&self.downloads().join("a.bin"))
+    }
+
+    /// The ranges the server was asked for, in order.
+    pub fn requested(&self) -> Vec<Range<u64>> {
+        let seen = self.server.requests.lock().expect("the list");
+        seen.iter()
+            .filter(|request| request.path == PATH)
+            .filter_map(|request| request.range.clone())
+            .collect()
+    }
+}
+
+pub fn sha256_of(path: &Path) -> [u8; 32] {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).expect("the saved file");
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0_u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer).expect("read it");
+        if read == 0 {
+            return hash.finalize().into();
+        }
+        hash.update(&buffer[..read]);
+    }
+}
+
+/// The bytes that at least one range holds, and the bytes that more than one range holds.
+pub fn coverage(ranges: &[Range<u64>]) -> (u64, u64) {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_by_key(|range| range.start);
+    let mut union = 0;
+    let mut end = 0;
+    for range in sorted {
+        let start = range.start.max(end);
+        union += range.end.saturating_sub(start);
+        end = end.max(range.end);
+    }
+    let total: u64 = ranges.iter().map(|range| range.end - range.start).sum();
+    (union, total - union)
+}
+
+/// Passes the answers of the server on, but only up to a limit of bytes; the rest waits until the
+/// valve is opened. So a test can pause or kill a download at a place it knows.
+pub struct Valve {
+    pub url: String,
+    passed: Arc<AtomicU64>,
+    limit: Arc<AtomicU64>,
+    task: JoinHandle<()>,
+}
+
+impl Valve {
+    /// A valve in front of `server`, closed after `limit` bytes.
+    pub async fn start(server: &FakeServer, limit: u64) -> Self {
+        let upstream: SocketAddr = server
+            .url
+            .trim_start_matches("http://")
+            .parse()
+            .expect("the address of the server");
+        let socket = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let url = format!("http://{}", socket.local_addr().expect("its address"));
+        let passed = Arc::new(AtomicU64::new(0));
+        let limit = Arc::new(AtomicU64::new(limit));
+        let counts = (passed.clone(), limit.clone());
+        let task = tokio::spawn(async move {
+            while let Ok((client, _)) = socket.accept().await {
+                tokio::spawn(relay(client, upstream, counts.clone()));
+            }
+        });
+        Self {
+            url,
+            passed,
+            limit,
+            task,
+        }
+    }
+
+    pub fn passed(&self) -> u64 {
+        self.passed.load(Ordering::SeqCst)
+    }
+
+    /// Lets everything pass.
+    pub fn open(&self) {
+        self.limit.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    /// Waits until the valve holds data back.
+    pub async fn closed(&self) {
+        let started = Instant::now();
+        while self.passed() < self.limit.load(Ordering::SeqCst) {
+            assert!(started.elapsed() < LIMIT, "the valve was never reached");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+impl Drop for Valve {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn relay(
+    mut client: TcpStream,
+    upstream: SocketAddr,
+    counts: (Arc<AtomicU64>, Arc<AtomicU64>),
+) {
+    let Ok(mut server) = TcpStream::connect(upstream).await else {
+        return;
+    };
+    let (mut from_client, mut to_client) = client.split();
+    let (mut from_server, mut to_server) = server.split();
+    let requests = tokio::io::copy(&mut from_client, &mut to_server);
+    let answers = async {
+        let mut buffer = vec![0_u8; 16 * 1024];
+        loop {
+            let read = from_server.read(&mut buffer).await.unwrap_or(0);
+            if read == 0 {
+                return;
+            }
+            let mut sent = 0;
+            while sent < read {
+                let room = counts.1.load(Ordering::SeqCst)
+                    - counts
+                        .0
+                        .load(Ordering::SeqCst)
+                        .min(counts.1.load(Ordering::SeqCst));
+                if room == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+                let take = usize::try_from(room).unwrap_or(usize::MAX).min(read - sent);
+                if to_client
+                    .write_all(&buffer[sent..sent + take])
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                counts.0.fetch_add(take as u64, Ordering::SeqCst);
+                sent += take;
+            }
+        }
+    };
+    // A client may close its sending side and still wait for the answer.
+    let _ = tokio::join!(requests, answers);
+}

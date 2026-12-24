@@ -1,0 +1,477 @@
+//! The engine, a source that misbehaves on command, and a client of the API.
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use futures_util::stream;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use xd_core::control::{Failure, Stop};
+use xd_core::lane::Lanes;
+use xd_core::lane::{Endpoint, Lane, LaneError, Stream};
+use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError};
+use xd_core::resume::Validator;
+use xd_core::source::{
+    ByteStream, Fit, Item, Managed, ManagedSource, Opened, Probe, RangedSource, Request, Source,
+    SourceError, Transfer,
+};
+use xd_platform_os::fake::FakeOs;
+use xd_runtime::{Computer, Options, StartError, serve};
+
+/// The byte of the fake file at a position.
+pub fn byte(position: u64) -> u8 {
+    u8::try_from(position % 251).unwrap_or_default()
+}
+
+/// What the fake server does.
+#[derive(Clone)]
+pub struct Plan {
+    pub size: Option<u64>,
+    pub resumable: bool,
+    pub etag: Option<&'static str>,
+    pub no_items: bool,
+    pub probe_error: Option<&'static str>,
+    pub open_error: Option<SourceKind>,
+    /// What happens after this many bytes of a range.
+    pub after: Option<(u64, Ending)>,
+    /// The server answers from the first byte, whatever was asked.
+    pub from_start: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Ending {
+    /// The connection breaks.
+    Cut,
+    /// Nothing arrives any more, and nothing ends.
+    Hang,
+    /// The answer ends early, without an error.
+    Short,
+}
+
+#[derive(Clone, Copy)]
+pub enum SourceKind {
+    Busy,
+}
+
+impl Plan {
+    pub fn file(size: u64) -> Self {
+        Self {
+            size: Some(size),
+            resumable: true,
+            etag: Some("\"v1\""),
+            no_items: false,
+            probe_error: None,
+            open_error: None,
+            after: None,
+            from_start: false,
+        }
+    }
+}
+
+/// What the test controls and what it sees.
+pub struct Script {
+    pub plan: Mutex<Plan>,
+    pub asked: Mutex<Vec<Range<u64>>>,
+    pub sent: AtomicU64,
+}
+
+impl Script {
+    pub fn new(plan: Plan) -> Arc<Self> {
+        Arc::new(Self {
+            plan: Mutex::new(plan),
+            asked: Mutex::default(),
+            sent: AtomicU64::new(0),
+        })
+    }
+
+    pub fn change(&self, edit: impl FnOnce(&mut Plan)) {
+        edit(&mut self.plan.lock().unwrap());
+    }
+
+    pub fn ranges(&self) -> Vec<Range<u64>> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+struct FakeSource {
+    script: Arc<Script>,
+    scheme: &'static str,
+    name: &'static str,
+}
+
+#[async_trait]
+impl Source for FakeSource {
+    fn id(&self) -> &str {
+        self.name
+    }
+
+    fn fit(&self, req: &Request) -> Fit {
+        if req.link.starts_with(self.scheme) {
+            Fit::Generic
+        } else {
+            Fit::No
+        }
+    }
+
+    async fn probe(&self, _req: &Request, _lane: &dyn Lane) -> Result<Probe, SourceError> {
+        let plan = self.script.plan.lock().unwrap().clone();
+        if let Some(code) = plan.probe_error {
+            return Err(SourceError::Permanent(Failure::new(code)));
+        }
+        let items = if plan.no_items {
+            vec![]
+        } else {
+            vec![Item {
+                name: "a.bin".into(),
+                size: plan.size,
+                validator: plan.etag.map(|value| Validator {
+                    value: value.into(),
+                    strong: true,
+                }),
+                modified: None,
+                content_type: None,
+                digests: vec![],
+                mirrors: vec![],
+            }]
+        };
+        Ok(Probe {
+            items,
+            resumable: plan.resumable,
+        })
+    }
+
+    fn transfer(&self) -> Transfer<'_> {
+        Transfer::Ranged(self)
+    }
+}
+
+#[async_trait]
+impl RangedSource for FakeSource {
+    async fn open(
+        &self,
+        _req: &Request,
+        item: &Item,
+        range: Range<u64>,
+        _lane: &dyn Lane,
+    ) -> Result<Opened, SourceError> {
+        self.script.asked.lock().unwrap().push(range.clone());
+        let plan = self.script.plan.lock().unwrap().clone();
+        if plan.open_error.is_some() {
+            return Err(SourceError::Transient {
+                retry_after_secs: Some(7),
+            });
+        }
+        let start = if plan.from_start { 0 } else { range.start };
+        let limit = plan.after.map_or(u64::MAX, |(bytes, _)| bytes);
+        let end = range.end.min(range.start.saturating_add(limit));
+        let script = self.script.clone();
+        let chunks: Vec<Result<Bytes, SourceError>> = (start..end)
+            .step_by(16 * 1024)
+            .map(|from| {
+                let to = (from + 16 * 1024).min(end);
+                Ok(Bytes::from((from..to).map(byte).collect::<Vec<u8>>()))
+            })
+            .collect();
+        let ending: ByteStream = match plan.after {
+            Some((_, Ending::Cut)) => stream::iter(chunks)
+                .chain(stream::iter([Err(SourceError::Transient {
+                    retry_after_secs: None,
+                })]))
+                .boxed(),
+            Some((_, Ending::Hang)) => stream::iter(chunks).chain(stream::pending()).boxed(),
+            _ => stream::iter(chunks).boxed(),
+        };
+        let counted = ending.inspect(move |chunk| {
+            if let Ok(data) = chunk {
+                script.sent.fetch_add(data.len() as u64, Ordering::SeqCst);
+            }
+        });
+        Ok(Opened {
+            stream: counted.boxed(),
+            start,
+            size: item.size,
+            validator: item.validator.clone(),
+        })
+    }
+}
+
+/// A source that runs its own transfer: the core cannot ask it for ranges.
+struct OwnTransfer;
+
+#[async_trait]
+impl Source for OwnTransfer {
+    fn id(&self) -> &str {
+        "own"
+    }
+
+    fn fit(&self, req: &Request) -> Fit {
+        if req.link.starts_with("own") {
+            Fit::Generic
+        } else {
+            Fit::No
+        }
+    }
+
+    async fn probe(&self, _req: &Request, _lane: &dyn Lane) -> Result<Probe, SourceError> {
+        Ok(Probe {
+            items: vec![],
+            resumable: true,
+        })
+    }
+
+    fn transfer(&self) -> Transfer<'_> {
+        Transfer::Managed(self)
+    }
+}
+
+#[async_trait]
+impl ManagedSource for OwnTransfer {
+    async fn run(
+        &self,
+        _req: &Request,
+        _lanes: &dyn Lanes,
+        _cx: Managed<'_>,
+    ) -> Result<(), SourceError> {
+        Ok(())
+    }
+}
+
+struct FakeLane;
+
+#[async_trait]
+impl Lane for FakeLane {
+    fn id(&self) -> &str {
+        "fake"
+    }
+
+    async fn lookup(&self, _host: &str) -> Result<Option<Vec<std::net::IpAddr>>, LaneError> {
+        Ok(None)
+    }
+
+    async fn connect(&self, _to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+        Err(LaneError::Refused)
+    }
+}
+
+/// A module with these sources, and a lane when `lane` is set.
+struct Pack {
+    id: &'static str,
+    sources: Vec<Arc<dyn Source>>,
+    lane: bool,
+}
+
+#[async_trait]
+impl Module for Pack {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: self.id,
+            requires: &[],
+            capabilities: &[],
+            settings_schema: "{}",
+        }
+    }
+
+    async fn start(&self, _cx: Context) -> Result<Contributions, ModuleError> {
+        let mut adds = Contributions::default();
+        adds.sources.clone_from(&self.sources);
+        if self.lane {
+            adds.lanes.push(Arc::new(FakeLane));
+        }
+        Ok(adds)
+    }
+}
+
+/// Which modules the engine starts with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Setup {
+    /// One source for `fake://` and one lane.
+    Normal,
+    /// Two sources that fit `fake://` equally well.
+    Twins,
+    /// A source, and no lane.
+    NoLane,
+}
+
+fn modules(script: &Arc<Script>, parts: Setup) -> Vec<Arc<dyn xd_core::module::Module>> {
+    let fake = |name| -> Arc<dyn Source> {
+        Arc::new(FakeSource {
+            script: script.clone(),
+            scheme: "fake://",
+            name,
+        })
+    };
+    let own: Arc<dyn Source> = Arc::new(OwnTransfer);
+    let mut sources = vec![fake("fake"), own];
+    if parts == Setup::Twins {
+        sources.push(fake("twin"));
+    }
+    let module = Pack {
+        id: "fake",
+        sources,
+        lane: parts != Setup::NoLane,
+    };
+    vec![Arc::new(module)]
+}
+
+/// A running engine.
+pub struct Engine {
+    pub dir: TempDir,
+    pub script: Arc<Script>,
+    port: u16,
+    key: String,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<Result<(), StartError>>,
+}
+
+async fn free_port() -> u16 {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    socket.local_addr().unwrap().port()
+}
+
+impl Engine {
+    pub async fn start(script: &Arc<Script>) -> Self {
+        Self::start_in(tempfile::tempdir().unwrap(), script, Setup::Normal).await
+    }
+
+    pub async fn with(script: &Arc<Script>, parts: Setup) -> Self {
+        Self::start_in(tempfile::tempdir().unwrap(), script, parts).await
+    }
+
+    /// Starts in a folder that may hold the home folder of an engine that ended.
+    pub async fn start_in(dir: TempDir, script: &Arc<Script>, parts: Setup) -> Self {
+        let home = dir.path().join("home");
+        let port = free_port().await;
+        let (stop, rx) = watch::channel(false);
+        let options = Options {
+            home: home.clone(),
+            port,
+            open_browser: false,
+        };
+        let computer = Computer {
+            os: Arc::new(FakeOs::default()),
+            folder: dir.path().join("downloads"),
+        };
+        let all = modules(script, parts);
+        let task = tokio::spawn(serve(options, Stop(rx), all, computer));
+        let mut waited = 0;
+        while !std::fs::read_to_string(home.join("engine.json")).is_ok_and(|t| t.contains("pid")) {
+            assert!(waited < 500, "the engine did not start");
+            waited += 1;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let key = std::fs::read_to_string(home.join("engine.key")).unwrap();
+        Self {
+            dir,
+            script: script.clone(),
+            port,
+            key,
+            stop,
+            task,
+        }
+    }
+
+    /// Stops the engine and gives the folder back, so that another engine can start in it.
+    pub async fn end(self) -> TempDir {
+        self.stop.send(true).unwrap();
+        self.task.await.unwrap().unwrap();
+        self.dir
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.dir.path().join("downloads")
+    }
+
+    /// One call of the API with the key of this computer: the status and the body.
+    pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+        let text = body.map(Value::to_string).unwrap_or_default();
+        let request = format!(
+            "{method} /api/v1{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+             Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{text}",
+            self.key,
+            text.len()
+        );
+        let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        socket.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    /// Adds a download that starts at once; returns its id.
+    pub async fn add(&self, link: &str) -> String {
+        let body = json!({"url": link, "desired_state": "running"});
+        let (status, item) = self.call("POST", "/downloads", Some(&body)).await;
+        assert_eq!(status, 201, "{item}");
+        item["id"].as_str().unwrap().to_owned()
+    }
+
+    pub async fn item(&self, id: &str) -> Value {
+        self.call("GET", &format!("/downloads/{id}"), None).await.1
+    }
+
+    /// The wish of the user: `running` or `paused`.
+    pub async fn wish(&self, id: &str, wish: &str) -> (u16, Value) {
+        let body = json!({"desired_state": wish});
+        self.call("PATCH", &format!("/downloads/{id}"), Some(&body))
+            .await
+    }
+
+    /// Waits until the download has this state.
+    pub async fn until(&self, id: &str, state: &str) -> Value {
+        for _ in 0..1000 {
+            let item = self.item(id).await;
+            if item["state"] == state {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "the download did not become {state}: {}",
+            self.item(id).await
+        );
+    }
+
+    /// Waits until the source has sent this many bytes.
+    pub async fn sent(&self, bytes: u64) {
+        for _ in 0..1000 {
+            if self.script.sent.load(Ordering::SeqCst) >= bytes {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the source did not send {bytes} bytes");
+    }
+
+    /// An engine with a download of the link `fake://host/a.bin` that was paused after `bytes` bytes
+    /// were written. The source hangs after that many bytes, so the pause is what ends the transfer.
+    pub async fn paused_at(script: &Arc<Script>, bytes: u64) -> (Self, String) {
+        let engine = Self::start(script).await;
+        let id = engine.add("fake://host/a.bin").await;
+        engine.sent(bytes).await;
+        assert_eq!(engine.wish(&id, "paused").await.0, 200);
+        engine.until(&id, "paused").await;
+        (engine, id)
+    }
+
+    pub fn saved(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.folder().join(name)).unwrap()
+    }
+}
+
+/// The bytes of the fake file.
+pub fn content(size: u64) -> Vec<u8> {
+    (0..size).map(byte).collect()
+}

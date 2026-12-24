@@ -9,6 +9,7 @@
 mod convert;
 mod downloads;
 mod filter;
+mod health;
 mod local_auth;
 mod probes;
 mod problem;
@@ -28,6 +29,7 @@ use xd_api_kit::Routes;
 use xd_core::files::Files;
 use xd_core::module::Registry;
 
+pub use health::routes as health;
 pub use local_auth::{Access, LocalKey, guard, protect, write_key};
 pub use probes::Draft;
 pub use wire::ProbeAnswer;
@@ -39,7 +41,7 @@ const OWNER: &str = "local";
 /// Who adds a download through the API.
 const BY: &str = "user";
 /// The allowed folder every client may use; an empty `Target::root` means this one.
-const DEFAULT_ROOT: &str = "downloads";
+pub(crate) const DEFAULT_ROOT: &str = "downloads";
 
 /// What the routes share: where to find sources and lanes, the disk, and the drafts of the probes.
 pub struct App {

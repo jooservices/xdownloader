@@ -34,7 +34,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_engine_starts_with_the_direct_lane() {
-        let (cx, _settings) = crate::context(&Events(broadcast::channel(4).0));
+        let (cx, _settings) = crate::test_context(&Events(broadcast::channel(4).0));
         let registry = Registry::start(crate::modules(), cx).await;
         let lanes: Vec<_> = registry.adds().flat_map(|a| &a.lanes).collect();
         assert_eq!(lanes.len(), 1);

@@ -27,6 +27,9 @@ utoipa = "6"
 utoipa-axum = "0.3"
 sha2 = "0.10"
 xd-lane-direct = { version = "0.1.0", path = "../lanes/direct" }
+xd-platform-files = { path = "../platform/files" }
+xd-source-http = { path = "../sources/http" }
+futures-util = "0.3"
 
 [dev-dependencies]
 http-body-util = "0.1"

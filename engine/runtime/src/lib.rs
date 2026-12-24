@@ -1,12 +1,16 @@
 //! Assembly of the engine: the only place that names the modules.
+mod commands;
 mod direct;
 mod home;
 pub mod http;
 mod lock;
 mod log;
 pub mod store;
+mod transfer;
 mod unready;
+mod web;
 
+use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
@@ -17,9 +21,11 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::ApiState;
-use xd_core::control::Events;
 pub use xd_core::control::Stop;
+use xd_core::control::{Downloads, Events};
+use xd_core::files::Files;
 use xd_core::module::{Context, Module, Registry};
+use xd_platform_files::DiskFiles;
 use xd_platform_os::Os;
 use xd_store_kit::StoreError;
 
@@ -55,6 +61,8 @@ pub enum StartError {
     Store(StoreError),
     /// The key of the computer cannot be read or made.
     Key(io::Error),
+    /// The download folder cannot be made.
+    Folder(io::Error),
 }
 
 impl StartError {
@@ -79,6 +87,7 @@ impl std::fmt::Display for StartError {
             Self::PortTaken => write!(f, "no port from 17480 to {LAST_PORT} is free"),
             Self::Store(e) => write!(f, "the database cannot be used: {e}"),
             Self::Key(e) => write!(f, "the key of the computer cannot be used: {e}"),
+            Self::Folder(e) => write!(f, "the download folder cannot be made: {e}"),
         }
     }
 }
@@ -148,7 +157,7 @@ pub fn system_os() -> Box<dyn Os> {
 
 /// The modules of the engine; a new module is one line here.
 fn modules() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(direct::DirectModule)]
+    vec![Arc::new(direct::DirectModule), Arc::new(web::HttpModule)]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.
@@ -171,16 +180,56 @@ async fn bind(first: u16) -> Result<(TcpListener, u16), StartError> {
     Err(StartError::PortTaken)
 }
 
-fn context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
+fn context(
+    events: &Events,
+    downloads: Arc<dyn Downloads>,
+    files: Arc<dyn Files>,
+) -> (Context, watch::Sender<serde_json::Value>) {
     let (settings_tx, settings) = watch::channel(serde_json::Value::Null);
     let cx = Context {
         events: events.clone(),
-        downloads: Arc::new(unready::NoDownloads),
+        downloads,
         secrets: Arc::new(unready::NoSecrets),
-        files: Arc::new(unready::NoFiles),
+        files,
         settings,
     };
     (cx, settings_tx)
+}
+
+/// A context for the tests of the modules, which command no download and use no disk.
+#[cfg(test)]
+fn test_context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
+    let downloads = Arc::new(unready::stubs::NoDownloads);
+    context(events, downloads, Arc::new(unready::stubs::NoFiles))
+}
+
+/// The disk the engine may write to: the download folder, made when it is missing.
+fn disk(folder: &Path) -> Result<Arc<dyn Files>, StartError> {
+    std::fs::create_dir_all(folder).map_err(StartError::Folder)?;
+    let roots = BTreeMap::from([(http::DEFAULT_ROOT.to_owned(), folder.to_path_buf())]);
+    Ok(Arc::new(DiskFiles::new(roots)))
+}
+
+/// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
+/// were stored go on.
+async fn core(
+    all: Vec<Arc<dyn Module>>,
+    pool: xd_store_kit::Pool,
+    events: &Events,
+    folder: &Path,
+) -> Result<(Arc<RwLock<Registry>>, Context), StartError> {
+    let opened = store::SqliteDownloads::open(pool).await;
+    let store = Arc::new(opened.map_err(StartError::Store)?);
+    let files = disk(folder)?;
+    // The modules need the downloads to start, the downloads need the modules to find a source:
+    // the registry is made empty first and filled when the modules have started.
+    let registry = Arc::new(RwLock::new(Registry::default()));
+    let work = Arc::new(transfer::Transfer::new(registry.clone(), files.clone()));
+    let commands = Arc::new(commands::Commands::new(store, work, events.clone()));
+    let (cx, _settings) = context(events, commands.clone(), files);
+    *registry.write().await = Registry::start(all, cx.clone()).await;
+    commands.adopt_stored().await.map_err(StartError::Store)?;
+    Ok((registry, cx))
 }
 
 /// Runs the engine until `stop` fires: lock, database, modules, port, `engine.json`; on stop the
@@ -189,16 +238,32 @@ fn context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
 /// # Errors
 /// Why it could not start; see [`StartError`].
 pub async fn run(options: Options, stop: Stop) -> Result<(), StartError> {
-    serve(options, stop, modules(), Arc::from(system_os())).await
+    let computer = Computer {
+        os: Arc::from(system_os()),
+        folder: download_dir(Host::current(), &|name| std::env::var(name).ok()),
+    };
+    serve(options, stop, modules(), computer).await
 }
 
-/// [`run`] on the computer `os`, with these modules.
-async fn serve(
+/// What the engine finds on the computer it runs on.
+pub struct Computer {
+    /// Opens addresses and shows files.
+    pub os: Arc<dyn Os>,
+    /// The download folder: the only place the engine saves into; it is made when it is missing.
+    pub folder: PathBuf,
+}
+
+/// [`run`] on this computer, with these modules.
+///
+/// # Errors
+/// Why it could not start; see [`StartError`].
+pub async fn serve(
     options: Options,
     mut stop: Stop,
     all: Vec<Arc<dyn Module>>,
-    os: Arc<dyn Os>,
+    computer: Computer,
 ) -> Result<(), StartError> {
+    let Computer { os, folder } = computer;
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
     let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
@@ -206,16 +271,9 @@ async fn serve(
     let pool = xd_store_kit::open(&options.home.join("engine.db"))
         .await
         .map_err(StartError::Store)?;
-    // The tables of the downloads, their marks and the outbox. The core that saves into them is
-    // not built yet, so the engine only holds the store for now.
-    let _store = store::SqliteDownloads::open(pool.clone())
-        .await
-        .map_err(StartError::Store)?;
     let events = Events(broadcast::channel(256).0);
-    let (cx, _settings) = context(&events);
     let ids: Vec<_> = all.iter().map(|m| m.manifest().id).collect();
-    let registry = Arc::new(RwLock::new(Registry::start(all, cx.clone()).await));
-    let folder = download_dir(Host::current(), &|name| std::env::var(name).ok());
+    let (registry, cx) = core(all, pool.clone(), &events, &folder).await?;
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
     let state = ApiState {
         downloads: cx.downloads,
@@ -225,7 +283,7 @@ async fn serve(
     let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
     let (listener, port) = bind(options.port).await?;
     let access = Arc::new(http::Access::new(key, port));
-    let router = http::protect(router, access.clone());
+    let router = http::protect(router.merge(http::health()), access.clone());
     let engine = EngineFile {
         port,
         pid: std::process::id(),
@@ -274,6 +332,7 @@ mod tests {
         assert_eq!(StartError::Store(StoreError::Busy).exit_code(), 1);
         assert_eq!(StartError::PortTaken.exit_code(), 1);
         assert_eq!(StartError::Key(io::Error::other("x")).exit_code(), 1);
+        assert_eq!(StartError::Folder(io::Error::other("x")).exit_code(), 1);
     }
 
     #[test]
@@ -284,6 +343,7 @@ mod tests {
             (StartError::PortTaken, "17489"),
             (StartError::Store(StoreError::Busy), "store.busy"),
             (StartError::Key(io::Error::other("boom")), "boom"),
+            (StartError::Folder(io::Error::other("bang")), "bang"),
         ];
         for (error, part) in all {
             assert!(error.to_string().contains(part), "{error}");
@@ -371,7 +431,11 @@ mod tests {
             open_browser: false,
         };
         let all: Vec<Arc<dyn Module>> = vec![Arc::new(Probe(&STEPS))];
-        let engine = tokio::spawn(serve(options, Stop(rx), all, Arc::new(FakeOs::default())));
+        let computer = Computer {
+            os: Arc::new(FakeOs::default()),
+            folder: dir.path().join("downloads"),
+        };
+        let engine = tokio::spawn(serve(options, Stop(rx), all, computer));
         while EngineFile::read(dir.path()).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -421,7 +485,11 @@ mod tests {
                 port,
                 open_browser,
             };
-            let engine = tokio::spawn(serve(options, Stop(rx), vec![], os.clone()));
+            let computer = Computer {
+                os: os.clone(),
+                folder: dir.path().join("downloads"),
+            };
+            let engine = tokio::spawn(serve(options, Stop(rx), vec![], computer));
             while EngineFile::read(dir.path()).is_none() {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }

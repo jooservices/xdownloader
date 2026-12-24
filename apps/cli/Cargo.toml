@@ -22,8 +22,16 @@ tokio = { version = "1", features = ["rt", "net", "time", "macros", "signal"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "http1", "server"] }
+sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
+xd-test-kit = { path = "../../engine/kits/test-kit" }
+
+# The end-to-end test of the whole chain lives in tests/e2e, outside of the crates: it needs
+# the program `xdl`, so it is built here.
+[[test]]
+name = "first_file"
+path = "../../tests/e2e/first_file.rs"
 
 [lints]
 workspace = true
