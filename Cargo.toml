@@ -5,6 +5,7 @@ members = [
     "apps/daemon",
     "engine/core",
     "engine/features/automation",
+    "engine/features/assist",
     "engine/features/capture",
     "engine/features/schedule",
     "engine/features/insight",
