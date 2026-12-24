@@ -1,0 +1,78 @@
+state,signal,wish,goal,to,new_goal,effects,note
+held,Start,,,held,,Save,Only the wish changes to running
+held,Stop,,,paused,,Save Tell(Changed),
+held,Turn,,,held,,ignore,
+held,Hold,,,held,,Save Tell(Changed),The new code replaces the old one
+held,Clear,running,,queued,,Save Tell(Changed),
+held,Clear,paused,,paused,,Save Tell(Changed),
+held,Probed,,,held,,ignore,Late signal of an ended attempt
+held,Checkpoint,,,held,,ignore,Late signal of an ended attempt
+held,Drained,,,held,,ignore,Late signal of an ended attempt
+held,Finished,,,held,,ignore,Late signal of an ended attempt
+held,Failed,,,held,,ignore,Late signal of an ended attempt
+queued,Start,,,queued,,ignore,
+queued,Stop,,,paused,,Save Tell(Changed),
+queued,Turn,,,running,,Save Tell(Changed) Probe,A new attempt number
+queued,Hold,,,held,,Save Tell(Changed),
+queued,Clear,,,queued,,ignore,
+queued,Probed,,,queued,,ignore,Late signal of an ended attempt
+queued,Checkpoint,,,queued,,ignore,Late signal of an ended attempt
+queued,Drained,,,queued,,ignore,Late signal of an ended attempt
+queued,Finished,,,queued,,ignore,Late signal of an ended attempt
+queued,Failed,,,queued,,ignore,Late signal of an ended attempt
+running,Start,,none,running,,ignore,
+running,Start,,pause,running,restart,,Runs again when the workers have ended
+running,Start,,hold,running,restart,,Runs again when the workers have ended
+running,Start,,restart,running,restart,,Runs again when the workers have ended
+running,Stop,,,running,pause,StopWorkers,
+running,Turn,,,running,,ignore,
+running,Hold,,,running,hold,StopWorkers,Data stops at once
+running,Clear,,none,running,,ignore,
+running,Clear,running,hold,running,restart,,The reason is gone before the workers have ended
+running,Clear,paused,hold,running,pause,,
+running,Clear,,pause,running,pause,ignore,The user has decided after the hold
+running,Clear,,restart,running,restart,ignore,The user has decided after the hold
+running,Probed,,none,running,,Save OpenWorkers,
+running,Probed,,pause,running,pause,ignore,
+running,Probed,,hold,running,hold,ignore,
+running,Probed,,restart,running,restart,ignore,
+running,Checkpoint,,none,running,,Save,
+running,Checkpoint,,pause,running,pause,Save,
+running,Checkpoint,,hold,running,hold,Save,
+running,Checkpoint,,restart,running,restart,Save,
+running,Drained,,none,running,,ignore,
+running,Drained,,pause,paused,,Save Tell(Changed),
+running,Drained,,hold,held,,Save Tell(Changed),
+running,Drained,,restart,queued,,Save Tell(Changed),
+running,Finished,,,completed,,Publish Save Tell(Completed),Also when a goal is set: the file is complete
+running,Failed,,,failed,,StopWorkers Save Tell(Failed),
+paused,Start,,,queued,,Save Tell(Changed),
+paused,Stop,,,paused,,ignore,
+paused,Turn,,,paused,,ignore,
+paused,Hold,,,paused,,ignore,Asked again at the next start
+paused,Clear,,,paused,,ignore,
+paused,Probed,,,paused,,ignore,Late signal of an ended attempt
+paused,Checkpoint,,,paused,,ignore,Late signal of an ended attempt
+paused,Drained,,,paused,,ignore,Late signal of an ended attempt
+paused,Finished,,,paused,,ignore,Late signal of an ended attempt
+paused,Failed,,,paused,,ignore,Late signal of an ended attempt
+completed,Start,,,completed,,refuse download.completed,Download again makes a new download
+completed,Stop,,,completed,,ignore,
+completed,Turn,,,completed,,ignore,
+completed,Hold,,,completed,,ignore,
+completed,Clear,,,completed,,ignore,
+completed,Probed,,,completed,,ignore,Late signal of an ended attempt
+completed,Checkpoint,,,completed,,ignore,Late signal of an ended attempt
+completed,Drained,,,completed,,ignore,Late signal of an ended attempt
+completed,Finished,,,completed,,ignore,Late signal of an ended attempt
+completed,Failed,,,completed,,ignore,Late signal of an ended attempt
+failed,Start,,,queued,,Save Tell(Changed),The failure is cleared
+failed,Stop,,,failed,,ignore,
+failed,Turn,,,failed,,ignore,
+failed,Hold,,,failed,,ignore,
+failed,Clear,,,failed,,ignore,
+failed,Probed,,,failed,,ignore,Late signal of an ended attempt
+failed,Checkpoint,,,failed,,ignore,Late signal of an ended attempt
+failed,Drained,,,failed,,ignore,Late signal of an ended attempt
+failed,Finished,,,failed,,ignore,Late signal of an ended attempt
+failed,Failed,,,failed,,ignore,Late signal of an ended attempt
