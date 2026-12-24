@@ -1,0 +1,15 @@
+import type { Key } from "@xdownloader/design/i18n";
+
+export type Role = "admin" | "member" | "viewer";
+
+export type PageEntry = {
+  id: string;
+  path: string;
+  title: Key;
+  advanced: boolean;
+  capability?: string;
+  role?: Role;
+};
+
+// One list of pages. Each entry becomes one route (see routes.tsx).
+export const pages: PageEntry[] = [];

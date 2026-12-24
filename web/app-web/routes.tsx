@@ -1,0 +1,33 @@
+import { Navigate, useParams, type RouteObject } from "react-router";
+import { useText } from "@xdownloader/design/i18n";
+import { Detail, isTab } from "../views/detail/Detail.tsx";
+import { pages, type PageEntry } from "./pages.ts";
+
+export const HOME = "/downloads";
+
+function List() {
+  const t = useText();
+  return <p>{t("list.empty")}</p>;
+}
+
+function DetailRoute() {
+  const { id, tab } = useParams();
+  if (id === undefined || !isTab(tab)) {
+    return <Navigate to={HOME} replace />;
+  }
+  return <Detail id={id} tab={tab} />;
+}
+
+export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
+  return [
+    { path: HOME, element: <List /> },
+    { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },
+    { path: "/settings/:page", element: null },
+    { path: "/setup", element: null },
+    { path: "/sign-in", element: null },
+    ...entries.map((entry) => ({ path: entry.path, element: null })),
+    { path: "*", element: <Navigate to={HOME} replace /> },
+  ];
+}
+
+export const routes: RouteObject[] = buildRoutes(pages);

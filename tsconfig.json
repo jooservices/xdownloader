@@ -1,4 +1,9 @@
 {
   "files": [],
-  "references": [{ "path": "web/tools" }, { "path": "web/design" }, { "path": "web/api-client" }]
+  "references": [
+    { "path": "web/tools" },
+    { "path": "web/design" },
+    { "path": "web/api-client" },
+    { "path": "web/app-web" }
+  ]
 }
