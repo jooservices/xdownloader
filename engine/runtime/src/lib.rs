@@ -155,6 +155,28 @@ pub fn system_os() -> Box<dyn Os> {
     xd_platform_os::system()
 }
 
+/// Checks that an engine could start in `home`, without starting one: takes the lock, makes the
+/// key and opens the database. Everything is released when it returns.
+///
+/// # Errors
+/// The reason [`run`] would give, see [`StartError`]; `AlreadyRunning` when an engine runs.
+pub fn preflight(home: &Path) -> Result<(), StartError> {
+    let _lock = acquire(home)?;
+    http::write_key(home).map_err(StartError::Key)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(StartError::Key)?;
+    runtime.block_on(async {
+        let pool = xd_store_kit::open(&home.join("engine.db"))
+            .await
+            .map_err(StartError::Store)?;
+        xd_store_kit::prepare(&pool)
+            .await
+            .map_err(StartError::Store)
+    })
+}
+
 /// The modules of the engine; a new module is one line here.
 fn modules() -> Vec<Arc<dyn Module>> {
     vec![Arc::new(direct::DirectModule), Arc::new(web::HttpModule)]
@@ -361,6 +383,35 @@ mod tests {
         );
         os.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(open_browser(&os, 1).is_err());
+    }
+
+    #[test]
+    fn preflight_passes_on_a_good_home_and_refuses_a_running_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        preflight(dir.path()).unwrap();
+        assert!(dir.path().join("engine.db").is_file());
+        preflight(dir.path()).unwrap();
+        let held = acquire(dir.path()).unwrap();
+        assert!(matches!(
+            preflight(dir.path()),
+            Err(StartError::AlreadyRunning { port: 0 })
+        ));
+        drop(held);
+    }
+
+    #[test]
+    fn preflight_names_a_damaged_database() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("engine.db"), "only text, no database").unwrap();
+        let error = preflight(dir.path()).unwrap_err();
+        assert!(matches!(&error, StartError::Store(e) if e.code() == "store.damaged"));
+    }
+
+    #[test]
+    fn preflight_reports_a_key_that_cannot_be_made() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("engine.key")).unwrap();
+        assert!(matches!(preflight(dir.path()), Err(StartError::Key(_))));
     }
 
     #[test]
