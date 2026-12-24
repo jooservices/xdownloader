@@ -20,6 +20,7 @@ members = [
     "engine/platform/secrets",
     "engine/runtime",
     "engine/sources/http",
+    "engine/sources/s3",
     "engine/steps/checksum",
     "engine/steps/mux",
     "engine/steps/run",
