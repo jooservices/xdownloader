@@ -8,6 +8,7 @@
 # The limit applies to production code only: coverage-check measures the files of the workspace
 # that have a src folder in their path (*/src/*); tests/ folders, test doubles and the sources
 # of other packages are not measured. One rule for all, no per-file ignores.
+# Not in the pull-request CI and not a stage of .ai/project.json until the gap list is empty.
 # This is a counting fix; the limit stays 100%.
 # The same file runs on a developer machine and in CI. Exit 1 when a gap exists.
 set -euo pipefail
