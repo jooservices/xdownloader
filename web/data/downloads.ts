@@ -88,7 +88,7 @@ export function createListing(query: ListQuery) {
   return {
     at: (index: number) => items.get(index),
     indexOf: (id: string) => places.get(id),
-    loaded: () => [...items.values()].map((item) => item.id),
+    loaded: () => [...items].sort((a, b) => a[0] - b[0]).map(([, item]) => item.id),
     need,
     snapshot: () => now,
     watch(fn: () => void): () => void {

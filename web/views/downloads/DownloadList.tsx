@@ -2,16 +2,19 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Glyph } from "@xdownloader/blocks/Glyph.tsx";
 import { ListRow } from "@xdownloader/blocks/ListRow.tsx";
 import type { Fix, ListActions } from "@xdownloader/blocks/types.ts";
-import { useChanges, useConnection, useDownload, useDownloadList, useProgress, type Download, type DownloadList as Page } from "@xdownloader/data";
-import { useText } from "@xdownloader/design/i18n";
+import { allGoing, removeFiles, runOperation, undoOperation, useChanges, useConnection, useDownload, useDownloadList, useProgress, type Download, type DownloadList as Page, type Keep, type Ran, type Scope } from "@xdownloader/data";
+import { useLanguage, useText } from "@xdownloader/design/i18n";
 import { Message } from "@xdownloader/design/Message";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Empty, Ghosts, NoMatch, Offline, Unreadable } from "./ListStates.tsx";
 import {
   COLUMNS, DEFAULT_SORT, HEAD, HEAD_NARROW, LIST, NARROW, OVERSCAN, ROW, ROW_NARROW,
-  ariaSort, between, nextSort, picked,
+  ariaSort, commandOf, grouped, nextSort, problemOf, tickOf,
+  type Press,
 } from "./list-model.ts";
+import { RemoveDialog, UndoNotice } from "./RemoveDialog.tsx";
+import { useSelection, type Selection } from "./useSelection.ts";
 import "@xdownloader/blocks/list.css";
 import "./DownloadList.css";
 
@@ -29,10 +32,10 @@ function useNarrow(): boolean {
 type Place = { top: number; height: number };
 
 // Live data for one row: a change by an event, and the latest progress, wake only this row.
-function LiveRow(p: { item: Download; index: number; place: Place; selected: boolean; act: ListActions }) {
+function LiveRow(p: { item: Download; index: number; place: Place; selected: boolean; current: boolean; act: ListActions }) {
   const stored = useDownload(p.item.id) ?? p.item;
   const progress = useProgress(p.item.id);
-  return <ListRow item={stored} {...(progress ? { progress } : {})} index={p.index} selected={p.selected} top={p.place.top} height={p.place.height} act={p.act} />;
+  return <ListRow item={stored} {...(progress ? { progress } : {})} index={p.index} selected={p.selected} current={p.current} top={p.place.top} height={p.place.height} act={p.act} />;
 }
 
 function Waiting(p: { index: number; place: Place }) {
@@ -100,24 +103,6 @@ function useActions(list: Page, say: (code: string) => void, pick: (id: string, 
   }, [navigate, change, say, pick, list]);
 }
 
-function useSelection(list: Page) {
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  const last = useRef<string | undefined>(undefined);
-  const pick = useMemo(
-    () => (id: string, range: boolean) => {
-      const from = last.current === undefined ? undefined : list.indexOf(last.current);
-      const to = list.indexOf(id);
-      const ids = range && from !== undefined && to !== undefined ? between(from, to, (at) => list.at(at)?.id) : [];
-      setChosen((old) => picked(old, ids, id));
-      last.current = id;
-    },
-    [list],
-  );
-  const all = chosen.size === 0 ? false : chosen.size === list.loaded().length ? true : "some";
-  const selectAll = () => setChosen(all === true ? new Set() : new Set(list.loaded()));
-  return { chosen, pick, all: all as boolean | "some", selectAll };
-}
-
 function useWindow(list: Page, box: RefObject<HTMLDivElement | null>, narrow: boolean) {
   const head = narrow ? HEAD_NARROW : HEAD;
   const rows = useVirtualizer({
@@ -139,18 +124,97 @@ function useWindow(list: Page, box: RefObject<HTMLDivElement | null>, narrow: bo
   return { rows, items, head };
 }
 
-function Grid(p: { list: Page; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
+type Chosen = ReturnType<typeof useSelection>;
+type Undoable = { id: string; count: number; until: number };
+
+function scopeOf(s: Selection, filter: string): Scope | undefined {
+  if (s.all) {
+    return { filter };
+  }
+  if (s.ids.size > 0) {
+    return { ids: [...s.ids] };
+  }
+  return s.cursor === null ? undefined : { ids: [s.cursor] };
+}
+
+// P, Delete and the menu key: what the choice (or, with none, the row of the cursor) is asked to do.
+function useCommands(list: Page, chosen: Chosen, filter: string, say: (code: string) => void) {
+  const navigate = useNavigate();
+  const [removing, setRemoving] = useState<Scope>();
+  const [undo, setUndo] = useState<Undoable>();
+  const { selection, press } = chosen;
+  const report = useCallback(
+    (done: Ran) => {
+      const code = problemOf(done);
+      if (code !== undefined) {
+        say(code);
+      }
+    },
+    [say],
+  );
+  const scope = scopeOf(selection, filter);
+  const toggle = async (what: Scope) => report(await runOperation(allGoing("ids" in what ? what.ids : list.loaded()) ? "pause" : "resume", what));
+  const confirm = async (files: Keep) => {
+    const what = removing as Scope;
+    setRemoving(undefined);
+    const done = await removeFiles(what, files);
+    report(done);
+    if (done.kind === "done") {
+      press("escape", false);
+      done.undoUntil !== null && setUndo({ id: done.id, count: done.results.filter((item) => item.ok).length, until: done.undoUntil });
+    }
+  };
+  const back = async () => {
+    setUndo(undefined);
+    const saved = await undoOperation((undo as Undoable).id);
+    saved.kind === "failed" && say(saved.code);
+  };
+  const gone = useCallback(() => setUndo(undefined), []);
+  const run = (command: NonNullable<ReturnType<typeof commandOf>>, shift: boolean) => {
+    const asked = {
+      press: () => press((command as { key: Press }).key, shift),
+      toggle: () => scope !== undefined && void toggle(scope),
+      remove: () => scope !== undefined && setRemoving(scope),
+      menu: () => selection.cursor !== null && void navigate(`${LIST}/${selection.cursor}/menu`),
+    };
+    asked[command.kind]();
+  };
+  const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    const command = commandOf(e);
+    // A space on a box or a button is theirs.
+    if (command !== undefined && !(e.key === " " && e.target !== e.currentTarget)) {
+      e.preventDefault();
+      run(command, e.shiftKey);
+    }
+  };
+  return { onKey, removing, setRemoving, confirm, undo, back, gone };
+}
+
+function Foot(p: { total: number; chosen: Selection }) {
+  const t = useText();
+  const lang = useLanguage();
+  const count = grouped(p.chosen.all ? p.total : p.chosen.ids.size, lang);
+  const text = p.chosen.all ? t("list.all_chosen", { count }) : p.chosen.ids.size > 0 ? t("list.chosen", { count }) : t("list.files", { count: p.total });
+  return <footer className="list-foot num" aria-live="polite">{text}</footer>;
+}
+
+function Grid(p: { list: Page; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void }) {
   const box = useRef<HTMLDivElement>(null);
   const { list } = p;
-  const selection = useSelection(list);
+  const chosen = useSelection(list, p.byFilter);
+  const { selection } = chosen;
   const t = useText();
-  const act = useActions(list, p.say, selection.pick);
+  const act = useActions(list, p.say, chosen.click);
   const { rows, items, head } = useWindow(list, box, p.narrow);
+  const commands = useCommands(list, chosen, p.filter, p.say);
+  const at = list.indexOf(selection.cursor ?? "");
+  useEffect(() => void (at !== undefined && rows.scrollToIndex(at)), [rows, at]);
+  const tick = tickOf(selection.all, selection.ids.size, list.loaded().length);
   return (
     <>
-    <div className="list-scroll" ref={box} tabIndex={0} aria-label={t("list.label")}>
+    <div className="list-scroll" ref={box} tabIndex={0} aria-label={t("list.label")} onKeyDown={commands.onKey}>
       <div role="grid" aria-label={t("list.label")} aria-rowcount={list.total + 1} aria-multiselectable="true" className="list-grid">
-        <Head sort={p.sort} all={selection.all} setSort={p.setSort} selectAll={selection.selectAll} />
+        <Head sort={p.sort} all={tick} setSort={p.setSort} selectAll={() => chosen.press(tick === true ? "escape" : "all", false)} />
         <div role="rowgroup" style={{ height: rows.getTotalSize(), position: "relative" }}>
           {items.map((v) => {
             const item = list.at(v.index);
@@ -158,13 +222,17 @@ function Grid(p: { list: Page; narrow: boolean; sort: string; setSort(key: strin
             return item === undefined ? (
               <Waiting key={v.key} index={v.index} place={place} />
             ) : (
-              <LiveRow key={item.id} item={item} index={v.index} place={place} selected={selection.chosen.has(item.id)} act={act} />
+              <LiveRow key={item.id} item={item} index={v.index} place={place} selected={selection.all || selection.ids.has(item.id)} current={selection.cursor === item.id} act={act} />
             );
           })}
         </div>
       </div>
     </div>
-    <footer className="list-foot num">{t("list.files", { count: list.total })}</footer>
+    {commands.undo && <UndoNotice count={commands.undo.count} until={commands.undo.until} onUndo={() => void commands.back()} onGone={commands.gone} />}
+    <Foot total={list.total} chosen={selection} />
+    {commands.removing && (
+      <RemoveDialog count={"ids" in commands.removing ? commands.removing.ids.length : list.total} everything={"filter" in commands.removing} onConfirm={(files) => void commands.confirm(files)} onClose={() => commands.setRemoving(undefined)} />
+    )}
     </>
   );
 }
@@ -188,12 +256,12 @@ function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void): 
   return undefined;
 }
 
-function Body(p: { list: Page; filtered: boolean; add(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
+function Body(p: { list: Page; filtered: boolean; filter: string; byFilter: boolean; add(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
   const instead = insteadOf(p.list, useConnection(), p.filtered, p.add);
   if (instead !== undefined) {
     return <div className="list-state">{instead}</div>;
   }
-  return <Grid list={p.list} narrow={p.narrow} sort={p.sort} setSort={p.setSort} say={p.say} />;
+  return <Grid list={p.list} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} />;
 }
 
 /** V13: the downloads, 100 to a page, only the rows in view in the page. */
@@ -214,7 +282,7 @@ export function DownloadList(): JSX.Element {
           {t("list.change_failed", { code: failed })}
         </Message>
       )}
-      <Body list={list} filtered={q !== "" || filter !== ""} add={() => void navigate(`${LIST}/add`)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} />
+      <Body list={list} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} />
     </div>
   );
 }

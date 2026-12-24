@@ -1,6 +1,8 @@
 export { UNREACHABLE, WAIT_MS, useAdd, useProbe, useQueues, useRoots } from "./add.ts";
 export type { Added, NewDownload, Probe, Probing } from "./add.ts";
 export { useRowActions } from "./actions.ts";
+export { allGoing, removeFiles, runOperation, undoOperation } from "./operations.ts";
+export type { Item, Keep, Ran, Scope } from "./operations.ts";
 export type { Outcome, RowActions } from "./actions.ts";
 export { PAGE, BEFORE, createListing, useDownloadList } from "./downloads.ts";
 export type { DownloadList, ListQuery, Listing } from "./downloads.ts";

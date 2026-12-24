@@ -12,15 +12,15 @@ function actions(): ListActions {
   return { toggle: vi.fn(), pause: vi.fn(), resume: vi.fn(), fix: vi.fn(), saveHere: vi.fn(), menu: vi.fn() };
 }
 
-function tree(item: Download, o: { progress?: Progress; selected?: boolean; act?: ListActions } = {}) {
+function tree(item: Download, o: { progress?: Progress; selected?: boolean; current?: boolean; act?: ListActions } = {}) {
   return (
     <LanguageProvider language="vi">
-      <ListRow item={item} {...(o.progress ? { progress: o.progress } : {})} index={3} selected={o.selected ?? false} top={216} height={72} act={o.act ?? actions()} />
+      <ListRow item={item} {...(o.progress ? { progress: o.progress } : {})} index={3} selected={o.selected ?? false} {...(o.current ? { current: true } : {})} top={216} height={72} act={o.act ?? actions()} />
     </LanguageProvider>
   );
 }
 
-function row(item: Download, o: { progress?: Progress; selected?: boolean } = {}) {
+function row(item: Download, o: { progress?: Progress; selected?: boolean; current?: boolean } = {}) {
   const act = actions();
   return { act, ...render(tree(item, { ...o, act })) };
 }
@@ -109,6 +109,14 @@ it("the selected row is marked and its box is checked", () => {
   row(download(), { selected: true });
   expect(screen.getByRole("row")).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("checkbox")).toBeChecked();
+});
+
+it("the row the keyboard is on says so, the others do not", () => {
+  const { unmount } = row(download(), { current: true });
+  expect(screen.getByRole("row")).toHaveAttribute("aria-current", "true");
+  unmount();
+  row(download());
+  expect(screen.getByRole("row")).not.toHaveAttribute("aria-current");
 });
 
 it("the button of the status asks for the fix with the id of the row", async () => {

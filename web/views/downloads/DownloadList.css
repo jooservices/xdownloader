@@ -11,3 +11,4 @@
   .ghost, .list-ghost { grid-template-columns: 32px 1fr; height: 100px; }
   .ghost-bar { display: none; }
 }
+.list-undo { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--raised); font-size: 14px; }

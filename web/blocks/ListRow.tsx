@@ -15,6 +15,7 @@ type Props = {
   progress?: Progress;
   index: number;
   selected: boolean;
+  current?: boolean;
   top: number;
   height: number;
   act: ListActions;
@@ -90,6 +91,7 @@ export const ListRow = memo(function ListRow(p: Props) {
     <div
       role="row"
       className="list-row"
+      aria-current={p.current === true ? "true" : undefined}
       aria-rowindex={p.index + 2}
       aria-selected={p.selected}
       data-index={p.index}
