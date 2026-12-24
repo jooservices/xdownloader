@@ -24,7 +24,7 @@ use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError, Reg
 use xd_core::source::{
     Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError, Transfer,
 };
-use xd_runtime::http::{App, routes};
+use xd_runtime::http::{App, Channels, routes};
 
 /// The link a test uses to say what the fake source does.
 pub fn link(path: &str) -> String {
@@ -465,6 +465,10 @@ pub async fn rig() -> Rig {
 }
 
 pub async fn rig_with(parts: Parts) -> Rig {
+    rig_with_channels(parts, Channels::default()).await
+}
+
+pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
     let dir = TempDir::new().expect("temp dir");
     let pool = xd_store_kit::open(&dir.path().join("xd.db"))
         .await
@@ -489,7 +493,8 @@ pub async fn rig_with(parts: Parts) -> Rig {
     };
     let registry = Registry::start(vec![Arc::new(module)], cx).await;
     let folder = dir.path().join("Downloads");
-    let app = Arc::new(App::new(Arc::new(RwLock::new(registry)), files, &folder));
+    let app = App::new(Arc::new(RwLock::new(registry)), files, &folder);
+    let app = Arc::new(app.with_channels(channels));
     let state = ApiState {
         downloads: fake.clone(),
         pool,

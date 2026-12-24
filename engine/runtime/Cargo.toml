@@ -22,6 +22,7 @@ xd-core = { path = "../core" }
 xd-store-kit = { path = "../kits/store-kit" }
 xd-test-kit = { path = "../kits/test-kit" }
 rusqlite = "0.44"
+xd-platform-notify = { path = "../platform/notify" }
 xd-platform-os = { path = "../platform/os" }
 utoipa = "6"
 utoipa-axum = "0.3"

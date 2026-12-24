@@ -13,6 +13,7 @@ mod filter;
 mod health;
 mod listen;
 mod local_auth;
+mod notifications;
 mod probes;
 mod problem;
 mod start_code;
@@ -36,6 +37,7 @@ pub use health::routes as health;
 pub use listen::Listen;
 pub(crate) use listen::bind;
 pub use local_auth::{Access, LocalKey, guard, protect, write_key};
+pub use notifications::{Channel, Channels};
 pub use probes::Draft;
 pub use wire::ProbeAnswer;
 
@@ -54,6 +56,7 @@ pub struct App {
     files: Arc<dyn Files>,
     folder: String,
     drafts: Kept<Draft>,
+    channels: Channels,
 }
 
 impl App {
@@ -65,7 +68,15 @@ impl App {
             files,
             folder: crate::show(folder),
             drafts: Kept::new(DRAFT_LIFE),
+            channels: Channels::default(),
         }
+    }
+
+    /// The channels to the phone that are set up; the others answer `channel.off`.
+    #[must_use]
+    pub fn with_channels(mut self, channels: Channels) -> Self {
+        self.channels = channels;
+        self
     }
 
     /// What a probe found out, kept for ten minutes under its `draft`.
@@ -87,6 +98,7 @@ pub fn routes(app: Arc<App>) -> Routes {
             downloads::remove
         ))
         .routes(routes!(downloads::roots))
+        .routes(routes!(notifications::test))
         .layer(Extension(app));
     Routes {
         module: "downloads",

@@ -4756,6 +4756,7 @@ dependencies = [
  "xd-core",
  "xd-lane-direct",
  "xd-platform-files",
+ "xd-platform-notify",
  "xd-platform-os",
  "xd-source-http",
  "xd-store-kit",

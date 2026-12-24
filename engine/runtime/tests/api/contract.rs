@@ -25,6 +25,7 @@ async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_
         "/api/v1/downloads",
         "/api/v1/downloads/{id}",
         "/api/v1/storage/roots",
+        "/api/v1/notification-tests",
     ];
     for path in wanted {
         assert!(paths.contains_key(path), "{path}");
@@ -42,4 +43,5 @@ async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_
     );
     assert_eq!(methods("/api/v1/storage/roots"), ["get"]);
     assert_eq!(methods("/api/v1/probes"), ["post"]);
+    assert_eq!(methods("/api/v1/notification-tests"), ["post"]);
 }
