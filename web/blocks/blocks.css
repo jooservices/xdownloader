@@ -1,0 +1,10 @@
+.strip { position: relative; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.strip-piece { position: absolute; top: 0; bottom: 0; }
+.strip-pattern::after { content: ""; position: absolute; inset: 0; background-image: repeating-linear-gradient(45deg, var(--surface) 0 2px, var(--route-3) 2px 5px); }
+.strip-moving::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--route-1); animation: strip-move 1.2s linear infinite; }
+@keyframes strip-move { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .strip-moving::after { animation: none; left: 35%; } }
+.strip-legend { display: flex; gap: 12px; margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.strip-key { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.row-menu { display: flex; flex-direction: column; }
+.download-row { display: grid; grid-template-columns: auto auto 1fr auto; gap: 8px; align-items: center; }

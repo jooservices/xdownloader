@@ -7,5 +7,5 @@
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx"
   },
-  "include": ["MediaPlayer.tsx", "MediaPlayer.test.tsx", "test-setup.ts"]
+  "include": ["*.ts", "*.tsx"]
 }
