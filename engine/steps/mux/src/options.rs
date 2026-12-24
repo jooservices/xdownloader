@@ -38,16 +38,16 @@ pub struct MuxOptions {
     /// The codecs of the parts.
     #[serde(default)]
     pub codecs: Codecs,
-    /// A picture for the cover; filled by XDWL-345.
+    /// A picture for the cover. When the file is not there, the step leaves it out and logs `media.no_cover`.
     #[serde(default)]
     pub cover: Option<PathBuf>,
-    /// A file with metadata; filled by XDWL-345.
+    /// A file with metadata (FFMETADATA1), as [`metadata_file`](crate::metadata_file) makes it.
     #[serde(default)]
     pub metadata: Option<PathBuf>,
     /// The part to keep, in seconds; filled by XDWL-349.
     #[serde(default)]
     pub cut: Option<Range<f64>>,
-    /// Parts to leave out, in seconds; filled by XDWL-345.
+    /// Parts to leave out, in seconds.
     #[serde(default)]
     pub remove: Vec<Range<f64>>,
 }

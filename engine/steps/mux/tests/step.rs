@@ -1010,21 +1010,12 @@ async fn the_result_is_next_to_the_part_with_the_picture() {
 // ---- Options ----
 
 #[tokio::test]
-async fn everything_other_tickets_fill_is_accepted_and_changes_nothing_yet() {
+async fn cut_is_filled_by_another_ticket_and_changes_nothing_yet() {
     let rig = Rig::new(true);
     let video = rig.part("clip.video", &[]);
     let audio = rig.part("clip.audio", &[]);
-    let cover = rig.part("cover.jpg", &[]);
-    let options = json!({
-        "video": video,
-        "audio": audio,
-        "to": "mp4",
-        "codecs": { "video": "h264", "audio": "aac" },
-        "cover": cover,
-        "metadata": rig.path("meta.txt"),
-        "cut": { "start": 1.5, "end": 9.0 },
-        "remove": [{ "start": 2.0, "end": 3.0 }],
-    });
+    let mut options = join(&video, &audio, "mp4");
+    options["cut"] = json!({ "start": 1.5, "end": 9.0 });
 
     let done = rig
         .run(&rig.mux(), &[video.clone(), audio.clone()], options)
@@ -1071,6 +1062,25 @@ async fn options_that_do_not_fit_are_refused_before_anything_starts() {
 }
 
 #[tokio::test]
+async fn cover_and_metadata_without_a_full_path_are_refused() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &[]);
+    for key in ["cover", "metadata"] {
+        let mut options = json!({ "video": video, "to": "mp4" });
+        options[key] = json!("-meta.txt");
+
+        let error = rig
+            .run(&rig.mux(), slice::from_ref(&video), options)
+            .await
+            .unwrap_err();
+
+        assert_eq!(failure(&error), ("mux.not_started", false), "{key}");
+        assert_eq!(value(&error, "reason"), "relative", "{key}");
+    }
+    assert!(rig.calls().is_empty());
+}
+
+#[tokio::test]
 async fn parts_without_a_full_path_are_refused() {
     let rig = Rig::new(true);
     let good = rig.part("clip.audio", &[]);
@@ -1113,4 +1123,174 @@ fn the_id_and_the_schema_of_the_options_are_stable() {
         assert!(schema["properties"][key].is_object(), "{key}");
     }
     assert_eq!(schema["properties"]["to"]["enum"], json!(["mp4", "mkv"]));
+}
+
+// ---- XDWL-345: cover, metadata, chapters, parts left out ----
+
+fn with(mut options: Value, key: &str, value: Value) -> Value {
+    options[key] = value;
+    options
+}
+
+fn seen(rig: &Rig, name: &str) -> String {
+    fs::read_to_string(rig.path(&format!("{name}.seen"))).unwrap()
+}
+
+fn slashes(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[tokio::test]
+async fn the_metadata_file_and_the_cover_are_inputs_of_ffmpeg_ac1() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &[]);
+    let audio = rig.part("clip.audio", &[]);
+    let meta = rig.part("meta.txt", &[]);
+    let cover = rig.part("cover.jpg", &[]);
+    let options = with(join(&video, &audio, "mp4"), "metadata", json!(meta));
+    let options = with(options, "cover", json!(cover));
+
+    let done = rig
+        .run(&rig.mux(), &[video.clone(), audio.clone()], options)
+        .await
+        .unwrap();
+
+    assert_eq!(done, vec![rig.path("clip.mp4")]);
+    let call = &rig.calls()[0];
+    let has = |path: &Path| call.contains(&path.to_string_lossy().into_owned());
+    assert!(has(&meta) && has(&cover));
+    assert!(call.contains(&"-map_chapters".to_owned()));
+    assert!(rig.journal.entries("media.no_cover").is_empty());
+}
+
+#[tokio::test]
+async fn a_cover_that_answers_404_leaves_a_complete_video_and_a_log_entry_ac3() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &[]);
+    let audio = rig.part("clip.audio", &[]);
+    let options = with(
+        join(&video, &audio, "mp4"),
+        "cover",
+        json!(rig.path("cover.jpg")),
+    );
+
+    let done = rig
+        .run(&rig.mux(), &[video.clone(), audio.clone()], options)
+        .await
+        .unwrap();
+
+    assert_eq!(done, vec![rig.path("clip.mp4")]);
+    assert!(size(&rig.path("clip.mp4")) > 0);
+    let entries = rig.journal.entries("media.no_cover");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(rig.journal.downloads(), vec![DOWNLOAD.to_owned()]);
+    let call = &rig.calls()[0];
+    assert!(!call.iter().any(|arg| arg.contains("cover")), "{call:?}");
+    assert!(!call.contains(&"attached_pic".to_owned()));
+}
+
+#[tokio::test]
+async fn parts_that_are_cut_out_are_not_in_the_lists_ffmpeg_reads_ac2() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &[]);
+    let audio = rig.part("clip.audio", &[]);
+    let options = with(
+        join(&video, &audio, "mp4"),
+        "remove",
+        json!([{ "start": 10.0, "end": 20.0 }]),
+    );
+
+    let done = rig
+        .run(&rig.mux(), &[video.clone(), audio.clone()], options)
+        .await
+        .unwrap();
+
+    assert_eq!(done, vec![rig.path("clip.mp4")]);
+    for (kind, part) in [("video", &video), ("audio", &audio)] {
+        let part = slashes(part);
+        assert_eq!(
+            seen(&rig, &format!("clip.mp4.{kind}.concat")),
+            format!(
+                "ffconcat version 1.0\nfile '{part}'\ninpoint 0\noutpoint 10\nfile '{part}'\ninpoint 20\n"
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_part_cut_at_the_start_has_no_piece_before_it_and_a_quote_in_a_name_is_closed_ac2() {
+    let rig = Rig::new(true);
+    let video = rig.part("it's.video", &[]);
+    let options = json!({
+        "video": video,
+        "to": "mp4",
+        "remove": [{ "start": 0.0, "end": 5.5 }, { "start": 8.0, "end": 9.0 }],
+    });
+
+    rig.run(&rig.mux(), slice::from_ref(&video), options)
+        .await
+        .unwrap();
+
+    let part = slashes(&video).replace('\'', "'\\''");
+    assert_eq!(
+        seen(&rig, "it's.mp4.video.concat"),
+        format!(
+            "ffconcat version 1.0\nfile '{part}'\ninpoint 5.5\noutpoint 8\nfile '{part}'\ninpoint 9\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_lists_are_removed_when_the_run_has_ended_ac2() {
+    let rig = Rig::new(true);
+    let good = rig.part("good.video", &[]);
+    let bad = rig.part("bad.video", &["exit 1"]);
+    for (video, name) in [(&good, "good.mp4"), (&bad, "bad.mp4")] {
+        let options =
+            json!({ "video": video, "to": "mp4", "remove": [{ "start": 1.0, "end": 2.0 }] });
+
+        let _ = rig.run(&rig.mux(), slice::from_ref(video), options).await;
+
+        assert!(
+            !rig.path(&format!("{name}.video.concat")).exists(),
+            "{name}"
+        );
+    }
+    assert!(rig.path("good.mp4").exists());
+    assert!(!rig.path("bad.mp4").exists());
+}
+
+#[tokio::test]
+async fn names_of_lists_and_cover_do_not_reach_the_log_ac2() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &["leak"]);
+    let cover = rig.part("cover.jpg", &[]);
+    let options = json!({
+        "video": video, "to": "mp4", "cover": cover,
+        "remove": [{ "start": 1.0, "end": 2.0 }],
+    });
+    // The fake prints the names of its inputs: with the list that is its own name.
+    let _ = rig.run(&rig.mux(), slice::from_ref(&video), options).await;
+
+    // A leak of the fake reads `clip.video`, but the list is the input: no list is read as a directive.
+    for line in rig.journal.lines() {
+        assert!(!line.contains("concat"), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_written_is_a_disk_failure_and_nothing_is_started_ac2() {
+    let rig = Rig::new(true);
+    let video = rig.part("clip.video", &[]);
+    fs::create_dir(rig.path("clip.mp4.video.concat")).unwrap();
+    let options = json!({ "video": video, "to": "mp4", "remove": [{ "start": 1.0, "end": 2.0 }] });
+
+    let error = rig
+        .run(&rig.mux(), slice::from_ref(&video), options)
+        .await
+        .unwrap_err();
+
+    assert_eq!(failure(&error), ("disk.failed", false));
+    assert!(rig.calls().is_empty());
+    assert!(!rig.path("clip.mp4").exists());
 }

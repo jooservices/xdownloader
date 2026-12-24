@@ -1,7 +1,7 @@
 //! The step: asks for ffmpeg, joins the parts and keeps them when anything goes wrong.
 use crate::format::{Choice, choose};
 use crate::process::{self, How};
-use crate::{MuxOptions, arguments, name, private};
+use crate::{MuxOptions, arguments, cut, name, private};
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -29,8 +29,8 @@ const SCHEMA: &str = r#"{
       },
       "additionalProperties": false
     },
-    "cover": { "type": ["string", "null"], "description": "Filled by XDWL-345" },
-    "metadata": { "type": ["string", "null"], "description": "Filled by XDWL-345" },
+    "cover": { "type": ["string", "null"], "description": "Full path of a file; ffmpeg takes it as the cover" },
+    "metadata": { "type": ["string", "null"], "description": "Full path of a file of metadata (FFMETADATA1) with title and chapters" },
     "cut": {
       "type": ["object", "null"],
       "required": ["start", "end"],
@@ -44,7 +44,7 @@ const SCHEMA: &str = r#"{
         "required": ["start", "end"],
         "properties": { "start": { "type": "number" }, "end": { "type": "number" } }
       },
-      "description": "Seconds; filled by XDWL-345"
+      "description": "Seconds; parts to leave out"
     }
   },
   "additionalProperties": false
@@ -80,7 +80,8 @@ pub trait DownloadLog: Send + Sync {
 /// Failures: `tool.off` (`name`) when the user has not agreed to ffmpeg, `mux.failed` (`exit`, `-1`
 /// when there is no code or ffmpeg did not start), `mux.timeout` (`seconds`), `mux.stopped` when the
 /// engine ends while ffmpeg runs, `mux.not_started` (`reason`: `options` or `relative`),
-/// `file.no_free_name` and `disk.failed`. After a failure of ffmpeg its last 20 lines are in the log,
+/// `file.no_free_name` and `disk.failed`. A cover that is not there is left out and the log says
+/// `media.no_cover`. After a failure of ffmpeg its last 20 lines are in the log,
 /// each as an entry `mux.output` with the value `line`, and links, cookies and the names of the files
 /// are hidden. When MKV is taken in place of the MP4 the user chose, the log says
 /// `mux.container_changed` (`from`, `to`, `codec`).
@@ -128,8 +129,8 @@ impl Mux {
         }
     }
 
-    /// Runs ffmpeg once. When it does not end well, its words are in the log and the result, which
-    /// is unfinished and was made by this step, is removed.
+    /// Runs ffmpeg once with the lists it needs. The lists are removed afterwards, and when ffmpeg
+    /// does not end well the result, which is unfinished and was made by this step, is removed too.
     async fn join(
         &self,
         program: &Path,
@@ -137,22 +138,53 @@ impl Mux {
         out: &Path,
         cx: &mut StepContext<'_>,
     ) -> Result<(), StepError> {
+        let lists = cut::lists(options, out);
+        let verdict = match cut::write(&lists).await {
+            Ok(()) => self.start(program, options, out, &lists, cx).await,
+            Err(error) => Err(error),
+        };
+        cut::forget(&lists).await;
+        if verdict.is_err() {
+            let _ = tokio::fs::remove_file(out).await;
+        }
+        verdict
+    }
+
+    /// Starts ffmpeg. When it does not end well, its words are in the log.
+    async fn start(
+        &self,
+        program: &Path,
+        options: &MuxOptions,
+        out: &Path,
+        lists: &[(PathBuf, String)],
+        cx: &mut StepContext<'_>,
+    ) -> Result<(), StepError> {
         let args = arguments(options, out);
         let ended = process::run(program, &args, self.limit, &mut cx.stop).await;
         let verdict = judge(&ended.how, self.limit);
         if verdict.is_err() {
-            let files: Vec<&Path> = [
-                options.video.as_deref(),
-                options.audio.as_deref(),
-                Some(out),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
+            let mut files: Vec<&Path> = vec![out];
+            files.extend(lists.iter().map(|(path, _)| path.as_path()));
+            files.extend(options.video.as_deref());
+            files.extend(options.audio.as_deref());
+            files.extend(options.cover.as_deref());
+            files.extend(options.metadata.as_deref());
             self.report(&cx.download.id, &ended.tail, &files).await;
-            let _ = tokio::fs::remove_file(out).await;
         }
         verdict
+    }
+
+    /// A cover that is not there is left out: the video is complete without it, and the log says so.
+    async fn without_missing_cover(&self, download: &str, options: &mut MuxOptions) {
+        let Some(cover) = &options.cover else {
+            return;
+        };
+        if !tokio::fs::try_exists(cover).await.unwrap_or(false) {
+            options.cover = None;
+            self.log
+                .write(download, Failure::new("media.no_cover"))
+                .await;
+        }
     }
 }
 
@@ -172,23 +204,30 @@ impl Step for Mux {
         options: &serde_json::Value,
         mut cx: StepContext<'_>,
     ) -> Result<Vec<PathBuf>, StepError> {
-        let options = MuxOptions::deserialize(options).map_err(|_| not_started("options"))?;
-        let Some(part) = options.video.as_deref().or(options.audio.as_deref()) else {
+        let mut options = MuxOptions::deserialize(options).map_err(|_| not_started("options"))?;
+        let Some(part) = options.video.clone().or_else(|| options.audio.clone()) else {
             return Ok(files);
         };
         require_full_paths(&options)?;
         let program = self.ffmpeg(&cx.stop).await?;
+        self.without_missing_cover(&cx.download.id, &mut options)
+            .await;
         let choice = choose(&options);
-        let out = name::reserve(part, choice.format.extension()).await?;
+        let out = name::reserve(&part, choice.format.extension()).await?;
         self.tell(&cx.download.id, &choice).await;
         self.join(&program, &options, &out, &mut cx).await?;
         Ok(replace_parts(files, &options, out))
     }
 }
 
-/// ffmpeg reads a name that starts with a dash as an option, so every part has a full path.
+/// ffmpeg reads a name that starts with a dash as an option, so every part, cover and metadata file has a full path.
 fn require_full_paths(options: &MuxOptions) -> Result<(), StepError> {
-    let parts = [options.video.as_deref(), options.audio.as_deref()];
+    let parts = [
+        options.video.as_deref(),
+        options.audio.as_deref(),
+        options.cover.as_deref(),
+        options.metadata.as_deref(),
+    ];
     if parts.into_iter().flatten().all(Path::is_absolute) {
         Ok(())
     } else {

@@ -364,13 +364,206 @@ fn without_a_part_there_is_no_input_and_no_map() {
 }
 
 #[test]
-fn what_other_tickets_fill_does_not_change_the_arguments_yet() {
+fn cut_is_filled_by_another_ticket_and_does_not_change_the_arguments_yet() {
     let plain = parts(Container::Mp4, "h264", "aac");
     let mut filled = plain.clone();
-    filled.cover = Some(PathBuf::from("/in/cover.jpg"));
-    filled.metadata = Some(PathBuf::from("/in/meta.txt"));
     filled.cut = Some(1.0..2.0);
-    filled.remove = vec![3.0..4.0];
 
     assert_eq!(run(&filled), run(&plain));
+}
+
+// ---- XDWL-345: cover, metadata, parts left out ----
+
+const LOCAL: [&str; 2] = ["-protocol_whitelist", "file"];
+
+#[test]
+fn metadata_is_an_input_and_gives_the_metadata_and_the_chapters_ac1() {
+    let mut chosen = parts(Container::Mp4, "h264", "aac");
+    chosen.metadata = Some(PathBuf::from("/in/meta.txt"));
+
+    assert_eq!(
+        run(&chosen),
+        expected(&[
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/in/video",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/in/audio",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "ffmetadata",
+            "-i",
+            "/in/meta.txt",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a",
+            "-map_metadata",
+            "2",
+            "-map_chapters",
+            "2",
+            "-c",
+            "copy",
+            "-f",
+            "mp4",
+            "/out/clip.out",
+        ])
+    );
+}
+
+#[test]
+fn a_cover_is_the_picture_that_a_player_shows_ac3() {
+    let mut chosen = parts(Container::Mkv, "h264", "aac");
+    chosen.cover = Some(PathBuf::from("/in/cover.jpg"));
+
+    assert_eq!(
+        run(&chosen),
+        expected(&[
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/in/video",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/in/audio",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "/in/cover.jpg",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a",
+            "-map",
+            "2:v",
+            "-disposition:v:1",
+            "attached_pic",
+            "-c",
+            "copy",
+            "-f",
+            "matroska",
+            "/out/clip.out",
+        ])
+    );
+}
+
+#[test]
+fn metadata_and_cover_together_count_their_inputs_in_order() {
+    let mut chosen = options(
+        Some("/in/video"),
+        None,
+        Container::Mp4,
+        codecs(Some("h264"), None),
+    );
+    chosen.metadata = Some(PathBuf::from("/in/meta.txt"));
+    chosen.cover = Some(PathBuf::from("/in/cover.jpg"));
+
+    let args = run(&chosen);
+
+    assert!(has_pair(&args, "-map", "2:v"));
+    assert!(has_pair(&args, "-map_metadata", "1"));
+    assert!(has_pair(&args, "-map_chapters", "1"));
+    assert!(has_pair(&args, "-disposition:v:1", "attached_pic"));
+}
+
+#[test]
+fn a_cover_of_mp3_is_copied_and_the_sound_is_made() {
+    let mut chosen = options(
+        None,
+        Some("/in/audio"),
+        Container::Mp4,
+        codecs(None, Some("opus")),
+    );
+    chosen.cover = Some(PathBuf::from("/in/cover.jpg"));
+
+    let args = run(&chosen);
+
+    assert!(has_pair(&args, "-map", "1:v"));
+    assert!(has_pair(&args, "-disposition:v:0", "attached_pic"));
+    assert!(has_pair(&args, "-c:a", "libmp3lame"));
+    assert!(has_pair(&args, "-c:v", "copy"));
+}
+
+#[test]
+fn mp3_that_is_copied_needs_no_extra_codec_for_the_cover() {
+    let mut chosen = options(
+        None,
+        Some("/in/audio"),
+        Container::Mp4,
+        codecs(None, Some("mp3")),
+    );
+    chosen.cover = Some(PathBuf::from("/in/cover.jpg"));
+
+    let args = run(&chosen);
+
+    assert!(has_pair(&args, "-c", "copy"));
+    assert!(!args.iter().any(|arg| arg == "-c:v"));
+}
+
+#[test]
+fn parts_to_remove_are_read_through_their_lists_ac2() {
+    let mut chosen = parts(Container::Mp4, "h264", "aac");
+    chosen.remove = vec![10.0..20.0];
+
+    assert_eq!(
+        run(&chosen),
+        expected(&[
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            "/out/clip.out.video.concat",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            "/out/clip.out.audio.concat",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a",
+            "-c",
+            "copy",
+            "-f",
+            "mp4",
+            "/out/clip.out",
+        ])
+    );
+}
+
+#[test]
+fn a_part_that_is_absent_has_no_list() {
+    let mut chosen = options(
+        None,
+        Some("/in/audio"),
+        Container::Mp4,
+        codecs(None, Some("mp3")),
+    );
+    chosen.remove = vec![1.0..2.0];
+
+    let args = run(&chosen);
+
+    assert!(args.iter().any(|arg| arg == "/out/clip.out.audio.concat"));
+    assert!(!args.iter().any(|arg| arg.ends_with("video.concat")));
+}
+
+#[test]
+fn parts_that_are_empty_or_no_numbers_remove_nothing() {
+    let plain = parts(Container::Mp4, "h264", "aac");
+    let mut chosen = plain.clone();
+    chosen.remove = vec![5.0..5.0, 9.0..3.0, f64::NAN..4.0, 1.0..f64::NAN, -3.0..-1.0];
+
+    assert_eq!(run(&chosen), run(&plain));
+    assert_eq!(LOCAL.len(), 2);
 }
