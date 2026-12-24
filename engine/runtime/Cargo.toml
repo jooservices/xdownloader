@@ -20,6 +20,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "fs"] }
 xd-api-kit = { path = "../kits/api-kit" }
 xd-core = { path = "../core" }
+xd-feature-library = { path = "../features/library" }
 xd-store-kit = { path = "../kits/store-kit" }
 xd-test-kit = { path = "../kits/test-kit" }
 rusqlite = "0.44"

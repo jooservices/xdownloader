@@ -752,14 +752,11 @@ async fn the_total_of_a_long_list_counts_every_page() {
 async fn filters_without_a_module_and_bad_values_are_refused() {
     let rig = rig().await;
     let cases = [
-        ("filter=site:a.com", "filter", "site"),
-        ("filter=tag:x", "filter", "tag"),
-        ("filter=state:running,kind:video", "filter", "kind"),
-        ("filter=nonsense", "filter", "nonsense"),
-        ("filter=state:flying", "filter", "state"),
-        ("filter=:x", "filter", ""),
-        ("sort=place", "sort", "place"),
-        ("sort=-colour", "sort", "colour"),
+        ("filter=nonsense", "nonsense", "nonsense"),
+        ("filter=state:flying", "state", "state"),
+        ("filter=:x", "", ""),
+        ("sort=place", "place", "place"),
+        ("sort=-colour", "colour", "colour"),
         ("skip=-1", "skip", "skip"),
         ("skip=x", "skip", "skip"),
         ("limit=x", "limit", "limit"),
@@ -774,6 +771,59 @@ async fn filters_without_a_module_and_bad_values_are_refused() {
             "{query}"
         );
     }
+}
+
+#[tokio::test]
+async fn known_filters_are_passed_to_the_query() {
+    let rig = rig().await;
+    let answer = rig
+        .get("/api/v1/downloads?filter=site:a.com,state:running,queue:q,group:g,size_from:2,size_to:9,added_within:7d,duplicate:true")
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let query = rig.fake.last_query();
+    assert_eq!(query.queue.as_deref(), Some("q"));
+    assert_eq!(query.group.as_deref(), Some("g"));
+    assert_eq!(query.states, vec![State::Running]);
+    assert_eq!(
+        query.filter,
+        vec![
+            ("site".into(), "a.com".into()),
+            ("size_from".into(), "2".into()),
+            ("size_to".into(), "9".into()),
+            ("added_within".into(), "604800".into()),
+            ("duplicate".into(), "true".into()),
+        ]
+    );
+}
+
+// AC2
+#[tokio::test]
+async fn an_unknown_filter_field_is_refused_by_its_name() {
+    let rig = rig().await;
+    let answer = rig.get("/api/v1/downloads?filter=colour:red").await;
+    let values = answer.problem(422, "filter.invalid");
+    assert_eq!(values["field"], "colour");
+}
+
+#[tokio::test]
+async fn filters_without_backing_data_are_refused_by_name() {
+    let rig = rig().await;
+    for field in ["tag:x", "kind:video", "missing:true", "meaning:video"] {
+        let answer = rig.get(&format!("/api/v1/downloads?filter={field}")).await;
+        let values = answer.problem(422, "filter.invalid");
+        assert_eq!(values["name"], field.split(':').next().unwrap());
+    }
+}
+
+// AC1
+#[tokio::test]
+async fn ac1_search_without_accents_finds_a_vietnamese_download_name() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/placeholder.mp4", 1);
+    rig.fake.all.lock().unwrap()[0].name = "Bài giảng Giải tích 1.mp4".into();
+    let answer = rig.get("/api/v1/downloads?q=bai%20giang").await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body["items"][0]["id"], id);
 }
 
 #[tokio::test]

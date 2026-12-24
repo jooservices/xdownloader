@@ -229,9 +229,16 @@ impl Downloads for Fake {
     async fn list(&self, query: Query) -> Page {
         lock(&self.queries).push(query.clone());
         let all = lock(&self.all);
+        let search = query.search.as_deref().map(xd_feature_library::fold);
         let rows: Vec<Snapshot> = all
             .iter()
             .filter(|s| query.states.is_empty() || query.states.contains(&s.state))
+            .filter(|s| {
+                search.as_ref().is_none_or(|wanted| {
+                    xd_feature_library::fold(&format!("{} {}", s.name, s.request.site()))
+                        .contains(wanted)
+                })
+            })
             .cloned()
             .collect();
         let from = match &query.after {
@@ -511,7 +518,13 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
         pool,
         events,
     };
-    let (router, _) = assemble(vec![routes(app.clone())], state.clone());
+    let (router, _) = assemble(
+        vec![
+            routes(app.clone()),
+            xd_feature_library::saved_filter_routes(),
+        ],
+        state.clone(),
+    );
     Rig {
         router,
         fake,

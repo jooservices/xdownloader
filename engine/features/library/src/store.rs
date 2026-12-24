@@ -95,3 +95,76 @@ pub(crate) async fn delete(pool: &Pool, id: &str) -> Result<bool, StoreError> {
     })
     .await
 }
+
+pub(crate) async fn all_filters(
+    pool: &Pool,
+) -> Result<Vec<(String, String, String, bool)>, StoreError> {
+    pool.read(|db| {
+        let mut statement = db.prepare(
+            "SELECT id, name, filter, pinned FROM library_saved_filter WHERE owner = ?1 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(params![OWNER], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, i64>(3)? != 0))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(StoreError::from)
+    })
+    .await
+}
+
+pub(crate) async fn add_filter(
+    pool: &Pool,
+    id: &str,
+    name: &str,
+    filter: &str,
+    pinned: bool,
+) -> Result<(), StoreError> {
+    let (id, name, filter, pinned) = (
+        id.to_owned(),
+        name.to_owned(),
+        filter.to_owned(),
+        i64::from(pinned),
+    );
+    pool.write(move |tx| {
+        tx.execute(
+            "INSERT INTO library_saved_filter(id, owner, name, filter, pinned) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, OWNER, name, filter, pinned],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+pub(crate) async fn change_filter(
+    pool: &Pool,
+    id: &str,
+    name: Option<&str>,
+    filter: Option<&str>,
+    pinned: Option<bool>,
+) -> Result<bool, StoreError> {
+    let (id, name, filter, pinned) = (
+        id.to_owned(),
+        name.map(str::to_owned),
+        filter.map(str::to_owned),
+        pinned.map(i64::from),
+    );
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "UPDATE library_saved_filter SET name = COALESCE(?1, name), filter = COALESCE(?2, filter), pinned = COALESCE(?3, pinned) WHERE id = ?4 AND owner = ?5",
+            params![name, filter, pinned, id, OWNER],
+        )?;
+        Ok(changed > 0)
+    })
+    .await
+}
+
+pub(crate) async fn delete_filter(pool: &Pool, id: &str) -> Result<bool, StoreError> {
+    let id = id.to_owned();
+    pool.write(move |tx| {
+        let deleted = tx.execute(
+            "DELETE FROM library_saved_filter WHERE id = ?1 AND owner = ?2",
+            params![id, OWNER],
+        )?;
+        Ok(deleted > 0)
+    })
+    .await
+}

@@ -353,6 +353,7 @@ pub async fn serve(
     let (router, _) = xd_api_kit::assemble(
         vec![
             http::routes(app),
+            xd_feature_library::saved_filter_routes(),
             http::modules(Arc::new(modules)),
             http::backup_routes(&backups),
             http::status_routes(status),

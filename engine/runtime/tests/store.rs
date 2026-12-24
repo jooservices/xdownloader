@@ -112,6 +112,23 @@ async fn ac3_the_shared_suite_passes_on_a_file() {
     .await;
 }
 
+// AC1
+#[tokio::test]
+async fn ac1_accentless_search_finds_a_vietnamese_download_name() {
+    let (_dir, _pool, store) = fresh().await;
+    let mut item = download(1, 77);
+    item.name = "Bài giảng Giải tích 1.mp4".into();
+    store.save(&item, None, None).await.expect("save");
+    let found = store
+        .list(&Query {
+            search: Some("bai giang".into()),
+            ..Query::default()
+        })
+        .await
+        .expect("search");
+    assert_eq!(ids(&found), vec![id(1)]);
+}
+
 #[tokio::test]
 async fn a_download_with_everything_set_comes_back_the_same() {
     let (_dir, _pool, store) = fresh().await;
@@ -494,6 +511,15 @@ async fn opening_twice_keeps_the_data_and_the_tables_belong_to_the_core() {
     assert_eq!(second.load().await.expect("load").len(), 1);
     let foreign = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
                    AND name NOT LIKE 'core\\_%' ESCAPE '\\' AND name NOT LIKE 'kit\\_%' ESCAPE '\\' \
+                   AND name NOT LIKE 'library\\_%' ESCAPE '\\' \
                    AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
     assert_eq!(count(&pool, foreign).await, 0);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'library_search'"
+        )
+        .await,
+        1
+    );
 }
