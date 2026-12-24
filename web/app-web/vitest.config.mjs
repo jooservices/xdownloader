@@ -3,10 +3,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "jsdom",
+    setupFiles: ["./test-setup.ts"],
     include: ["*.test.{ts,tsx}"],
     coverage: {
       provider: "v8",
-      include: ["*.ts", "*.tsx", "../views/detail/Detail.tsx"],
+      allowExternal: true,
+      include: ["*.ts", "*.tsx", "../views/detail/Detail.tsx", "../views/detail/Properties.tsx", "../views/detail/PropertiesFields.tsx", "../views/detail/properties-model.ts"],
       exclude: ["*.test.*", "*.config.*"],
       reporter: ["text"],
       thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 },

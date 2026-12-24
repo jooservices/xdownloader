@@ -6,6 +6,8 @@
   "exports": {
     ".": "./theme.ts",
     "./i18n": "./i18n/index.ts",
+    "./kit": "./kit.tsx",
+    "./Message": "./Message.tsx",
     "./tokens.css": "./tokens.css"
   },
   "scripts": {
