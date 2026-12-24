@@ -19,6 +19,7 @@ members = [
     "engine/platform/secrets",
     "engine/runtime",
     "engine/sources/http",
+    "engine/steps/checksum",
     "engine/steps/mux",
     "engine/steps/run",
     "engine/steps/scan",

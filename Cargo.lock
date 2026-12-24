@@ -3308,6 +3308,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-step-checksum"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
 name = "xd-step-mux"
 version = "0.1.0"
 dependencies = [
