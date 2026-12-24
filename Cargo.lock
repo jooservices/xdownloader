@@ -3023,6 +3023,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-feature-library"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "http-body-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+ "xd-api-kit",
+ "xd-core",
+ "xd-net-kit",
+ "xd-store-kit",
+]
+
+[[package]]
 name = "xd-insight"
 version = "0.1.0"
 dependencies = [
