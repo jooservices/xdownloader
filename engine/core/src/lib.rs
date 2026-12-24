@@ -7,6 +7,8 @@ pub mod module;
 pub mod resume;
 pub mod source;
 pub mod step;
+pub mod supervisor;
+pub mod transition;
 pub mod writer;
 
 #[cfg(test)]
