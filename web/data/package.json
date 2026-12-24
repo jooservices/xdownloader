@@ -4,10 +4,21 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "node -e \"process.exit(0)\"",
-    "test": "vitest run --passWithNoTests"
+    "build": "tsc --build --noEmit",
+    "test": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@xdownloader/api-client": "0.1.0",
+    "react": "19.3.1"
   },
   "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.4",
+    "@vitest/coverage-v8": "5.1.2",
+    "jsdom": "31.3.0",
+    "react-dom": "19.3.1",
+    "@types/react-dom": "19.3.0",
     "vitest": "5.1.2"
   }
 }
