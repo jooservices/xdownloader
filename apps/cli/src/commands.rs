@@ -1,6 +1,8 @@
 //! The commands: each one sends requests to the Downloads API and prints the answer.
+use std::future::Future;
 use std::io::Write;
 use std::path::Path;
+use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use clap::ArgMatches;
@@ -129,9 +131,26 @@ fn show_progress(err: &mut dyn Write, item: &Item) {
     let _ = err.flush();
 }
 
+/// Sleeps for `time`, or ends with `Interrupted` when Ctrl-C comes first. The signal handler is
+/// installed the first time `stop` is polled, so a zero `time` installs it without waiting.
+async fn pause<S>(stop: &mut Pin<&mut S>, time: Duration) -> Result<(), CliError>
+where
+    S: Future<Output = std::io::Result<()>>,
+{
+    tokio::select! {
+        biased;
+        _ = stop.as_mut() => Err(CliError::Interrupted),
+        () = tokio::time::sleep(time) => Ok(()),
+    }
+}
+
 /// Waits until the download is complete (`Ok`) or failed, showing one line on stderr.
 async fn follow(client: &Client, id: &str, err: &mut dyn Write) -> Result<(), CliError> {
     let path = format!("/downloads/{}", encoded(id));
+    // Ctrl-C is caught from here on, before the first line is shown: a signal sent once that line
+    // is on screen must end the wait, not the process.
+    let mut stop = pin!(tokio::signal::ctrl_c());
+    pause(&mut stop, Duration::ZERO).await?;
     loop {
         let reply = client.send(Method::GET, &path, &[], None).await?;
         let item: Item = reply.read()?;
@@ -153,12 +172,9 @@ async fn follow(client: &Client, id: &str, err: &mut dyn Write) -> Result<(), Cl
             }
             _ => {}
         }
-        tokio::select! {
-            () = tokio::time::sleep(POLL) => {}
-            _ = tokio::signal::ctrl_c() => {
-                let _ = writeln!(err);
-                return Err(CliError::Interrupted);
-            }
+        if let Err(stopped) = pause(&mut stop, POLL).await {
+            let _ = writeln!(err);
+            return Err(stopped);
         }
     }
 }
