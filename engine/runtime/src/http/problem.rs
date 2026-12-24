@@ -1,104 +1,44 @@
-//! Every error leaves the engine as a Problem document.
-use std::collections::BTreeMap;
-
-use axum::Json;
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+//! The errors of these routes are the `Problem` of the API kit; this file names the ones that the
+//! approved file gives to the Downloads API.
+use axum::http::StatusCode;
+use xd_api_kit::Problem;
 use xd_core::control::ControlError;
 
-use super::wire::Problem;
-
-/// An error of a route: a status, a code with a dot, and its values.
-#[derive(Debug)]
-pub struct ApiError {
-    status: StatusCode,
-    code: String,
-    values: BTreeMap<String, String>,
+/// The link, or the body that carries it, is not usable. The error catalogue has no code for a
+/// damaged body, so this is also the answer to one.
+pub(super) fn invalid() -> Problem {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid")
 }
 
-impl ApiError {
-    pub(super) fn new(status: StatusCode, code: &str) -> Self {
-        Self {
-            status,
-            code: code.to_owned(),
-            values: BTreeMap::new(),
-        }
-    }
-
-    pub(super) fn with(mut self, key: &str, value: impl ToString) -> Self {
-        self.values.insert(key.to_owned(), value.to_string());
-        self
-    }
-
-    /// The link, or the body that carries it, is not usable.
-    pub(super) fn invalid() -> Self {
-        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid")
-    }
-
-    pub(super) fn missing() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "download.missing")
-    }
-
-    pub(super) fn not_allowed(reason: &str) -> Self {
-        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "folder.not_allowed").with("reason", reason)
-    }
-
-    pub(super) fn filter(field: &str, name: &str) -> Self {
-        Self::new(StatusCode::UNPROCESSABLE_ENTITY, "filter.invalid")
-            .with("field", field)
-            .with("name", name)
-    }
-
-    pub(super) fn revision_missing() -> Self {
-        Self::new(StatusCode::PRECONDITION_REQUIRED, "revision.missing")
-    }
-
-    pub(super) fn revision_old() -> Self {
-        Self::new(StatusCode::PRECONDITION_FAILED, "revision.old")
-    }
-
-    /// The failure a source reported, with its own code and values.
-    pub(super) fn failure(status: StatusCode, failure: &xd_core::control::Failure) -> Self {
-        Self {
-            status,
-            code: failure.code.clone(),
-            values: failure.values.clone(),
-        }
-    }
-
-    pub(super) fn unreachable() -> Self {
-        Self::new(StatusCode::BAD_GATEWAY, "source.unreachable")
-    }
+pub(super) fn missing() -> Problem {
+    Problem::new(StatusCode::NOT_FOUND, "download.missing")
 }
 
-impl From<ControlError> for ApiError {
-    fn from(error: ControlError) -> Self {
-        match error {
-            ControlError::NotFound => Self::missing(),
-            ControlError::NotResumable => Self::new(StatusCode::CONFLICT, "download.not_resumable"),
-            ControlError::Conflict { current } => Self::revision_old().with("current", current),
-            ControlError::Denied { code } => {
-                Self::new(StatusCode::FORBIDDEN, "gate.denied").with("code", code)
-            }
-        }
-    }
+pub(super) fn not_allowed(reason: &str) -> Problem {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "folder.not_allowed").with("reason", reason)
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let body = Problem {
-            kind: "about:blank",
-            status: self.status.as_u16(),
-            code: self.code,
-            values: self.values,
-            request_id: format!("req_{}", &crate::new_key()[..16]),
-        };
-        let mut response = (self.status, Json(body)).into_response();
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
-        response
+pub(super) fn filter(field: &str, name: &str) -> Problem {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "filter.invalid")
+        .with("field", field)
+        .with("name", name)
+}
+
+pub(super) fn unreachable() -> Problem {
+    Problem::new(StatusCode::BAD_GATEWAY, "source.unreachable")
+}
+
+/// What the core refused, as a problem.
+pub(super) fn control(error: ControlError) -> Problem {
+    match error {
+        ControlError::NotFound => missing(),
+        ControlError::NotResumable => Problem::new(StatusCode::CONFLICT, "download.not_resumable"),
+        ControlError::Conflict { current } => {
+            Problem::new(StatusCode::PRECONDITION_FAILED, "revision.old").with("current", current)
+        }
+        ControlError::Denied { code } => {
+            Problem::new(StatusCode::FORBIDDEN, "gate.denied").with("code", code)
+        }
     }
 }
 
@@ -119,15 +59,15 @@ mod tests {
             ),
         ];
         for (error, status, code) in cases {
-            let made = ApiError::from(error);
-            assert_eq!((made.status.as_u16(), made.code.as_str()), (status, code));
+            let made = control(error);
+            assert_eq!((made.status.as_u16(), made.code.as_ref()), (status, code));
         }
         assert_eq!(
-            ApiError::from(ControlError::Conflict { current: 7 }).values["current"],
+            control(ControlError::Conflict { current: 7 }).values["current"],
             "7"
         );
         assert_eq!(
-            ApiError::from(ControlError::Denied { code: "x.y".into() }).values["code"],
+            control(ControlError::Denied { code: "x.y".into() }).values["code"],
             "x.y"
         );
     }

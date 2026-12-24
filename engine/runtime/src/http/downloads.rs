@@ -7,20 +7,19 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Extension, Json};
 use bytes::Bytes;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use utoipa::IntoParams;
-use xd_api_kit::ApiState;
+use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag, once, scope};
 use xd_core::control::{ControlError, Downloads, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
 
 use super::convert::{check_names, download};
-use super::filter::ListQuery;
-use super::problem::ApiError;
-use super::support::{etag, if_match, parse};
-use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, Problem, Root};
-use super::{App, DEFAULT_ROOT};
+use super::filter::{ListQuery, core_limit};
+use super::problem::{control, invalid, missing, not_allowed};
+use super::support::parse;
+use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
+use super::{App, DEFAULT_ROOT, OWNER};
 
-/// The longest page the core gives; the total is counted in pages of this size.
-const LONGEST: u16 = 500;
 const PREFIX: &str = "/api/v1";
 
 fn shown(status: StatusCode, snapshot: &Snapshot) -> Response {
@@ -30,10 +29,10 @@ fn shown(status: StatusCode, snapshot: &Snapshot) -> Response {
 
 impl App {
     /// A folder and a name that stay inside an allowed folder, and a folder that is allowed.
-    async fn allow(&self, target: &Target) -> Result<(), ApiError> {
+    async fn allow(&self, target: &Target) -> Result<(), Problem> {
         check_names(target)?;
         if !target.root.is_empty() && self.files.free(&target.root).await.is_err() {
-            return Err(ApiError::not_allowed("root"));
+            return Err(not_allowed("root"));
         }
         Ok(())
     }
@@ -52,7 +51,7 @@ async fn total(downloads: &dyn Downloads, query: &Asked, page: &Page) -> u64 {
             .list(Asked {
                 skip: 0,
                 after: after.take(),
-                limit: LONGEST,
+                limit: core_limit(MAX_LIMIT),
                 ..query.clone()
             })
             .await;
@@ -71,13 +70,13 @@ async fn total(downloads: &dyn Downloads, query: &Asked, page: &Page) -> u64 {
     params(ListQuery),
     responses(
         (status = 200, description = "Done", body = DownloadPage),
-        (status = 422, description = "filter.invalid", body = Problem),
+        (status = 422, description = "filter.invalid", body = ProblemBody),
     ),
 )]
 pub(super) async fn list(
     State(api): State<ApiState>,
     Query(params): Query<ListQuery>,
-) -> Result<Json<DownloadPage>, ApiError> {
+) -> Result<Json<DownloadPage>, Problem> {
     let query = params.query()?;
     let page = api.downloads.list(query.clone()).await;
     let total = total(api.downloads.as_ref(), &query, &page).await;
@@ -88,7 +87,23 @@ pub(super) async fn list(
     }))
 }
 
-/// Adds a download. One `Idempotency-Key` makes one download.
+/// The download and its answer, without the key.
+async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Problem> {
+    let new: NewDownload = parse(body)?;
+    let draft = new.draft.clone();
+    let new = new.build()?;
+    app.allow(&new.target).await?;
+    let id = api.downloads.add(new).await.map_err(control)?;
+    draft.iter().for_each(|draft| {
+        app.drafts.take(draft);
+    });
+    let snapshot = api.downloads.get(&id).await.ok_or_else(missing)?;
+    let location = AppendHeaders([(header::LOCATION, format!("{PREFIX}/downloads/{id}"))]);
+    Ok((location, shown(StatusCode::CREATED, &snapshot)).into_response())
+}
+
+/// Adds a download. One `Idempotency-Key` makes one download; the same key with another body is
+/// 422 `idempotency.mismatch`.
 #[utoipa::path(
     post,
     path = "/downloads",
@@ -96,8 +111,8 @@ pub(super) async fn list(
     request_body = NewDownload,
     responses(
         (status = 201, description = "Created", body = Download),
-        (status = 403, description = "gate.denied", body = Problem),
-        (status = 422, description = "link.invalid, folder.not_allowed", body = Problem),
+        (status = 403, description = "gate.denied", body = ProblemBody),
+        (status = 422, description = "link.invalid, folder.not_allowed", body = ProblemBody),
     ),
 )]
 pub(super) async fn add(
@@ -105,21 +120,21 @@ pub(super) async fn add(
     Extension(app): Extension<Arc<App>>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Response, ApiError> {
-    let new: NewDownload = parse(&body)?;
-    let draft = new.draft.clone();
-    let new = new.build()?;
-    app.allow(&new.target).await?;
+) -> Response {
+    let run = async || {
+        let made = create(&api, &app, &body).await;
+        made.unwrap_or_else(IntoResponse::into_response)
+    };
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok());
-    let id = app.once.run(key, api.downloads.add(new)).await?;
-    draft.iter().for_each(|draft| {
-        app.drafts.take(draft);
-    });
-    let snapshot = api.downloads.get(&id).await.ok_or_else(ApiError::missing)?;
-    let location = AppendHeaders([(header::LOCATION, format!("{PREFIX}/downloads/{id}"))]);
-    Ok((location, shown(StatusCode::CREATED, &snapshot)).into_response())
+    match key {
+        Some(key) => {
+            let scope = scope(OWNER, "POST", &format!("{PREFIX}/downloads"));
+            once(&api.pool, &scope, key, Sha256::digest(&body).into(), run).await
+        }
+        None => run().await,
+    }
 }
 
 /// One download.
@@ -129,29 +144,24 @@ pub(super) async fn add(
     params(("id" = String, Path)),
     responses(
         (status = 200, description = "Done", body = Download),
-        (status = 404, description = "download.missing", body = Problem),
+        (status = 404, description = "download.missing", body = ProblemBody),
     ),
 )]
 pub(super) async fn get(
     State(api): State<ApiState>,
     Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    let snapshot = api.downloads.get(&id).await.ok_or_else(ApiError::missing)?;
+) -> Result<Response, Problem> {
+    let snapshot = api.downloads.get(&id).await.ok_or_else(missing)?;
     Ok(shown(StatusCode::OK, &snapshot))
 }
 
 /// The revision the client read must be the one that exists, unless only the wish changes.
-fn precondition(
-    read: Option<u64>,
-    change: &DownloadChange,
-    now: &Snapshot,
-) -> Result<(), ApiError> {
-    match read {
-        None if change.needs_revision() => Err(ApiError::revision_missing()),
-        Some(read) if read != now.revision => Err(ControlError::Conflict {
+fn precondition(read: IfMatch, change: &DownloadChange, now: &Snapshot) -> Result<(), Problem> {
+    match read.0 {
+        None if change.needs_revision() => read.required().map(drop),
+        Some(revision) if revision != now.revision => Err(control(ControlError::Conflict {
             current: now.revision,
-        }
-        .into()),
+        })),
         _ => Ok(()),
     }
 }
@@ -164,23 +174,22 @@ fn precondition(
     request_body = DownloadChange,
     responses(
         (status = 200, description = "Done", body = Download),
-        (status = 404, description = "download.missing", body = Problem),
-        (status = 409, description = "download.not_resumable", body = Problem),
-        (status = 412, description = "revision.old", body = Problem),
-        (status = 422, description = "folder.not_allowed", body = Problem),
-        (status = 428, description = "revision.missing", body = Problem),
+        (status = 404, description = "download.missing", body = ProblemBody),
+        (status = 409, description = "download.not_resumable", body = ProblemBody),
+        (status = 412, description = "revision.old", body = ProblemBody),
+        (status = 422, description = "folder.not_allowed", body = ProblemBody),
+        (status = 428, description = "revision.missing", body = ProblemBody),
     ),
 )]
 pub(super) async fn change(
     State(api): State<ApiState>,
     Extension(app): Extension<Arc<App>>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    read: IfMatch,
     body: Bytes,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Problem> {
     let change: DownloadChange = parse(&body)?;
-    let read = if_match(&headers)?;
-    let now = api.downloads.get(&id).await.ok_or_else(ApiError::missing)?;
+    let now = api.downloads.get(&id).await.ok_or_else(missing)?;
     precondition(read, &change, &now)?;
     let patch = change.patch(&now)?;
     if let Some(target) = patch.as_ref().and_then(|patch| patch.target.as_ref()) {
@@ -188,13 +197,16 @@ pub(super) async fn change(
     }
     let patched = patch.is_some();
     if let Some(patch) = patch {
-        api.downloads.patch(&id, patch, read).await?;
+        api.downloads
+            .patch(&id, patch, read.0)
+            .await
+            .map_err(control)?;
     }
     if let Some(wish) = change.desired_state {
-        let read = read.filter(|_| !patched);
-        api.downloads.set(&id, wish, read).await?;
+        let read = read.0.filter(|_| !patched);
+        api.downloads.set(&id, wish, read).await.map_err(control)?;
     }
-    let after = api.downloads.get(&id).await.ok_or_else(ApiError::missing)?;
+    let after = api.downloads.get(&id).await.ok_or_else(missing)?;
     Ok(shown(StatusCode::OK, &after))
 }
 
@@ -207,12 +219,12 @@ pub(super) struct RemoveQuery {
 }
 
 impl RemoveQuery {
-    fn removal(&self) -> Result<Option<Removal>, ApiError> {
+    fn removal(&self) -> Result<Option<Removal>, Problem> {
         match self.files.as_deref() {
             None => Ok(None),
             Some("trash") => Ok(Some(Removal::Trash)),
             Some("delete") => Ok(Some(Removal::Delete)),
-            Some(_) => Err(ApiError::invalid()),
+            Some(_) => Err(invalid()),
         }
     }
 }
@@ -227,19 +239,22 @@ impl RemoveQuery {
     params(("id" = String, Path), ("If-Match" = String, Header), RemoveQuery),
     responses(
         (status = 204, description = "Done"),
-        (status = 404, description = "download.missing", body = Problem),
-        (status = 412, description = "revision.old", body = Problem),
+        (status = 404, description = "download.missing", body = ProblemBody),
+        (status = 412, description = "revision.old", body = ProblemBody),
     ),
 )]
 pub(super) async fn remove(
     State(api): State<ApiState>,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    read: IfMatch,
     Query(query): Query<RemoveQuery>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<StatusCode, Problem> {
     let files = query.removal()?;
-    let read = if_match(&headers)?.ok_or_else(ApiError::revision_missing)?;
-    api.downloads.remove(&id, files, Some(read)).await?;
+    let read = read.required()?;
+    api.downloads
+        .remove(&id, files, Some(read))
+        .await
+        .map_err(control)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

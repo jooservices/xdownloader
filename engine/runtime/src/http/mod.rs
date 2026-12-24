@@ -24,10 +24,9 @@ use xd_core::files::Files;
 use xd_core::module::Registry;
 
 pub use probes::Draft;
-pub use problem::ApiError;
 pub use wire::ProbeAnswer;
 
-use support::{DRAFT_LIFE, Kept, Once};
+use support::{DRAFT_LIFE, Kept};
 
 /// The user of every download until users exist.
 const OWNER: &str = "local";
@@ -36,12 +35,11 @@ const BY: &str = "user";
 /// The allowed folder every client may use; an empty `Target::root` means this one.
 const DEFAULT_ROOT: &str = "downloads";
 
-/// What the routes share: where to find sources and lanes, the disk, and what is remembered for a while.
+/// What the routes share: where to find sources and lanes, the disk, and the drafts of the probes.
 pub struct App {
     registry: Arc<RwLock<Registry>>,
     files: Arc<dyn Files>,
     folder: String,
-    once: Once,
     drafts: Kept<Draft>,
 }
 
@@ -53,7 +51,6 @@ impl App {
             registry,
             files,
             folder: crate::show(folder),
-            once: Once::default(),
             drafts: Kept::new(DRAFT_LIFE),
         }
     }

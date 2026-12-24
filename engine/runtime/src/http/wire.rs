@@ -42,9 +42,10 @@ where
     T::deserialize(de).map(Some)
 }
 
-/// What every error looks like.
+/// What every error looks like. The kit writes it; this is its description.
 #[derive(Serialize, ToSchema)]
-pub struct Problem {
+#[schema(as = Problem)]
+pub struct ProblemBody {
     #[serde(rename = "type")]
     #[schema(schema_with = any_value)]
     pub kind: &'static str,

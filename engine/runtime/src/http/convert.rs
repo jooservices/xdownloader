@@ -13,49 +13,50 @@ use serde_json::{Value, json};
 use xd_core::control::{self, New, Patch, Snapshot};
 use xd_core::source::Request;
 
-use super::problem::ApiError;
+use super::problem::{invalid, not_allowed};
 use super::time::rfc3339;
 use super::wire::{
     Download, DownloadChange, Extras, Failure, Header, NewDownload, Plan, ProbeIn, Target,
 };
 use super::{BY, OWNER};
+use xd_api_kit::Problem;
 
 /// Where the API keeps its choices in `Request::options`.
 const OPTIONS: &str = "downloads";
 
-fn check_url(url: &str) -> Result<(), ApiError> {
-    let uri: Uri = url.parse().map_err(|_| ApiError::invalid())?;
+fn check_url(url: &str) -> Result<(), Problem> {
+    let uri: Uri = url.parse().map_err(|_| invalid())?;
     if uri.scheme().is_some() && uri.host().is_some_and(|host| !host.is_empty()) {
         Ok(())
     } else {
-        Err(ApiError::invalid())
+        Err(invalid())
     }
 }
 
-fn method(text: Option<&str>) -> Result<String, ApiError> {
+fn method(text: Option<&str>) -> Result<String, Problem> {
     let upper = text.unwrap_or("GET").to_ascii_uppercase();
     Method::from_bytes(upper.as_bytes())
         .map(|method| method.as_str().to_owned())
-        .map_err(|_| ApiError::invalid())
+        .map_err(|_| invalid())
 }
 
-fn pairs(headers: &[Header]) -> Result<Vec<(String, String)>, ApiError> {
+fn pairs(headers: &[Header]) -> Result<Vec<(String, String)>, Problem> {
     headers
         .iter()
         .map(|header| {
-            HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| ApiError::invalid())?;
-            HeaderValue::from_str(&header.value).map_err(|_| ApiError::invalid())?;
+            HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| invalid())?;
+            HeaderValue::from_str(&header.value).map_err(|_| invalid())?;
             Ok((header.name.clone(), header.value.clone()))
         })
         .collect()
 }
 
-fn body(text: Option<&str>) -> Result<Option<Bytes>, ApiError> {
+fn body(text: Option<&str>) -> Result<Option<Bytes>, Problem> {
     text.map(|text| {
         STANDARD
             .decode(text)
             .map(Bytes::from)
-            .map_err(|_| ApiError::invalid())
+            .map_err(|_| invalid())
     })
     .transpose()
 }
@@ -72,7 +73,7 @@ pub(super) struct Link<'a> {
 
 impl Link<'_> {
     /// The request for a source; the user chose the address.
-    pub(super) fn request(&self) -> Result<Request, ApiError> {
+    pub(super) fn request(&self) -> Result<Request, Problem> {
         check_url(self.url)?;
         Ok(Request {
             link: self.url.to_owned(),
@@ -120,7 +121,7 @@ pub(super) fn extras_of(request: &Request) -> Extras {
 }
 
 /// Puts extras into the request: headers and credential are the request's own, the rest is kept in the options.
-fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), ApiError> {
+fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), Problem> {
     request.headers = pairs(&extras.headers)?;
     request.credential.clone_from(&extras.credential);
     let mut rest = extras.clone();
@@ -134,9 +135,9 @@ fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), ApiError> 
     Ok(())
 }
 
-fn core_plan(plan: &Plan) -> Result<control::Plan, ApiError> {
+fn core_plan(plan: &Plan) -> Result<control::Plan, Problem> {
     if !(-1..=1).contains(&plan.priority) {
-        return Err(ApiError::invalid());
+        return Err(invalid());
     }
     Ok(control::Plan {
         connections: plan.connections,
@@ -172,27 +173,27 @@ fn wire_target(target: &control::Target) -> Target {
 }
 
 /// A folder and a name that cannot leave the allowed folder; the roots are asked of the disk.
-pub(super) fn check_names(target: &control::Target) -> Result<(), ApiError> {
+pub(super) fn check_names(target: &control::Target) -> Result<(), Problem> {
     let folder = &target.folder;
     let outside = folder.starts_with('/')
         || folder.contains(['\\', ':'])
         || folder.split('/').any(|part| part == "..");
     if outside {
-        return Err(ApiError::not_allowed("outside"));
+        return Err(not_allowed("outside"));
     }
     let bad_name = target
         .name
         .as_ref()
         .is_some_and(|name| name.contains(['/', '\\']) || name == "..");
     if bad_name {
-        return Err(ApiError::not_allowed("name"));
+        return Err(not_allowed("name"));
     }
     Ok(())
 }
 
 impl NewDownload {
     /// The download for the core.
-    pub(super) fn build(self) -> Result<New, ApiError> {
+    pub(super) fn build(self) -> Result<New, Problem> {
         let link = Link {
             url: &self.url,
             method: self.method.as_deref(),
@@ -232,18 +233,18 @@ impl NewDownload {
 fn merged<T: Serialize + DeserializeOwned>(
     current: &T,
     change: Option<&Value>,
-) -> Result<Option<T>, ApiError> {
+) -> Result<Option<T>, Problem> {
     let Some(change) = change else {
         return Ok(None);
     };
-    let over = change.as_object().ok_or_else(ApiError::invalid)?;
+    let over = change.as_object().ok_or_else(invalid)?;
     let mut base = json!(current);
     base.as_object_mut()
         .into_iter()
         .for_each(|fields| fields.extend(over.clone()));
     serde_json::from_value(base)
         .map(Some)
-        .map_err(|_| ApiError::invalid())
+        .map_err(|_| invalid())
 }
 
 impl DownloadChange {
@@ -261,7 +262,7 @@ impl DownloadChange {
             || self.page_url.is_some()
     }
 
-    fn request(&self, current: &Request) -> Result<Option<Request>, ApiError> {
+    fn request(&self, current: &Request) -> Result<Option<Request>, Problem> {
         let touched = self.url.is_some()
             || self.headers.is_some()
             || self.page_url.is_some()
@@ -288,7 +289,7 @@ impl DownloadChange {
 
     /// What to change in the core; `None` when the core has nothing to do. Tags, note and `urgent`
     /// wait for the modules that store them.
-    pub(super) fn patch(&self, now: &Snapshot) -> Result<Option<Patch>, ApiError> {
+    pub(super) fn patch(&self, now: &Snapshot) -> Result<Option<Patch>, Problem> {
         let plan = merged(&wire_plan(&now.plan), self.plan.as_ref())?;
         let target = merged(&wire_target(&now.target), self.target.as_ref())?;
         let patch = Patch {

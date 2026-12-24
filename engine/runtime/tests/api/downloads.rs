@@ -61,7 +61,19 @@ async fn the_same_key_adds_one_download() {
         .await;
     assert_eq!((first.status.as_u16(), again.status.as_u16()), (201, 201));
     assert_eq!(first.body["id"], again.body["id"]);
+    assert_eq!(again.header("etag"), "\"1\"");
+    assert_eq!(again.header("location"), first.header("location"));
     assert_eq!(rig.fake.all.lock().unwrap().len(), 1);
+    let other_body = json!({ "url": link("/b.bin") });
+    let mismatch = rig
+        .send(
+            Method::POST,
+            DOWNLOADS,
+            &[("idempotency-key", "same")],
+            &other_body,
+        )
+        .await;
+    mismatch.problem(422, "idempotency.mismatch");
     let other = rig
         .send(
             Method::POST,
@@ -83,30 +95,6 @@ async fn without_a_key_every_post_adds() {
     );
     assert_ne!(one.body["id"], two.body["id"]);
     assert_eq!(rig.fake.all.lock().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn an_old_key_is_forgotten_after_a_day() {
-    let rig = rig().await;
-    tokio::time::pause();
-    let body = json!({ "url": link("/a.bin") });
-    let key = [("idempotency-key", "old")];
-    let first = rig.send(Method::POST, DOWNLOADS, &key, &body).await;
-    tokio::time::advance(std::time::Duration::from_secs(24 * 3600 + 1)).await;
-    let later = rig.send(Method::POST, DOWNLOADS, &key, &body).await;
-    assert_ne!(first.body["id"], later.body["id"]);
-}
-
-#[tokio::test]
-async fn a_key_of_a_removed_download_gives_404() {
-    let rig = rig().await;
-    let body = json!({ "url": link("/a.bin") });
-    let key = [("idempotency-key", "gone")];
-    let first = rig.send(Method::POST, DOWNLOADS, &key, &body).await;
-    rig.fake.all.lock().unwrap().clear();
-    let again = rig.send(Method::POST, DOWNLOADS, &key, &body).await;
-    assert_eq!(first.status, 201);
-    again.problem(404, "download.missing");
 }
 
 #[tokio::test]
@@ -423,34 +411,18 @@ async fn the_second_client_with_an_old_etag_gets_412() {
 }
 
 #[tokio::test]
-async fn a_revision_is_read_in_every_form_and_a_wrong_one_never_matches() {
+async fn only_a_quoted_whole_number_is_a_revision() {
     let rig = rig().await;
     let id = rig.fake.seed("/a.bin", 3);
     let change = json!({ "plan": { "priority": 1 } });
-    for bad in ["*", "abc", "\"\"", "W/\"x\""] {
+    for bad in ["*", "abc", "\"\"", "W/\"3\"", "3"] {
         rig.patch(&id, Some(bad), &change)
             .await
-            .problem(412, "revision.old");
+            .problem(428, "revision.missing");
     }
-    let weak = rig.patch(&id, Some("W/\"3\""), &change).await;
-    assert_eq!(weak.status, 200);
-    let plain = rig
-        .patch(&id, Some("4"), &json!({ "plan": { "priority": 0 } }))
-        .await;
-    assert_eq!(plain.header("etag"), "\"5\"");
-    let raw = axum::http::Request::builder()
-        .method(Method::PATCH)
-        .uri(format!("{DOWNLOADS}/{id}"))
-        .header(
-            "if-match",
-            axum::http::HeaderValue::from_bytes(&[0xe9]).unwrap(),
-        )
-        .body(axum::body::Body::from("{}"))
-        .unwrap();
-    let response = tower::ServiceExt::oneshot(rig.router.clone(), raw)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 412);
+    assert_eq!(rig.fake.snapshot(&id).revision, 3);
+    let good = rig.patch(&id, Some("\"3\""), &change).await;
+    assert_eq!(good.header("etag"), "\"4\"");
 }
 
 #[tokio::test]
@@ -711,7 +683,7 @@ async fn the_list_has_good_defaults_and_every_sort() {
     );
     assert_eq!(
         (query.limit, query.skip, query.search.clone()),
-        (0, 0, None)
+        (100, 0, None)
     );
     assert!(query.states.is_empty());
     for (text, by, down) in [
@@ -790,8 +762,6 @@ async fn filters_without_a_module_and_bad_values_are_refused() {
         ("sort=-colour", "sort", "colour"),
         ("skip=-1", "skip", "skip"),
         ("skip=x", "skip", "skip"),
-        ("limit=0", "limit", "limit"),
-        ("limit=501", "limit", "limit"),
         ("limit=x", "limit", "limit"),
         ("cursor=3&skip=1", "skip", "skip"),
     ];
@@ -885,11 +855,11 @@ async fn a_key_does_not_remember_a_download_that_was_refused() {
 }
 
 #[tokio::test]
-async fn removing_with_a_damaged_revision_is_refused() {
+async fn removing_with_a_damaged_revision_is_the_same_as_none() {
     let rig = rig().await;
     let id = rig.fake.seed("/a.bin", 1);
     let answer = rig.delete(&format!("{DOWNLOADS}/{id}"), Some("abc")).await;
-    answer.problem(412, "revision.old");
+    answer.problem(428, "revision.missing");
 }
 
 #[tokio::test]
@@ -902,4 +872,20 @@ async fn a_new_link_alone_leaves_the_extras_as_they_are() {
     assert_eq!(answer.status, 200, "{}", answer.body);
     assert_eq!(answer.body["url"], link("/b.bin"));
     assert_eq!(answer.body["extras"]["browser_like"], true);
+}
+
+#[tokio::test]
+async fn a_limit_is_kept_between_one_and_five_hundred() {
+    let rig = rig().await;
+    for (text, kept) in [("0", 1), ("1", 1), ("250", 250), ("501", 500), ("", 100)] {
+        rig.get(&format!("{DOWNLOADS}?limit={text}")).await;
+        assert_eq!(rig.fake.last_query().limit, kept, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_is_gone_before_the_answer_is_a_404() {
+    let rig = rig().await;
+    let answer = rig.post(DOWNLOADS, &json!({ "url": link("/ghost") })).await;
+    answer.problem(404, "download.missing");
 }

@@ -3,10 +3,8 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 use xd_core::control::{Query, Sort, SortBy, State};
 
-use super::problem::ApiError;
-
-/// The longest page the core gives.
-const LONGEST: u16 = 500;
+use super::problem::filter;
+use xd_api_kit::Problem;
 
 /// The parameters as they arrive; every one is text, so a wrong value is a Problem and not a rejection.
 #[derive(Deserialize, IntoParams)]
@@ -25,6 +23,11 @@ pub(super) struct ListQuery {
     /// 1 to 500.
     #[param(value_type = Option<u16>)]
     limit: Option<String>,
+}
+
+/// A limit of the API kit as the limit of the core; both are at most 500.
+pub(super) fn core_limit(limit: usize) -> u16 {
+    u16::try_from(limit).unwrap_or(0)
 }
 
 /// A value that was given and is not empty.
@@ -46,21 +49,21 @@ fn state_of(name: &str) -> Option<State> {
 }
 
 /// `state:running|failed,state:paused`; every other filter belongs to a module that stores its field.
-fn states(text: &str) -> Result<Vec<State>, ApiError> {
+fn states(text: &str) -> Result<Vec<State>, Problem> {
     let mut all = Vec::new();
     for part in text.split(',').filter(|part| !part.is_empty()) {
         let (key, value) = part.split_once(':').unwrap_or((part, ""));
         if key != "state" {
-            return Err(ApiError::filter("filter", key));
+            return Err(filter("filter", key));
         }
         for name in value.split('|') {
-            all.push(state_of(name).ok_or_else(|| ApiError::filter("filter", "state"))?);
+            all.push(state_of(name).ok_or_else(|| filter("filter", "state"))?);
         }
     }
     Ok(all)
 }
 
-fn sort(text: &str) -> Result<Sort, ApiError> {
+fn sort(text: &str) -> Result<Sort, Problem> {
     let (down, name) = text
         .strip_prefix('-')
         .map_or((false, text), |rest| (true, rest));
@@ -69,27 +72,24 @@ fn sort(text: &str) -> Result<Sort, ApiError> {
         "name" => SortBy::Name,
         "size" => SortBy::Size,
         "state" => SortBy::State,
-        other => return Err(ApiError::filter("sort", other)),
+        other => return Err(filter("sort", other)),
     };
     Ok(Sort { by, down })
 }
 
-fn number<T: std::str::FromStr>(field: &str, text: Option<&str>) -> Result<Option<T>, ApiError> {
-    text.map(|text| text.parse().map_err(|_| ApiError::filter(field, field)))
+fn number<T: std::str::FromStr>(field: &str, text: Option<&str>) -> Result<Option<T>, Problem> {
+    text.map(|text| text.parse().map_err(|_| filter(field, field)))
         .transpose()
 }
 
 impl ListQuery {
     /// The query for the core. The route of a user always sets the owner; there are no users yet.
-    pub(super) fn query(&self) -> Result<Query, ApiError> {
+    pub(super) fn query(&self) -> Result<Query, Problem> {
         let skip = number::<u32>("skip", given(&self.skip))?.unwrap_or(0);
-        let limit = number::<u16>("limit", given(&self.limit))?;
+        let limit = xd_api_kit::limit(number::<usize>("limit", given(&self.limit))?);
         let after = given(&self.cursor).map(str::to_owned);
-        if limit.is_some_and(|n| !(1..=LONGEST).contains(&n)) {
-            return Err(ApiError::filter("limit", "limit"));
-        }
         if after.is_some() && skip > 0 {
-            return Err(ApiError::filter("skip", "skip"));
+            return Err(filter("skip", "skip"));
         }
         Ok(Query {
             owner: Some(super::OWNER.to_owned()),
@@ -98,7 +98,7 @@ impl ListQuery {
             sort: given(&self.sort).map_or_else(|| Ok(Sort::default()), sort)?,
             skip,
             after,
-            limit: limit.unwrap_or(0),
+            limit: core_limit(limit),
             ..Query::default()
         })
     }

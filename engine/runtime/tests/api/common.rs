@@ -142,6 +142,9 @@ impl Downloads for Fake {
             State::Queued
         };
         slot.size = None;
+        if slot.request.link.ends_with("/ghost") {
+            all.retain(|s| s.id != id);
+        }
         Ok(id)
     }
 

@@ -1,4 +1,5 @@
 //! Assembly of the engine: the only place that names the modules.
+mod direct;
 mod home;
 pub mod http;
 mod lock;
@@ -136,7 +137,7 @@ pub fn system_os() -> Box<dyn Os> {
 
 /// The modules of the engine; a new module is one line here.
 fn modules() -> Vec<Arc<dyn Module>> {
-    Vec::new()
+    vec![Arc::new(direct::DirectModule)]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.

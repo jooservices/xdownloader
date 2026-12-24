@@ -5,13 +5,14 @@ use axum::Extension;
 use axum::Json;
 use axum::http::StatusCode;
 use bytes::Bytes;
+use xd_api_kit::Problem;
 use xd_core::control::{Desired, Snapshot, State, Target};
 use xd_core::module::Choice;
 use xd_core::source::{Probe, Request, SourceError};
 
-use super::problem::ApiError;
+use super::problem::{invalid, unreachable};
 use super::support::parse;
-use super::wire::{ProbeAnswer, ProbeIn, Problem};
+use super::wire::{ProbeAnswer, ProbeIn, ProblemBody};
 use super::{App, BY, DEFAULT_ROOT, OWNER};
 
 /// What a probe found out, kept for ten minutes so that adding the link does not ask again.
@@ -47,27 +48,27 @@ fn asking(request: &Request) -> Snapshot {
 }
 
 /// A source that cannot be chosen is no link a user can fix, except when nothing fits.
-fn not_chosen(choice: Choice) -> ApiError {
+fn not_chosen(choice: Choice) -> Problem {
     match choice {
-        Choice::Nothing => ApiError::invalid(),
+        Choice::Nothing => invalid(),
         Choice::Ambiguous(ids) => {
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "source.ambiguous")
+            Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "source.ambiguous")
                 .with("sources", ids.join(","))
         }
     }
 }
 
-fn not_probed(error: SourceError) -> ApiError {
+fn not_probed(error: SourceError) -> Problem {
     match error {
-        SourceError::AuthRequired => ApiError::new(StatusCode::UNAUTHORIZED, "source.sign_in"),
-        SourceError::Permanent(failure) => ApiError::failure(StatusCode::BAD_GATEWAY, &failure),
-        SourceError::Transient { .. } | SourceError::Changed => ApiError::unreachable(),
+        SourceError::AuthRequired => Problem::new(StatusCode::UNAUTHORIZED, "source.sign_in"),
+        SourceError::Permanent(failure) => Problem::from_failure(StatusCode::BAD_GATEWAY, failure),
+        SourceError::Transient { .. } | SourceError::Changed => unreachable(),
     }
 }
 
 impl App {
     /// Asks the source that fits best, over the first lane the policies allow.
-    async fn ask(&self, request: &Request) -> Result<Probe, ApiError> {
+    async fn ask(&self, request: &Request) -> Result<Probe, Problem> {
         let (source, lane) = {
             let registry = self.registry.read().await;
             let source = registry
@@ -76,7 +77,7 @@ impl App {
                 .map_err(not_chosen)?;
             let lanes = registry.lanes(&asking(request)).await;
             let lane = lanes.first().map(|lane| Arc::clone(lane));
-            (source, lane.ok_or_else(ApiError::unreachable)?)
+            (source, lane.ok_or_else(unreachable)?)
         };
         source
             .probe(request, lane.as_ref())
@@ -84,8 +85,8 @@ impl App {
             .map_err(not_probed)
     }
 
-    async fn answer(&self, probe: &Probe) -> Result<ProbeAnswer, ApiError> {
-        let item = probe.items.first().ok_or_else(ApiError::unreachable)?;
+    async fn answer(&self, probe: &Probe) -> Result<ProbeAnswer, Problem> {
+        let item = probe.items.first().ok_or_else(unreachable)?;
         let page = item
             .content_type
             .as_deref()
@@ -111,15 +112,15 @@ impl App {
     request_body = ProbeIn,
     responses(
         (status = 200, description = "Done", body = ProbeAnswer),
-        (status = 401, description = "source.sign_in", body = Problem),
-        (status = 422, description = "link.invalid", body = Problem),
-        (status = 502, description = "source.unreachable", body = Problem),
+        (status = 401, description = "source.sign_in", body = ProblemBody),
+        (status = 422, description = "link.invalid", body = ProblemBody),
+        (status = 502, description = "source.unreachable", body = ProblemBody),
     ),
 )]
 pub(super) async fn probe(
     Extension(app): Extension<Arc<App>>,
     body: Bytes,
-) -> Result<Json<ProbeAnswer>, ApiError> {
+) -> Result<Json<ProbeAnswer>, Problem> {
     let request = parse::<ProbeIn>(&body)?.link().request()?;
     let probed = app.ask(&request).await?;
     let answer = app.answer(&probed).await?;
