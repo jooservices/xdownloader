@@ -6,6 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use xd_core::control::Stop;
+use xd_runtime::http::Listen;
 use xd_runtime::{EngineFile, Options, StartError, acquire, run};
 
 fn options(home: &Path, port: u16) -> Options {
@@ -13,6 +14,8 @@ fn options(home: &Path, port: u16) -> Options {
         home: home.to_path_buf(),
         port,
         open_browser: false,
+        web_dir: None,
+        listen: None,
     }
 }
 
@@ -214,6 +217,173 @@ async fn the_downloads_api_answers_over_the_real_port() {
     let refused = request(port, "/api/v1/storage/roots", &foreign).await;
     assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
     assert!(refused.contains("access.origin"), "{refused}");
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
+
+/// A build output of the Web UI: the page and one hashed script.
+fn built(dir: &Path) -> std::path::PathBuf {
+    let web = dir.join("dist");
+    std::fs::create_dir_all(web.join("assets")).unwrap();
+    std::fs::write(web.join("index.html"), "<html>page</html>").unwrap();
+    std::fs::write(web.join("assets/app-1.js"), "run()").unwrap();
+    web
+}
+
+/// An engine that runs with these options until the returned sender fires.
+async fn running(
+    options: Options,
+) -> (
+    watch::Sender<bool>,
+    tokio::task::JoinHandle<Result<(), StartError>>,
+) {
+    let home = options.home.clone();
+    let (tx, stop) = stop();
+    let engine = tokio::spawn(run(options, stop));
+    until("engine.json", || EngineFile::read(&home).is_some()).await;
+    (tx, engine)
+}
+
+#[tokio::test]
+async fn the_web_ui_is_served_at_the_root_and_the_api_keeps_its_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port().await;
+    let mut options = options(dir.path(), port);
+    options.web_dir = Some(built(dir.path()));
+    let (tx, engine) = running(options).await;
+    let page = get(port, "/").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("<html>page</html>"), "{page}");
+    assert!(page.contains("cache-control: no-cache"), "{page}");
+    assert!(page.contains("content-security-policy: default-src 'self'"));
+    let deep = get(port, "/downloads/dl_1").await;
+    assert!(deep.starts_with("HTTP/1.1 200") && deep.contains("<html>page</html>"));
+    let script = get(port, "/assets/app-1.js").await;
+    assert!(
+        script.contains("immutable") && script.contains("run()"),
+        "{script}"
+    );
+    assert!(
+        get(port, "/assets/gone.js")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    let roots = get(port, "/api/v1/storage/roots").await;
+    assert!(
+        roots.starts_with("HTTP/1.1 401") && roots.contains("access.no_key"),
+        "{roots}"
+    );
+    let known = get_with_key(dir.path(), port, "/api/v1/storage/roots").await;
+    assert!(known.starts_with("HTTP/1.1 200"), "{known}");
+    let unknown = get_with_key(dir.path(), port, "/api/v1/nothing").await;
+    assert!(
+        unknown.starts_with("HTTP/1.1 404") && !unknown.contains("page"),
+        "{unknown}"
+    );
+    let foreign = request(port, "/", &["Host: example.com"]).await;
+    assert!(foreign.starts_with("HTTP/1.1 200"), "{foreign}");
+    let rebound = request(
+        port,
+        "/api/v1/storage/roots",
+        &["Host: example.com", &bearer(dir.path())],
+    )
+    .await;
+    assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn without_a_web_dir_the_engine_has_no_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port().await;
+    let (tx, engine) = running(options(dir.path(), port)).await;
+    let root = get_with_key(dir.path(), port, "/").await;
+    assert!(root.starts_with("HTTP/1.1 404"), "{root}");
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_without_the_page_is_a_start_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = options(dir.path(), free_port().await);
+    options.web_dir = Some(dir.path().join("missing"));
+    let error = run(options, stop().1).await.unwrap_err();
+    assert!(matches!(&error, StartError::WebDir(_)), "{error}");
+    assert!(error.to_string().contains("holds no index.html"));
+    assert_eq!(error.exit_code(), 1);
+    assert!(!dir.path().join("engine.json").exists());
+}
+
+fn listening(home: &Path, address: &str, allow_remote: bool) -> Options {
+    let mut options = options(home, 0);
+    options.web_dir = Some(built(home));
+    options.listen = Some(Listen {
+        address: address.parse().unwrap(),
+        allow_remote,
+    });
+    options
+}
+
+#[tokio::test]
+async fn an_address_for_other_devices_needs_the_flag_of_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = run(listening(dir.path(), "0.0.0.0:0", false), stop().1)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, StartError::NotLocal(_)), "{error}");
+    assert!(error.to_string().contains("--allow-remote"), "{error}");
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let error = run(listening(dir.path(), &address, false), stop().1)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, StartError::Listen(_)), "{error}");
+    assert!(error.to_string().contains("cannot be opened"), "{error}");
+}
+
+#[tokio::test]
+async fn a_named_loopback_address_is_opened_and_stays_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, engine) = running(listening(dir.path(), "127.0.0.1:0", false)).await;
+    let port = EngineFile::read(dir.path()).unwrap().port;
+    assert_ne!(port, 0);
+    assert!(get(port, "/").await.starts_with("HTTP/1.1 200"));
+    let named = ["Host: 192.168.1.5", &bearer(dir.path())];
+    let refused = request(port, "/api/v1/storage/roots", &named).await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    tx.send(true).unwrap();
+    engine.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_address_that_the_owner_opened_still_needs_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, engine) = running(listening(dir.path(), "0.0.0.0:0", true)).await;
+    let port = EngineFile::read(dir.path()).unwrap().port;
+    let host = format!("Host: 192.168.1.5:{port}");
+    let roots = "/api/v1/storage/roots";
+    let page = request(port, "/", &[&host]).await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    let without = request(port, roots, &[&host]).await;
+    assert!(
+        without.starts_with("HTTP/1.1 401") && without.contains("access.no_key"),
+        "{without}"
+    );
+    let key = bearer(dir.path());
+    let with = request(port, roots, &[&host, &key]).await;
+    assert!(with.starts_with("HTTP/1.1 200"), "{with}");
+    let same = format!("Origin: http://192.168.1.5:{port}");
+    let same = request(port, roots, &[&host, &key, &same]).await;
+    assert!(same.starts_with("HTTP/1.1 200"), "{same}");
+    let other = request(port, roots, &[&host, &key, "Origin: http://evil.example"]).await;
+    assert!(other.starts_with("HTTP/1.1 403"), "{other}");
+    let twice = request(port, roots, &[&host, "Host: other", &key]).await;
+    assert!(
+        twice.starts_with("HTTP/1.1 400") || twice.starts_with("HTTP/1.1 403"),
+        "{twice}"
+    );
     tx.send(true).unwrap();
     engine.await.unwrap().unwrap();
 }

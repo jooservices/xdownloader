@@ -6,10 +6,12 @@
 //!
 //! In front of every route stands the guard of the local key ([`protect`]): only programs that know
 //! the key of this computer, and the own Web UI, may call the engine.
+mod assets;
 mod convert;
 mod downloads;
 mod filter;
 mod health;
+mod listen;
 mod local_auth;
 mod probes;
 mod problem;
@@ -29,7 +31,10 @@ use xd_api_kit::Routes;
 use xd_core::files::Files;
 use xd_core::module::Registry;
 
+pub use assets::{assets, complete};
 pub use health::routes as health;
+pub use listen::Listen;
+pub(crate) use listen::bind;
 pub use local_auth::{Access, LocalKey, guard, protect, write_key};
 pub use probes::Draft;
 pub use wire::ProbeAnswer;

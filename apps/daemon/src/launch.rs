@@ -169,7 +169,7 @@ fn code(error: &StartError) -> String {
         StartError::AlreadyRunning { .. } => "engine.running".into(),
         StartError::PortTaken => "port.taken".into(),
         StartError::Store(store) => store.code().into(),
-        StartError::Key(_) => "engine.failed".into(),
+        _ => "engine.failed".into(),
     }
 }
 
@@ -383,6 +383,9 @@ mod tests {
             (StartError::PortTaken, "port.taken"),
             (StartError::AlreadyRunning { port: 1 }, "engine.running"),
             (StartError::Key(io::Error::other("x")), "engine.failed"),
+            (StartError::Folder(io::Error::other("x")), "engine.failed"),
+            (StartError::Listen(io::Error::other("x")), "engine.failed"),
+            (StartError::WebDir(PathBuf::from("w")), "engine.failed"),
             (damaged, "store.damaged"),
         ];
         for (error, expected) in all {

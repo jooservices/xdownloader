@@ -1,4 +1,5 @@
 //! The words after `xdownloader`.
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// What the user asked for.
@@ -10,9 +11,16 @@ pub struct Args {
     pub port: u16,
     /// `--home DIR`: the home folder instead of the default.
     pub home: Option<PathBuf>,
+    /// `--web-dir DIR`: the output of `npm run build` of the Web UI, served at `/`.
+    pub web_dir: Option<PathBuf>,
+    /// `--listen ADDRESS:PORT`: exactly this address instead of `127.0.0.1` and a free port.
+    pub listen: Option<SocketAddr>,
+    /// `--allow-remote`: an address that other devices can reach is allowed.
+    pub allow_remote: bool,
 }
 
-const USAGE: &str = "usage: xdownloader [--no-browser] [--port N] [--home DIR]";
+const USAGE: &str = "usage: xdownloader [--no-browser] [--port N | --listen ADDRESS:PORT \
+[--allow-remote]] [--web-dir DIR] [--home DIR]";
 
 /// Reads the words; the error is the text to print.
 pub fn parse(words: &[String]) -> Result<Args, String> {
@@ -20,15 +28,35 @@ pub fn parse(words: &[String]) -> Result<Args, String> {
         no_browser: false,
         port: 17480,
         home: None,
+        web_dir: None,
+        listen: None,
+        allow_remote: false,
     };
+    let mut ported = false;
     let mut words = words.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
             "--no-browser" => args.no_browser = true,
-            "--port" => args.port = number(words.next())?,
-            "--home" => args.home = Some(folder(words.next())?),
+            "--port" => {
+                args.port = number(words.next())?;
+                ported = true;
+            }
+            "--home" => args.home = Some(folder("--home", words.next())?),
+            "--web-dir" => args.web_dir = Some(folder("--web-dir", words.next())?),
+            "--listen" => args.listen = Some(address(words.next())?),
+            "--allow-remote" => args.allow_remote = true,
             other => return Err(format!("unknown word {other}\n{USAGE}")),
         }
+    }
+    check(args, ported)
+}
+
+/// `--port` and `--listen` both name the port: only one may be given.
+fn check(args: Args, ported: bool) -> Result<Args, String> {
+    if ported && args.listen.is_some() {
+        return Err(format!(
+            "--port and --listen cannot be used together\n{USAGE}"
+        ));
     }
     Ok(args)
 }
@@ -39,9 +67,14 @@ fn number(word: Option<&String>) -> Result<u16, String> {
         .ok_or_else(|| format!("--port needs a number from 1 to 65535\n{USAGE}"))
 }
 
-fn folder(word: Option<&String>) -> Result<PathBuf, String> {
+fn folder(name: &str, word: Option<&String>) -> Result<PathBuf, String> {
     word.map(PathBuf::from)
-        .ok_or_else(|| format!("--home needs a folder\n{USAGE}"))
+        .ok_or_else(|| format!("{name} needs a folder\n{USAGE}"))
+}
+
+fn address(word: Option<&String>) -> Result<SocketAddr, String> {
+    word.and_then(|w| w.parse().ok())
+        .ok_or_else(|| format!("--listen needs an address like 127.0.0.1:17480\n{USAGE}"))
 }
 
 #[cfg(test)]
@@ -59,6 +92,10 @@ mod tests {
             (args.no_browser, args.port, args.home),
             (false, 17480, None)
         );
+        assert_eq!(
+            (args.web_dir, args.listen, args.allow_remote),
+            (None, None, false)
+        );
     }
 
     #[test]
@@ -70,6 +107,24 @@ mod tests {
     }
 
     #[test]
+    fn a_staging_run_names_the_page_and_the_address() {
+        let all = [
+            "--web-dir",
+            "dist",
+            "--listen",
+            "0.0.0.0:17500",
+            "--allow-remote",
+        ];
+        let args = parse(&words(&all)).unwrap();
+        assert_eq!(args.web_dir, Some(PathBuf::from("dist")));
+        assert_eq!(args.listen, Some("0.0.0.0:17500".parse().unwrap()));
+        assert!(args.allow_remote);
+        let local = parse(&words(&["--listen", "[::1]:17500"])).unwrap();
+        assert_eq!(local.listen, Some("[::1]:17500".parse().unwrap()));
+        assert!(!local.allow_remote);
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         for bad in [
             &["--port"][..],
@@ -77,6 +132,11 @@ mod tests {
             &["--port", "0"],
             &["--port", "70000"],
             &["--home"],
+            &["--web-dir"],
+            &["--listen"],
+            &["--listen", "17500"],
+            &["--listen", "127.0.0.1:17500", "--port", "17481"],
+            &["--port", "17481", "--listen", "127.0.0.1:17500"],
             &["--what"],
         ] {
             let text = parse(&words(bad)).unwrap_err();
