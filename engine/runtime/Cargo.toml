@@ -32,6 +32,9 @@ xd-source-http = { path = "../sources/http" }
 futures-util = "0.3"
 
 [dev-dependencies]
+xd-net-kit = { path = "../kits/net-kit" }
+xd-source-http = { path = "../sources/http" }
+xd-source-webdav = { path = "../sources/webdav" }
 http-body-util = "0.1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
