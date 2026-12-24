@@ -816,6 +816,22 @@ fn test_the_hub_gives_every_change_once_and_in_the_order_of_the_ids() {
     assert_eq!(hub.take_changed(), [progress(2, 2)]);
 }
 
+#[test]
+fn test_the_hub_remembers_the_speed_after_the_changes_were_taken() {
+    let hub = ProgressHub::new();
+    assert_eq!(hub.speed_of("dl_001"), 0);
+    hub.put(progress(1, 10));
+    hub.put(progress(2, 10));
+    let _ = hub.take_changed();
+    assert_eq!(hub.speed_of("dl_001"), 10);
+    assert_eq!(hub.speed_of("dl_002"), 10);
+    let mut stopped = progress(1, 20);
+    stopped.bytes_per_sec = 0;
+    hub.put(stopped);
+    assert_eq!(hub.speed_of("dl_001"), 0);
+    assert_eq!(hub.speed_of("dl_002"), 10);
+}
+
 // ---------------------------------------------------------------- the description of the API
 
 fn description() -> Value {

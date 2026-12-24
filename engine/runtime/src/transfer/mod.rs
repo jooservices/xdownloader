@@ -144,7 +144,7 @@ fn unsuitable(choice: Choice) -> Failure {
 }
 
 /// The place of the finished file: the folder below the allowed folder, then the name.
-fn final_place(d: &Snapshot) -> Place {
+pub(crate) fn final_place(d: &Snapshot) -> Place {
     let folder = d.target.folder.trim_matches('/');
     let path = if folder.is_empty() {
         d.name.clone()
@@ -158,7 +158,7 @@ fn final_place(d: &Snapshot) -> Place {
 }
 
 /// The unfinished file lies beside the final one: its name and `.dang-tai`.
-fn partial_place(d: &Snapshot) -> Place {
+pub(crate) fn partial_place(d: &Snapshot) -> Place {
     let place = final_place(d);
     Place {
         path: format!("{}{PARTIAL}", place.path),

@@ -15,12 +15,15 @@ use xd_store_kit::{Migration, Pool, StoreError};
 
 pub use app::duplicates::{Record, groups};
 pub use domain::filter::{Clause, fold, parse};
-pub use http::{Local, Remotes, Storage, routes, saved_filter_routes, storage_routes};
+pub use http::{
+    Local, Preferences, Remotes, Storage, preferences_routes, routes, saved_filter_routes,
+    storage_routes,
+};
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 5] = [
+const MIGRATIONS: [Migration; 6] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -45,6 +48,11 @@ const MIGRATIONS: [Migration; 5] = [
         module: MODULE,
         version: 5,
         sql: "CREATE TABLE library_search(download_id TEXT PRIMARY KEY, folded TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 6,
+        sql: "CREATE TABLE library_preference(owner TEXT PRIMARY KEY, json TEXT)",
     },
 ];
 

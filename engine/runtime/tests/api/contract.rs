@@ -16,7 +16,11 @@ fn approved() -> Value {
 #[tokio::test]
 async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_errors() {
     let rig = rig().await;
-    let code = serde_json::to_value(document(vec![routes(rig.app.clone())])).unwrap();
+    let code = serde_json::to_value(document(vec![
+        routes(rig.app.clone()),
+        xd_feature_library::preferences_routes(),
+    ]))
+    .unwrap();
     let report = compare(&code, &approved());
     assert!(report.is_empty(), "{}", report.join("\n"));
     let paths = code["paths"].as_object().unwrap();
@@ -29,6 +33,10 @@ async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_
         "/api/v1/operations",
         "/api/v1/operations/{id}",
         "/api/v1/operations/{id}/reversals",
+        "/api/v1/summary",
+        "/api/v1/downloads/{id}/content",
+        "/api/v1/downloads/{id}/openings",
+        "/api/v1/me/preferences",
     ];
     for path in wanted {
         assert!(paths.contains_key(path), "{path}");
@@ -50,4 +58,8 @@ async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_
     assert_eq!(methods("/api/v1/operations"), ["post"]);
     assert_eq!(methods("/api/v1/operations/{id}"), ["get"]);
     assert_eq!(methods("/api/v1/operations/{id}/reversals"), ["post"]);
+    assert_eq!(methods("/api/v1/summary"), ["get"]);
+    assert_eq!(methods("/api/v1/downloads/{id}/content"), ["get"]);
+    assert_eq!(methods("/api/v1/downloads/{id}/openings"), ["post"]);
+    assert_eq!(methods("/api/v1/me/preferences"), ["get", "patch"]);
 }

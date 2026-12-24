@@ -8,18 +8,22 @@
 //! the key of this computer, and the own Web UI, may call the engine.
 mod assets;
 mod backups;
+mod content;
 mod convert;
 mod downloads;
 mod filter;
 mod listen;
+mod local;
 mod local_auth;
 mod modules;
 mod notifications;
+mod openings;
 mod operations;
 mod probes;
 mod problem;
 mod start_code;
 mod status;
+mod summary;
 mod support;
 mod time;
 mod wire;
@@ -28,15 +32,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Extension;
+use axum::middleware::from_fn;
 use tokio::sync::RwLock;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use xd_api_kit::{ApiState, Routes};
+use xd_api_kit::{ApiState, ProgressHub, Routes};
 use xd_core::files::Files;
 use xd_core::module::Registry;
+use xd_platform_os::Os;
+
+use crate::store::SqliteDownloads;
 
 pub use assets::{assets, complete};
 pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
+pub use content::available;
 pub use listen::Listen;
 pub(crate) use listen::bind;
 pub use local_auth::{Access, LocalKey, guard, protect, write_key};
@@ -45,6 +54,7 @@ pub use notifications::{Channel, Channels};
 pub use operations::{Action, Keep, Operation, OperationInput, OperationTarget, run};
 pub use probes::Draft;
 pub use status::{Status, routes as status_routes};
+pub use summary::{Counts, Summary, summary, try_summary};
 pub use wire::ProbeAnswer;
 
 use support::{DRAFT_LIFE, Kept};
@@ -59,11 +69,22 @@ const BY: &str = "user";
 /// The allowed folder every client may use; an empty `Target::root` means this one.
 pub(crate) const DEFAULT_ROOT: &str = "downloads";
 
+/// What the routes of the summary, the content and the openings need of the engine.
+pub struct Desk {
+    /// The downloads and their resume marks.
+    pub store: Arc<SqliteDownloads>,
+    /// The speed of every download that runs.
+    pub hub: Arc<ProgressHub>,
+    /// Opens files and folders on this computer.
+    pub os: Arc<dyn Os>,
+}
+
 /// What the routes share: where to find sources and lanes, the disk, and the drafts of the probes.
 pub struct App {
     registry: Arc<RwLock<Registry>>,
     files: Arc<dyn Files>,
     folder: String,
+    desk: Desk,
     drafts: Kept<Draft>,
     channels: Channels,
     undo: Kept<operations::Undone>,
@@ -72,11 +93,17 @@ pub struct App {
 impl App {
     /// `folder` is the download folder of the system, shown to clients with `/` between the parts.
     #[must_use]
-    pub fn new(registry: Arc<RwLock<Registry>>, files: Arc<dyn Files>, folder: &Path) -> Self {
+    pub fn new(
+        registry: Arc<RwLock<Registry>>,
+        files: Arc<dyn Files>,
+        folder: &Path,
+        desk: Desk,
+    ) -> Self {
         Self {
             registry,
             files,
             folder: crate::show(folder),
+            desk,
             drafts: Kept::new(DRAFT_LIFE),
             channels: Channels::default(),
             undo: Kept::new(operations::UNDO_LIFE),
@@ -110,12 +137,22 @@ pub fn routes(app: Arc<App>) -> Routes {
         ))
         .routes(routes!(downloads::roots))
         .routes(routes!(notifications::test))
+        .merge(file_routes())
         .merge(operation_routes())
+        .layer(from_fn(local::mark))
         .layer(Extension(app));
     Routes {
         module: "downloads",
         router,
     }
+}
+
+/// The routes of the summary and of the files on the disk.
+fn file_routes() -> OpenApiRouter<ApiState> {
+    OpenApiRouter::new()
+        .routes(routes!(summary::read))
+        .routes(routes!(content::read))
+        .routes(routes!(openings::open))
 }
 
 /// The routes of the bulk operations.
