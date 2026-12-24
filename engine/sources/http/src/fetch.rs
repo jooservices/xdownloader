@@ -4,7 +4,10 @@ use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
     body::Incoming,
-    header::{ACCEPT_ENCODING, HeaderName, HeaderValue, LOCATION, RANGE, RETRY_AFTER, USER_AGENT},
+    header::{
+        ACCEPT_ENCODING, HeaderName, HeaderValue, IF_RANGE, LOCATION, RANGE, RETRY_AFTER,
+        USER_AGENT,
+    },
 };
 use std::time::SystemTime;
 use url::Url;
@@ -28,13 +31,15 @@ struct Plan<'a> {
     headers: &'a [(String, String)],
     body: &'a Bytes,
     range: &'a str,
+    if_range: Option<&'a str>,
     purpose: Purpose,
 }
 
 /// Headers the source sets itself, so the ones of the browser never replace them.
-const OWN_HEADERS: [&str; 6] = [
+const OWN_HEADERS: [&str; 7] = [
     "host",
     "range",
+    "if-range",
     "accept-encoding",
     "connection",
     "content-length",
@@ -42,11 +47,13 @@ const OWN_HEADERS: [&str; 6] = [
 ];
 
 impl HttpSource {
-    /// Sends `req` with `Range: range` and follows redirects, at most ten.
+    /// Sends `req` with `Range: range` and, when there is one, `If-Range: if_range`. Follows
+    /// redirects, at most ten.
     pub(crate) async fn fetch(
         &self,
         req: &Request,
         range: &str,
+        if_range: Option<&str>,
         lane: &dyn Lane,
     ) -> Result<Fetched, SourceError> {
         let mut url = Url::parse(&req.link).map_err(|_| bad_link())?;
@@ -61,6 +68,7 @@ impl HttpSource {
                 headers: &headers,
                 body: &body,
                 range,
+                if_range,
                 purpose: req.purpose,
             };
             let response = self.client.send(lane, build_request(&plan)).await?;
@@ -123,6 +131,7 @@ fn request_headers(plan: &Plan<'_>) -> HeaderMap {
         .or_insert(HeaderValue::from_static(agent));
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     headers.extend(header_of(RANGE, Some(plan.range)));
+    headers.extend(header_of(IF_RANGE, plan.if_range));
     headers
 }
 

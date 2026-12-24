@@ -4,7 +4,7 @@ use crate::{
     client::interrupted,
     fetch::{bad_response, check_status},
     probe::content_length,
-    validator::validator,
+    validator::{if_range, validator},
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -59,7 +59,11 @@ impl RangedSource for HttpSource {
             return Ok(empty(range.start));
         }
         let wanted = format!("bytes={}-{}", range.start, range.end - 1);
-        let fetched = self.fetch(req, &wanted, lane).await?;
+        // The first range has nothing before it that a new version could spoil.
+        let version = item.validator.as_ref().filter(|_| range.start > 0);
+        let fetched = self
+            .fetch(req, &wanted, version.and_then(if_range), lane)
+            .await?;
         let status = fetched.response.status();
         check_status(status, fetched.response.headers())?;
         let headers = fetched.response.headers().clone();

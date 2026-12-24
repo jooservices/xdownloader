@@ -50,7 +50,7 @@ async fn a_server_that_offers_h2_sees_http2_for_each_request_and_the_file_is_rig
 }
 
 #[tokio::test]
-async fn parts_over_http2_arrive_in_place_ac1() {
+async fn parts_over_http2_arrive_in_place_and_only_later_parts_carry_if_range_ac1() {
     let (backend, front, digest) = behind(Offer::Both).await;
     backend.headers("/a", &[("ETag", "\"v1\"")]);
     let source = trusting(&front);
@@ -64,6 +64,9 @@ async fn parts_over_http2_arrive_in_place_ac1() {
     bytes.extend(collect(second).await);
     assert_digest(&bytes, digest);
     assert_eq!(front.versions(), [Version::HTTP_2; 3]);
+    let seen = backend.requests.lock().unwrap();
+    let if_range: Vec<_> = seen.iter().map(|r| sent(r, "If-Range")).collect();
+    assert_eq!(if_range, [None, None, Some("\"v1\"".to_owned())]);
 }
 
 #[tokio::test]

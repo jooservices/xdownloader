@@ -2,6 +2,7 @@ mod common;
 mod date;
 mod front;
 mod http2;
+mod if_range;
 mod open;
 mod probe;
 mod redirect;

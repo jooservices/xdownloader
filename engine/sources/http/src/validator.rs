@@ -29,3 +29,9 @@ pub fn modified_at(headers: &HeaderMap) -> Option<i64> {
     let since = date.duration_since(UNIX_EPOCH).ok();
     since.and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
 }
+
+/// What `If-Range` carries for this version: a strong `ETag` or a date. A weak `ETag` never
+/// matches there, and a text that is no date is no version to ask for.
+pub(crate) fn if_range(version: &Validator) -> Option<&str> {
+    (version.strong || parse_http_date(&version.value).is_ok()).then_some(version.value.as_str())
+}
