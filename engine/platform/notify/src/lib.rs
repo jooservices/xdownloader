@@ -1,4 +1,4 @@
-//! System notifications.
+//! Notifications: on this computer, and to the phone through Telegram, Slack and e-mail.
 //!
 //! Features send a [`Notice`] through [`Notifier`]; a test uses [`fake::FakeNotifier`].
 //! [`SystemNotifier`] shows it with the notification service of the computer.
@@ -7,8 +7,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+mod email;
 pub mod fake;
+mod link;
 mod native;
+mod outcome;
+mod slack;
+mod smtp;
+mod telegram;
+mod web;
+
+pub use email::Email;
+pub use link::{Link, Secure};
+pub use slack::Slack;
+pub use telegram::Telegram;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -56,6 +68,13 @@ impl NotifyError {
         match self {
             Self::Blocked { .. } => "notify.blocked",
             Self::Unavailable { .. } => "notify.unavailable",
+        }
+    }
+
+    /// What the service said, if it said anything.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Blocked { detail } | Self::Unavailable { detail } => detail.as_deref(),
         }
     }
 }
