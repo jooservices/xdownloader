@@ -169,7 +169,7 @@
   "list.failed_title": "Chưa đọc được danh sách",
   "list.failed_text": "Không đọc được danh sách. Mã lỗi: {code}",
   "list.retry": "Thử lại",
-  "list.change_failed": "Chưa đổi được trạng thái. Mã lỗi: {code}",
+  "list.change_failed": "Mã lỗi: {code}",
   "list.waiting": "Đang đọc dòng này",
   "row.queued": "Đang chờ đến lượt",
   "row.paused": "Đã tạm dừng",
@@ -185,5 +185,8 @@
   "chip.approve": "Đồng ý tải",
   "time.seconds": "{n} giây",
   "time.minutes": "{n} phút",
-  "time.hours": "{n} giờ"
+  "time.hours": "{n} giờ",
+  "list.none_title": "Không có file nào khớp",
+  "list.none_text": "Thử bỏ bớt bộ lọc hoặc đổi từ khóa tìm kiếm.",
+  "list.change_title": "Chưa đổi được trạng thái"
 }

@@ -12,7 +12,7 @@ it.each(NAMES)("%s is a hidden drawing with a path", (name) => {
   expect(svg?.querySelector("path")?.getAttribute("d")?.length).toBeGreaterThan(5);
 });
 
-it("is 20 wide unless told, and takes the size it is given", () => {
-  expect(render(<Glyph name="play" />).container.querySelector("svg")).toHaveAttribute("width", "20");
+it("is 22 wide unless told, and takes the size it is given", () => {
+  expect(render(<Glyph name="play" />).container.querySelector("svg")).toHaveAttribute("width", "22");
   expect(render(<Glyph name="play" size={44} />).container.querySelector("svg")).toHaveAttribute("height", "44");
 });

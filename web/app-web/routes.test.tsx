@@ -1,13 +1,18 @@
+// @vitest-environment happy-dom
 import { cleanup, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, expect, test, vi } from "vitest";
-import { startEngine, stubRequest } from "../data/testkit.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { replyJson, startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
 import { buildRoutes, routes } from "./routes.tsx";
 
 vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
-startEngine();
+
+// The list is the page of /downloads: it asks an engine that has no download.
+beforeEach(() => {
+  startEngine().listing(() => replyJson({ items: [], next: null, total: 0 }));
+});
 
 afterEach(cleanup);
 
@@ -42,10 +47,10 @@ test("AC1 every entry of pages gets a route", () => {
   expect(router.state.location.pathname).toBe("/extra");
 });
 
-test("AC2 an unknown address leads to the list", () => {
+test("AC2 an unknown address leads to the list", async () => {
   const router = open("/nothing/here");
   expect(router.state.location.pathname).toBe("/downloads");
-  expect(screen.getByText("Chưa có tệp nào")).toBeTruthy();
+  expect(await screen.findByText("Chưa có file nào")).toBeTruthy();
 });
 
 test("AC2 the root and an unknown tab lead to the list", () => {

@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ProblemError, api } from "../api-client/index.ts";
 import { getClient } from "./events.ts";
 import { useConnection } from "./hooks.ts";
 import { store, type Download } from "./store.ts";
 
 export type ListQuery = { q: string; filter: string; sort: string };
-export type Listing = { status: "loading" | "ready" | "failed"; total: number; code: string | undefined; version: number };
-export type DownloadList = Listing & { at(index: number): Download | undefined; need(index: number): void };
+export type Listing = { status: "loading" | "ready" | "failed"; total: number; code: string; version: number };
+export type DownloadList = Listing & {
+  at(index: number): Download | undefined;
+  indexOf(id: string): number | undefined;
+  loaded(): string[];
+  need(index: number): void;
+  reload(): void;
+};
 
 export const PAGE = 100;
 // A jump with the scroll bar reads from this many rows before the wanted one, so the rows around it are there too.
@@ -30,10 +36,11 @@ function wanted(query: ListQuery): { q?: string; filter?: string; sort: string }
 // The rows of one list of the engine, by place. Pages of 100 follow the cursor; a jump asks with skip.
 export function createListing(query: ListQuery) {
   const items = new Map<number, Download>();
+  const places = new Map<string, number>();
   const cursors = new Map<number, string>();
   const asked = new Set<number>();
   const listeners = new Set<() => void>();
-  let now: Listing = { status: "loading", total: 0, code: undefined, version: 0 };
+  let now: Listing = { status: "loading", total: 0, code: "", version: 0 };
 
   function publish(change: Partial<Listing>): void {
     now = { ...now, ...change, version: now.version + 1 };
@@ -41,12 +48,15 @@ export function createListing(query: ListQuery) {
   }
 
   function accept(start: number, page: { items: Download[]; next: string | null; total: number }): void {
-    page.items.forEach((item, at) => items.set(start + at, item));
+    page.items.forEach((item, at) => {
+      items.set(start + at, item);
+      places.set(item.id, start + at);
+    });
     store.seed(page.items);
     if (page.next !== null) {
       cursors.set(start + page.items.length, page.next);
     }
-    publish({ status: "ready", total: page.total, code: undefined });
+    publish({ status: "ready", total: page.total, code: "" });
   }
 
   async function read(start: number, cursor: string | undefined): Promise<void> {
@@ -77,6 +87,8 @@ export function createListing(query: ListQuery) {
 
   return {
     at: (index: number) => items.get(index),
+    indexOf: (id: string) => places.get(id),
+    loaded: () => [...items.values()].map((item) => item.id),
     need,
     snapshot: () => now,
     watch(fn: () => void): () => void {
@@ -94,6 +106,7 @@ export function useDownloadList(query: ListQuery): DownloadList {
   const seen = useSyncExternalStore(listing.watch, listing.snapshot);
   const open = useConnection().state === "open";
   const wasOff = useRef(false);
+  const reload = useCallback(() => setEpoch((n) => n + 1), []);
   useEffect(() => getClient().start(), []);
   useEffect(() => listing.need(0), [listing]);
   useEffect(() => {
@@ -101,8 +114,8 @@ export function useDownloadList(query: ListQuery): DownloadList {
       wasOff.current = true;
     } else if (wasOff.current) {
       wasOff.current = false;
-      setEpoch((n) => n + 1);
+      reload();
     }
-  }, [open]);
-  return useMemo(() => ({ ...seen, at: listing.at, need: listing.need }), [seen, listing]);
+  }, [open, reload]);
+  return useMemo(() => ({ ...seen, at: listing.at, indexOf: listing.indexOf, loaded: listing.loaded, need: listing.need, reload }), [seen, listing, reload]);
 }

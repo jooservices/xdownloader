@@ -123,7 +123,18 @@ test("a problem or no answer makes the list failed with a code, and a later need
   engine.listing(() => page(0, 1, 1));
   list.need(0);
   await settled();
-  expect(list.snapshot()).toMatchObject({ status: "ready", code: undefined });
+  expect(list.snapshot()).toMatchObject({ status: "ready", code: "" });
+});
+
+test("a row is found by its id, and the loaded ids are listed", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(20, 3, 100));
+  const list = createListing(ALL);
+  list.need(70);
+  await settled();
+  expect(list.indexOf("d21")).toBe(21);
+  expect(list.indexOf("nobody")).toBeUndefined();
+  expect(list.loaded()).toEqual(["d20", "d21", "d22"]);
 });
 
 test("a listener hears every change until it leaves", async () => {
@@ -146,7 +157,7 @@ function Probe(p: { query: ListQuery }) {
   return (
     <p data-testid="out">
       {list.status}:{list.total}:{list.at(0)?.id ?? "-"}
-      <button onClick={() => list.need(5)}>need</button>
+      <button onClick={list.reload}>reload</button>
     </p>
   );
 }
@@ -173,4 +184,13 @@ test("the hook reads again once the engine is back after it was away", async () 
   act(() => store.setConnection("open"));
   await waitFor(() => expect(screen.getByTestId("out").textContent).toContain("ready:1:d3"));
   expect(reads(engine)).toHaveLength(2);
+});
+
+test("reload reads the list again", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(0, 1, 1));
+  render(<Probe query={ALL} />);
+  await waitFor(() => expect(reads(engine)).toHaveLength(1));
+  await act(async () => screen.getByText("reload").click());
+  await waitFor(() => expect(reads(engine)).toHaveLength(2));
 });

@@ -169,7 +169,7 @@
   "list.failed_title": "The list could not be read",
   "list.failed_text": "The list could not be read. Error code: {code}",
   "list.retry": "Try again",
-  "list.change_failed": "The state was not changed. Error code: {code}",
+  "list.change_failed": "Error code: {code}",
   "list.waiting": "Reading this row",
   "row.queued": "Waiting for its turn",
   "row.paused": "Paused",
@@ -185,5 +185,8 @@
   "chip.approve": "Approve",
   "time.seconds": "{n} s",
   "time.minutes": "{n} min",
-  "time.hours": "{n} h"
+  "time.hours": "{n} h",
+  "list.none_title": "No file matches",
+  "list.none_text": "Try fewer filters or another search word.",
+  "list.change_title": "The state was not changed"
 }

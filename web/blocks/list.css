@@ -8,6 +8,8 @@
 .cell-check { display: grid; place-items: center; }
 .cell-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .kind { flex: none; line-height: 0; }
+.list-row .kind-icon { width: 24px; height: 24px; stroke: var(--accent); }
+.list-row[data-state='completed'] .kind-icon { stroke: var(--ink-2); }
 .names { display: grid; min-width: 0; line-height: 1.35; }
 .file { font-size: 14.5px; font-weight: 500; }
 .site { font-size: 12.5px; color: var(--ink-2); }
@@ -37,7 +39,7 @@
 .when-narrow { display: none; }
 @media (max-width: 760px) {
   .list-head { display: flex; height: 44px; column-gap: 14px; padding-inline: 8px; }
-  .list-head .cell-extra { display: none; }
+  .list-head .col-size, .list-head .col-left { display: none; }
   .list-row { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: 'check name actions' '. progress progress'; row-gap: 6px; column-gap: 8px; align-content: center; padding-inline: 8px 12px; }
   .list-row .cell-check { grid-area: check; }
   .list-row .cell-name { grid-area: name; }
