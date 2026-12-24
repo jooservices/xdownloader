@@ -200,7 +200,7 @@ pub async fn snapshot(pool: &Pool, folder: &Path, keep: usize) -> Result<PathBuf
 /// # Errors
 /// [`StoreError::Damaged`] when `integrity_check` finds a fault.
 pub async fn verify(pool: &Pool) -> Result<(), StoreError> {
-    pool.read(|connection| integrity(connection)).await
+    pool.read(integrity).await
 }
 
 /// Checks a database file without changing it.
