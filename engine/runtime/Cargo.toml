@@ -10,6 +10,9 @@ description = "Assembly of the engine: the only place that names the modules"
 [dependencies]
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.23"
+bytes = "1"
+http = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
@@ -17,10 +20,16 @@ xd-api-kit = { path = "../kits/api-kit" }
 xd-core = { path = "../core" }
 xd-store-kit = { path = "../kits/store-kit" }
 xd-platform-os = { path = "../platform/os" }
+utoipa = "6"
+utoipa-axum = "0.3"
 
 [dev-dependencies]
+http-body-util = "0.1"
+serde_yaml_ng = "0.10"
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
+xd-test-kit = { path = "../kits/test-kit" }
 
 [lints]
 workspace = true
