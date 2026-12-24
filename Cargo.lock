@@ -3051,8 +3051,19 @@ dependencies = [
 name = "xd-insight"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "http-body-util",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+ "xd-api-kit",
+ "xd-core",
+ "xd-store-kit",
 ]
 
 [[package]]
