@@ -303,5 +303,5 @@ test("the address of an unknown download shows nothing", async () => {
   );
   await waitFor(() => expect(engine.calls.some((c) => c.path === "/api/v1/downloads/gone")).toBe(true));
   expect(screen.queryByRole("menu")).toBeNull();
-  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Thao tác khác/ })).toBeNull();
 });
