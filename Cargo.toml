@@ -24,6 +24,7 @@ members = [
     "engine/steps/mux",
     "engine/steps/run",
     "engine/steps/scan",
+    "engine/steps/signature",
     "engine/steps/upload",
     "tools/arch-check",
     "tools/coverage-check",
