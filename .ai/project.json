@@ -220,6 +220,23 @@
       "requiresServices": []
     },
     {
+      "name": "errors",
+      "group": "static",
+      "order": 1,
+      "cmd": "bash tools/gates/errors.sh",
+      "changedCmd": "bash tools/gates/errors.sh",
+      "cwd": ".",
+      "when": [
+        "**/*.rs",
+        "api/errors.toml",
+        "web/design/errors/**",
+        "tools/gates/errors.sh"
+      ],
+      "parallel": "static",
+      "expectedSeconds": 30,
+      "requiresServices": []
+    },
+    {
       "name": "unit",
       "group": "test",
       "order": 2,

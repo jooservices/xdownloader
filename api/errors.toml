@@ -1,0 +1,952 @@
+# Every code of xDownloader. status: HTTP status when a request is answered with it. actions: the first is the main button.
+# A new code is added here by the ticket that uses it.
+
+["access.denied"]
+actions = ["open_settings"]
+
+["access.no_key"]
+actions = ["open_settings"]
+
+["access.not_local"]
+status = 403
+actions = ["open_settings"]
+
+["access.origin"]
+actions = ["open_settings"]
+
+["access.password_required"]
+status = 422
+actions = ["open_settings"]
+
+["assist.bad_answer"]
+actions = ["open_settings"]
+
+["assist.limit"]
+status = 402
+actions = ["open_settings"]
+
+["assist.needs_consent"]
+actions = ["approve"]
+
+["assist.no_speech"]
+actions = ["open_settings"]
+
+["assist.not_understood"]
+status = 422
+actions = ["open_settings"]
+
+["assist.off"]
+status = 409
+actions = ["open_settings"]
+
+["assist.proposal_changed"]
+actions = ["open_settings"]
+
+["assist.refused"]
+actions = ["open_settings"]
+
+["assist.unreachable"]
+actions = ["open_settings"]
+
+["automation.job_done"]
+actions = ["close"]
+
+["automation.job_failed"]
+values = ["job", "run"]
+actions = ["close"]
+
+["automation.webhook_failed"]
+actions = ["close"]
+
+["backup.missing"]
+status = 404
+actions = ["close"]
+
+["capture.confirmed"]
+status = 409
+actions = ["close"]
+
+["capture.missing"]
+status = 404
+actions = ["close"]
+
+["capture.refused"]
+status = 403
+values = ["reason"]
+actions = ["close"]
+
+["category.folder_missing"]
+actions = ["close"]
+
+["category.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["category.last"]
+status = 409
+actions = ["close"]
+
+["category.missing"]
+status = 404
+actions = ["close"]
+
+["certificate.invalid"]
+status = 422
+actions = ["close"]
+
+["certificate.missing"]
+status = 404
+actions = ["close"]
+
+["channel.off"]
+status = 422
+actions = ["open_settings"]
+
+["checksum.mismatch"]
+status = 409
+values = ["actual", "expected"]
+actions = ["start_over"]
+
+["client.missing"]
+status = 404
+actions = ["close"]
+
+["configuration.invalid"]
+status = 422
+values = ["line"]
+actions = ["close"]
+
+["cookies.invalid"]
+status = 422
+values = ["line"]
+actions = ["close"]
+
+["core.check_joint"]
+actions = ["report"]
+
+["crawl.invalid"]
+status = 422
+values = ["field"]
+actions = ["resume"]
+
+["crawl.missing"]
+status = 404
+actions = ["resume"]
+
+["crawl.unreachable"]
+actions = ["resume"]
+
+["crawl_template.missing"]
+status = 404
+actions = ["resume"]
+
+["credential.missing"]
+status = 404
+actions = ["close"]
+
+["disk.denied"]
+actions = ["choose_folder"]
+
+["disk.failed"]
+actions = ["close"]
+
+["disk.folder_missing"]
+actions = ["choose_folder"]
+
+["disk.full"]
+status = 507
+values = ["missing_bytes"]
+actions = ["free_space", "choose_folder"]
+
+["disk.outside"]
+actions = ["close"]
+
+["dns.unreachable"]
+actions = ["open_settings"]
+
+["download.completed"]
+status = 409
+actions = ["resume"]
+
+["download.missing"]
+status = 404
+actions = ["resume"]
+
+["download.not_resumable"]
+status = 409
+actions = ["resume"]
+
+["engine.not_ready"]
+status = 503
+values = ["part"]
+actions = ["report"]
+
+["engine.not_started"]
+actions = ["report"]
+
+["errand.space"]
+values = ["missing_bytes"]
+actions = ["resume"]
+
+["events.expired"]
+status = 410
+actions = ["close"]
+
+["extract.damaged"]
+actions = ["close"]
+
+["extract.failed"]
+actions = ["close"]
+
+["extract.not_started"]
+actions = ["close"]
+
+["extract.outside"]
+values = ["entry"]
+actions = ["close"]
+
+["extract.password"]
+actions = ["close"]
+
+["extract.stopped"]
+actions = ["close"]
+
+["extract.timeout"]
+actions = ["close"]
+
+["extract.too_large"]
+actions = ["close"]
+
+["file.exists"]
+status = 409
+actions = ["choose_name"]
+
+["file.in_use"]
+actions = ["resume"]
+
+["file.missing"]
+status = 404
+actions = ["start_over"]
+
+["file.move_failed"]
+actions = ["close"]
+
+["file.no_free_name"]
+actions = ["choose_name"]
+
+["files.fixed"]
+status = 409
+actions = ["close"]
+
+["files.none"]
+status = 422
+actions = ["close"]
+
+["filter.invalid"]
+status = 422
+values = ["field", "name"]
+actions = ["close"]
+
+["filter.missing"]
+status = 404
+actions = ["close"]
+
+["fleet.no_gain"]
+actions = ["close"]
+
+["fleet.node_offline"]
+values = ["node"]
+actions = ["close"]
+
+["folder.in_use"]
+status = 409
+actions = ["choose_folder"]
+
+["folder.not_allowed"]
+status = 422
+values = ["reason"]
+actions = ["choose_folder"]
+
+["gain.one_lane"]
+status = 404
+actions = ["close"]
+
+["gate.denied"]
+status = 403
+values = ["code"]
+actions = ["close"]
+
+["github.limit"]
+values = ["until"]
+actions = ["resume"]
+
+["group.missing"]
+status = 404
+actions = ["close"]
+
+["host.missing"]
+actions = ["open_settings"]
+
+["host.sandbox"]
+actions = ["open_settings"]
+
+["idempotency.mismatch"]
+actions = ["close"]
+
+["image.fallback"]
+actions = ["close"]
+
+["import.invalid"]
+status = 422
+actions = ["close"]
+
+["import.missing"]
+status = 404
+actions = ["close"]
+
+["import.newer"]
+status = 422
+actions = ["close"]
+
+["insight.missing"]
+status = 404
+actions = ["close"]
+
+["job.cycle"]
+status = 409
+values = ["names"]
+actions = ["close"]
+
+["job.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["job.missing"]
+status = 404
+actions = ["close"]
+
+["job.running"]
+status = 409
+actions = ["close"]
+
+["lane.invalid"]
+status = 422
+values = ["field"]
+actions = ["open_settings"]
+
+["lane.last"]
+status = 409
+actions = ["open_settings"]
+
+["lane.missing"]
+status = 404
+actions = ["open_settings"]
+
+["lane.none"]
+actions = ["open_settings"]
+
+["lane.quota_used"]
+actions = ["open_settings"]
+
+["lane_rule.invalid"]
+status = 422
+values = ["index"]
+actions = ["open_settings"]
+
+["link.invalid"]
+status = 422
+actions = ["close"]
+
+["lock.ended"]
+status = 401
+actions = ["close"]
+
+["lock.wrong"]
+status = 401
+values = ["left"]
+actions = ["close"]
+
+["main.offline"]
+actions = ["resume"]
+
+["mark.damaged"]
+actions = ["start_over"]
+
+["mark.not_supported"]
+actions = ["close"]
+
+["media.damaged"]
+actions = ["close"]
+
+["media.empty"]
+actions = ["close"]
+
+["media.gap"]
+actions = ["close"]
+
+["media.lower"]
+actions = ["close"]
+
+["media.no_cover"]
+actions = ["close"]
+
+["media.part_missing"]
+actions = ["close"]
+
+["media.protected"]
+actions = ["close"]
+
+["media.sign_in"]
+actions = ["sign_in"]
+
+["media.unsupported"]
+actions = ["close"]
+
+["mirror.different"]
+actions = ["close"]
+
+["module.crashed"]
+actions = ["report"]
+
+["module.missing"]
+status = 404
+actions = ["report"]
+
+["module.off"]
+actions = ["report"]
+
+["mux.container_changed"]
+actions = ["close"]
+
+["mux.failed"]
+values = ["exit"]
+actions = ["report"]
+
+["mux.not_started"]
+actions = ["close"]
+
+["mux.output"]
+actions = ["close"]
+
+["mux.stopped"]
+actions = ["close"]
+
+["mux.timeout"]
+actions = ["close"]
+
+["network.measuring"]
+actions = ["resume"]
+
+["network.metered"]
+actions = ["open_settings"]
+
+["network.private_address"]
+actions = ["resume"]
+
+["network.refused"]
+actions = ["resume"]
+
+["network.unreachable"]
+actions = ["resume"]
+
+["network_test.running"]
+status = 409
+actions = ["resume"]
+
+["node.hours"]
+actions = ["open_settings"]
+
+["node.main"]
+status = 409
+actions = ["open_settings"]
+
+["node.missing"]
+status = 404
+actions = ["open_settings"]
+
+["node.month"]
+actions = ["open_settings"]
+
+["node.no_permission"]
+actions = ["open_settings"]
+
+["node.no_store"]
+actions = ["open_settings"]
+
+["node.refused"]
+status = 409
+values = ["code"]
+actions = ["open_settings"]
+
+["node.working"]
+actions = ["open_settings"]
+
+["notification_rule.invalid"]
+status = 422
+values = ["index"]
+actions = ["close"]
+
+["notify.blocked"]
+actions = ["open_settings"]
+
+["notify.unavailable"]
+actions = ["open_settings"]
+
+["oidc.off"]
+status = 404
+actions = ["close"]
+
+["operation.final"]
+status = 409
+actions = ["close"]
+
+["operation.invalid"]
+status = 422
+actions = ["close"]
+
+["operation.missing"]
+status = 404
+actions = ["close"]
+
+["os.refused"]
+actions = ["close"]
+
+["os.unsupported"]
+actions = ["close"]
+
+["package.damaged"]
+status = 422
+actions = ["start_over"]
+
+["pairing.missing"]
+status = 404
+actions = ["close"]
+
+["pairing.wait"]
+status = 429
+values = ["seconds"]
+actions = ["close"]
+
+["password.weak"]
+status = 422
+actions = ["close"]
+
+["plugin.checksum"]
+status = 422
+actions = ["close"]
+
+["plugin.missing"]
+status = 404
+actions = ["close"]
+
+["plugin.rights"]
+status = 422
+actions = ["close"]
+
+["policy.invalid"]
+values = ["field"]
+actions = ["close"]
+
+["power.low"]
+actions = ["open_settings"]
+
+["preview.not_possible"]
+actions = ["close"]
+
+["probe.missing"]
+status = 404
+actions = ["close"]
+
+["probe.not_picture"]
+status = 409
+actions = ["close"]
+
+["proposal.expired"]
+status = 410
+actions = ["close"]
+
+["proposal.missing"]
+status = 404
+actions = ["close"]
+
+["proxy.refused"]
+actions = ["open_settings"]
+
+["proxy.sign_in"]
+actions = ["sign_in"]
+
+["proxy.system_unreadable"]
+actions = ["open_settings"]
+
+["queue.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["queue.main"]
+status = 409
+actions = ["close"]
+
+["queue.missing"]
+status = 404
+actions = ["close"]
+
+["quota.exceeded"]
+status = 403
+values = ["limit", "used"]
+actions = ["open_settings"]
+
+["quota.used"]
+values = ["until"]
+actions = ["open_settings"]
+
+["range.missing"]
+status = 416
+actions = ["close"]
+
+["range.unsatisfiable"]
+actions = ["start_over"]
+
+["remote.denied"]
+status = 403
+actions = ["sign_in"]
+
+["remote.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["remote.missing"]
+status = 404
+actions = ["close"]
+
+["report.hours"]
+status = 422
+actions = ["close"]
+
+["resolution.missing"]
+status = 404
+actions = ["close"]
+
+["revision.missing"]
+status = 428
+actions = ["close"]
+
+["revision.old"]
+status = 412
+actions = ["close"]
+
+["run.exit_code"]
+values = ["code"]
+actions = ["close"]
+
+["run.not_started"]
+actions = ["close"]
+
+["run.py"]
+actions = ["close"]
+
+["run.stopped"]
+actions = ["close"]
+
+["run.timeout"]
+actions = ["close"]
+
+["s3.clock"]
+actions = ["resume"]
+
+["s3.credential"]
+actions = ["open_settings"]
+
+["s3.remote"]
+actions = ["resume"]
+
+["scan.infected"]
+status = 409
+values = ["name"]
+actions = ["close"]
+
+["scan.no_scanner"]
+actions = ["close"]
+
+["schedule.invalid"]
+status = 422
+values = ["field"]
+actions = ["open_settings"]
+
+["schedule.later"]
+actions = ["open_settings"]
+
+["schedule.missed"]
+actions = ["open_settings"]
+
+["schedule.off"]
+actions = ["open_settings"]
+
+["secrets.denied"]
+actions = ["close"]
+
+["secrets.locked"]
+status = 503
+actions = ["close"]
+
+["secrets.missing"]
+actions = ["close"]
+
+["session.locked"]
+actions = ["close"]
+
+["session.refused"]
+status = 401
+actions = ["close"]
+
+["session.wait"]
+status = 429
+values = ["seconds"]
+actions = ["close"]
+
+["setting.invalid"]
+status = 422
+values = ["field"]
+actions = ["open_settings"]
+
+["setting.managed"]
+status = 409
+values = ["field"]
+actions = ["open_settings"]
+
+["setup.done"]
+status = 409
+actions = ["close"]
+
+["setup.local_only"]
+status = 403
+actions = ["close"]
+
+["setup.wait"]
+status = 429
+actions = ["close"]
+
+["sftp.host_key"]
+status = 409
+values = ["fingerprint", "kind", "previous"]
+actions = ["close"]
+
+["signature.invalid"]
+values = ["key"]
+actions = ["start_over"]
+
+["signature.key_invalid"]
+status = 422
+actions = ["start_over"]
+
+["signature.key_missing"]
+status = 404
+actions = ["start_over"]
+
+["signature.unreadable"]
+actions = ["start_over"]
+
+["signature.unsupported"]
+actions = ["start_over"]
+
+["site_rule.built_in"]
+status = 409
+actions = ["close"]
+
+["site_rule.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["site_rule.missing"]
+status = 404
+actions = ["close"]
+
+["source.ambiguous"]
+actions = ["resume"]
+
+["source.bad_link"]
+actions = ["close"]
+
+["source.bad_response"]
+actions = ["resume"]
+
+["source.basic_refused"]
+actions = ["sign_in"]
+
+["source.busy"]
+actions = ["resume"]
+
+["source.changed"]
+status = 409
+actions = ["start_over"]
+
+["source.crashed"]
+actions = ["resume"]
+
+["source.human_check"]
+actions = ["open_page"]
+
+["source.interrupted"]
+actions = ["resume"]
+
+["source.link_expired"]
+actions = ["relink", "paste_link"]
+
+["source.missing"]
+actions = ["resume"]
+
+["source.no_ranges"]
+actions = ["start_over"]
+
+["source.off"]
+actions = ["resume"]
+
+["source.page_instead"]
+actions = ["resume"]
+
+["source.redirects"]
+actions = ["resume"]
+
+["source.refused"]
+actions = ["resume"]
+
+["source.sign_in"]
+status = 401
+actions = ["sign_in"]
+
+["source.size_unknown"]
+actions = ["close"]
+
+["source.unreachable"]
+status = 502
+actions = ["resume"]
+
+["source.unsupported"]
+actions = ["resume"]
+
+["stats.range"]
+status = 422
+actions = ["close"]
+
+["store.busy"]
+actions = ["report"]
+
+["store.damaged"]
+actions = ["report"]
+
+["store.failed"]
+actions = ["report"]
+
+["store.newer"]
+actions = ["report"]
+
+["store.upgrade_failed"]
+actions = ["report"]
+
+["subscription.invalid"]
+status = 422
+values = ["field"]
+actions = ["close"]
+
+["subscription.missing"]
+status = 404
+actions = ["close"]
+
+["tag.empty"]
+actions = ["close"]
+
+["tag.missing"]
+status = 404
+actions = ["close"]
+
+["task.stopped"]
+actions = ["close"]
+
+["tls.client_needed"]
+actions = ["open_settings"]
+
+["tls.expired"]
+values = ["until"]
+actions = ["open_settings"]
+
+["tls.failed"]
+actions = ["open_settings"]
+
+["tls.ignored"]
+actions = ["open_settings"]
+
+["tls.invalid"]
+actions = ["open_settings"]
+
+["tool.checksum"]
+status = 502
+actions = ["open_settings"]
+
+["tool.no_build"]
+status = 409
+actions = ["open_settings"]
+
+["tool.off"]
+values = ["name"]
+actions = ["open_settings"]
+
+["tool.stopped"]
+actions = ["close"]
+
+["torrent.file_changed"]
+values = ["name"]
+actions = ["close"]
+
+["torrent.metadata"]
+actions = ["close"]
+
+["torrent.missing"]
+status = 404
+actions = ["close"]
+
+["trash.unavailable"]
+actions = ["delete_for_good"]
+
+["update.none"]
+status = 409
+actions = ["close"]
+
+["upload.failed"]
+actions = ["resume"]
+
+["upload.size"]
+actions = ["close"]
+
+["user.exists"]
+status = 409
+actions = ["close"]
+
+["user.last_admin"]
+status = 409
+actions = ["close"]
+
+["user.missing"]
+status = 404
+actions = ["close"]
+
+["vpn.down"]
+actions = ["open_settings"]
+
+["webhook.invalid"]
+status = 422
+actions = ["close"]
+
+["webhook.missing"]
+status = 404
+actions = ["close"]
+
+["zip.damaged"]
+status = 422
+actions = ["close"]
+
+["zip.not_a_zip"]
+actions = ["close"]
