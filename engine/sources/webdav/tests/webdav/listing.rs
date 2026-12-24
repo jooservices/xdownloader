@@ -217,7 +217,6 @@ async fn a_page_may_not_list_the_home_network() {
 
 #[tokio::test]
 async fn a_link_that_cannot_be_read_is_a_bad_link() {
-    let server = served("/dav/", Act::Status(401)).await;
     let error = list(&request("not a link"), "/dav/", None)
         .await
         .err()
