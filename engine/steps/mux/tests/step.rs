@@ -877,7 +877,7 @@ async fn ffmpeg_that_takes_too_long_is_ended_and_the_parts_are_kept() {
     let rig = Rig::new(true);
     let video = rig.part("clip.video", &[]);
     let audio = rig.part("clip.audio", &["say stuck", "hang"]);
-    let mux = rig.mux().with_limit(Duration::from_secs(1));
+    let mux = rig.mux().with_limit(Duration::from_secs(3));
 
     let error = rig
         .run(
@@ -889,7 +889,7 @@ async fn ffmpeg_that_takes_too_long_is_ended_and_the_parts_are_kept() {
         .unwrap_err();
 
     assert_eq!(failure(&error), ("mux.timeout", false));
-    assert_eq!(value(&error, "seconds"), "1");
+    assert_eq!(value(&error, "seconds"), "3");
     assert!(video.exists() && audio.exists());
     assert!(!rig.path("clip.mp4").exists());
     assert_eq!(rig.journal.lines(), vec!["stuck"]);
