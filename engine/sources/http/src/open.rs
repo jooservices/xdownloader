@@ -1,7 +1,8 @@
 //! Sends one range and reports what really came.
 use crate::{
     HttpSource,
-    fetch::{bad_response, check_status, interrupted},
+    client::interrupted,
+    fetch::{bad_response, check_status},
     probe::content_length,
     validator::validator,
 };

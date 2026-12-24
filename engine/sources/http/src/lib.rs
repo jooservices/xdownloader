@@ -1,4 +1,6 @@
-//! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane.
+//! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane,
+//! with HTTP/2 when the server offers it.
+mod client;
 mod fetch;
 mod header;
 mod name;
@@ -6,30 +8,29 @@ mod open;
 mod probe;
 mod validator;
 
+pub use client::Client;
 pub use name::file_name;
 pub use open::{ContentRange, content_range};
 pub use validator::{modified_at, validator};
 
 use async_trait::async_trait;
-use rustls::{ClientConfig, RootCertStore, pki_types::CertificateDer};
-use std::sync::Arc;
 use url::Url;
 use xd_core::{
     lane::Lane,
     source::{Fit, Probe, Request, Source, SourceError, Transfer},
 };
 
-/// Loads ordinary web links over one connection per request.
+/// Loads ordinary web links over one connection per request: HTTP/2 when the server offers it.
 pub struct HttpSource {
-    tls: Arc<ClientConfig>,
+    client: Client,
 }
 
 impl HttpSource {
     /// Trusts the certificates of the system.
     pub fn new() -> Self {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        Self::with_roots(roots)
+        Self {
+            client: Client::system(),
+        }
     }
 
     /// Trusts only this certificate (DER), for example the one of a test server.
@@ -37,19 +38,16 @@ impl HttpSource {
     /// # Errors
     /// When the bytes are not a certificate.
     pub fn trusting(certificate: &[u8]) -> Result<Self, rustls::Error> {
-        let mut roots = RootCertStore::empty();
-        roots.add(CertificateDer::from(certificate.to_vec()))?;
-        Ok(Self::with_roots(roots))
+        Ok(Self {
+            client: Client::trusting(certificate)?,
+        })
     }
 
-    fn with_roots(roots: RootCertStore) -> Self {
-        let mut config = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Self {
-            tls: Arc::new(config),
-        }
+    /// Turns HTTP/2 on or off, the setting `http2` of the core. It is on at the start.
+    #[must_use]
+    pub fn with_h2(mut self, on: bool) -> Self {
+        self.client = self.client.with_h2(on);
+        self
     }
 }
 

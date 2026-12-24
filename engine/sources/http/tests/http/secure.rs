@@ -85,3 +85,19 @@ async fn a_server_that_hangs_up_during_the_handshake_is_transient() {
         }
     ));
 }
+
+#[tokio::test]
+async fn a_secure_link_without_a_port_goes_to_443_and_a_plain_one_to_80() {
+    let port = one_shot_server(b"").await;
+    let lane = MapLane::new(port);
+    let source = HttpSource::new();
+    let _ = source
+        .probe(&request("https://files.example/a"), &lane)
+        .await;
+    let _ = source
+        .probe(&request("http://files.example/a"), &lane)
+        .await;
+    let seen = lane.seen.lock().unwrap().clone();
+    let asked: Vec<_> = seen.iter().map(|to| (to.host.as_str(), to.port)).collect();
+    assert_eq!(asked, [("files.example", 443), ("files.example", 80)]);
+}
