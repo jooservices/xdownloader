@@ -10,7 +10,8 @@
     "web/api-client",
     "web/data",
     "web/views",
-    "web/app-web"
+    "web/app-web",
+    "web/extension"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
