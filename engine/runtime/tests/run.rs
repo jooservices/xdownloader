@@ -36,13 +36,31 @@ async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     panic!("timeout: {what}");
 }
 
-async fn get(port: u16, path: &str) -> String {
+/// One request on its own connection, with exactly these header lines; the whole answer as text.
+async fn request(port: u16, path: &str, headers: &[&str]) -> String {
     let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let head: String = headers.iter().map(|line| format!("{line}\r\n")).collect();
+    let request = format!("GET {path} HTTP/1.1\r\n{head}Connection: close\r\n\r\n");
     socket.write_all(request.as_bytes()).await.unwrap();
     let mut answer = String::new();
     socket.read_to_string(&mut answer).await.unwrap();
     answer
+}
+
+/// A call without the key of this computer.
+async fn get(port: u16, path: &str) -> String {
+    request(port, path, &["Host: 127.0.0.1"]).await
+}
+
+/// The line of `Authorization` with the key that the engine wrote into its home folder.
+fn bearer(home: &Path) -> String {
+    let key = std::fs::read_to_string(home.join("engine.key")).unwrap();
+    format!("Authorization: Bearer {key}")
+}
+
+/// A call with the key of this computer, as the command line sends it.
+async fn get_with_key(home: &Path, port: u16, path: &str) -> String {
+    request(port, path, &["Host: 127.0.0.1", &bearer(home)]).await
 }
 
 async fn failure(home: &Path, port: u16) -> StartError {
@@ -61,7 +79,9 @@ async fn it_runs_writes_engine_json_and_stops_cleanly() {
     until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
     let file = EngineFile::read(dir.path()).unwrap();
     assert_eq!((file.port, file.pid), (port, std::process::id()));
-    assert!(get(port, "/nothing").await.starts_with("HTTP/1.1 404"));
+    assert!(get(port, "/nothing").await.starts_with("HTTP/1.1 401"));
+    let unknown = get_with_key(dir.path(), port, "/nothing").await;
+    assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
     assert!(dir.path().join("engine.db").is_file());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("engine.key"))
@@ -180,13 +200,20 @@ async fn the_downloads_api_answers_over_the_real_port() {
     let (tx, stop) = stop();
     let engine = tokio::spawn(run(options(dir.path(), port), stop));
     until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
-    let missing = get(port, "/api/v1/downloads/dl_none").await;
+    let missing = get_with_key(dir.path(), port, "/api/v1/downloads/dl_none").await;
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
     assert!(missing.contains("download.missing"), "{missing}");
-    let roots = get(port, "/api/v1/storage/roots").await;
+    let roots = get_with_key(dir.path(), port, "/api/v1/storage/roots").await;
     assert!(roots.starts_with("HTTP/1.1 200"), "{roots}");
     assert!(roots.contains("\"id\":\"downloads\""), "{roots}");
     assert!(!roots.contains('\\'), "{roots}");
+    let without = get(port, "/api/v1/storage/roots").await;
+    assert!(without.starts_with("HTTP/1.1 401"), "{without}");
+    assert!(without.contains("access.no_key"), "{without}");
+    let foreign = ["Host: evil.com", &bearer(dir.path())];
+    let refused = request(port, "/api/v1/storage/roots", &foreign).await;
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    assert!(refused.contains("access.origin"), "{refused}");
     tx.send(true).unwrap();
     engine.await.unwrap().unwrap();
 }

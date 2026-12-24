@@ -537,6 +537,34 @@ impl Answer {
     }
 }
 
+/// A request with these headers, exactly as given.
+pub fn request(
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Bytes>,
+) -> HttpRequest<Body> {
+    let mut builder = HttpRequest::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder
+        .body(body.map_or_else(Body::empty, Body::from))
+        .expect("a request")
+}
+
+/// What the router answers to the request.
+pub async fn answer(router: &Router, request: HttpRequest<Body>) -> Answer {
+    let response = router.clone().oneshot(request).await.expect("an answer");
+    let (parts, body) = response.into_parts();
+    let bytes = body.collect().await.expect("a body").to_bytes();
+    Answer {
+        status: parts.status,
+        headers: parts.headers,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
 impl Rig {
     pub async fn call(
         &self,
@@ -545,26 +573,7 @@ impl Rig {
         headers: &[(&str, &str)],
         body: Option<Bytes>,
     ) -> Answer {
-        let mut builder = HttpRequest::builder().method(method).uri(uri);
-        for (name, value) in headers {
-            builder = builder.header(*name, *value);
-        }
-        let request = builder
-            .body(body.map_or_else(Body::empty, Body::from))
-            .expect("a request");
-        let response = self
-            .router
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("an answer");
-        let (parts, body) = response.into_parts();
-        let bytes = body.collect().await.expect("a body").to_bytes();
-        Answer {
-            status: parts.status,
-            headers: parts.headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        }
+        answer(&self.router, request(method, uri, headers, body)).await
     }
 
     pub async fn get(&self, uri: &str) -> Answer {

@@ -126,7 +126,17 @@ pub fn address(port: u16) -> String {
 /// # Errors
 /// The code of the failure of the system, for example `os.unsupported`.
 pub fn open_browser(os: &dyn Os, port: u16) -> Result<(), String> {
-    os.open(Path::new(&address(port))).map_err(|f| f.code)
+    open_address(os, &address(port))
+}
+
+/// Opens the Web UI at a new start address of this engine. The browser has no key; the code in the
+/// address buys it the cookie of a session.
+fn open_start(os: &dyn Os, access: &http::Access) -> Result<(), String> {
+    open_address(os, &access.start_address())
+}
+
+fn open_address(os: &dyn Os, address: &str) -> Result<(), String> {
+    os.open(Path::new(address)).map_err(|f| f.code)
 }
 
 /// The adapter of the computer this program runs on.
@@ -149,14 +159,6 @@ fn new_key() -> String {
             format!("{:016x}", hash.finish())
         })
         .collect()
-}
-
-fn key(home: &Path) -> Result<(), StartError> {
-    let path = home.join("engine.key");
-    if path.is_file() {
-        return Ok(());
-    }
-    std::fs::write(path, new_key()).map_err(StartError::Key)
 }
 
 async fn bind(first: u16) -> Result<(TcpListener, u16), StartError> {
@@ -186,18 +188,20 @@ fn context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
 /// # Errors
 /// Why it could not start; see [`StartError`].
 pub async fn run(options: Options, stop: Stop) -> Result<(), StartError> {
-    serve(options, stop, modules()).await
+    serve(options, stop, modules(), Arc::from(system_os())).await
 }
 
+/// [`run`] on the computer `os`, with these modules.
 async fn serve(
     options: Options,
     mut stop: Stop,
     all: Vec<Arc<dyn Module>>,
+    os: Arc<dyn Os>,
 ) -> Result<(), StartError> {
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
     let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
-    key(&options.home)?;
+    let key = http::write_key(&options.home).map_err(StartError::Key)?;
     let pool = xd_store_kit::open(&options.home.join("engine.db"))
         .await
         .map_err(StartError::Store)?;
@@ -217,6 +221,8 @@ async fn serve(
     };
     let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
     let (listener, port) = bind(options.port).await?;
+    let access = Arc::new(http::Access::new(key, port));
+    let router = http::protect(router, access.clone());
     let engine = EngineFile {
         port,
         pid: std::process::id(),
@@ -225,7 +231,7 @@ async fn serve(
     engine.write(&options.home).map_err(StartError::Key)?;
     log.write("info", "engine started", &[("port", &port.to_string())]);
     if options.open_browser {
-        report(&log, open_browser(&*system_os(), port));
+        report(&log, open_start(&*os, &access));
     }
     let served = axum::serve(listener, router).with_graceful_shutdown(async move {
         stop.wait().await;
@@ -361,7 +367,8 @@ mod tests {
             port: 17489,
             open_browser: false,
         };
-        let engine = tokio::spawn(serve(options, Stop(rx), vec![Arc::new(Probe(&STEPS))]));
+        let all: Vec<Arc<dyn Module>> = vec![Arc::new(Probe(&STEPS))];
+        let engine = tokio::spawn(serve(options, Stop(rx), all, Arc::new(FakeOs::default())));
         while EngineFile::read(dir.path()).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -369,5 +376,121 @@ mod tests {
         tx.send(true).unwrap();
         engine.await.unwrap().unwrap();
         assert_eq!(STEPS.load(Ordering::SeqCst), 11);
+    }
+
+    /// One request on its own connection, with these header lines; the whole answer as text.
+    async fn fetch(port: u16, path: &str, headers: &[&str]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let lines = ["Host: 127.0.0.1", "Connection: close"]
+            .iter()
+            .chain(headers);
+        let head = lines.map(|line| format!("{line}\r\n")).collect::<String>();
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\n{head}\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        socket.read_to_string(&mut text).await.unwrap();
+        text
+    }
+
+    /// An engine on a free port, started as a user starts it, with a fake computer that records
+    /// what is opened.
+    struct Running {
+        dir: tempfile::TempDir,
+        port: u16,
+        os: Arc<FakeOs>,
+        stop: watch::Sender<bool>,
+        engine: tokio::task::JoinHandle<Result<(), StartError>>,
+    }
+
+    impl Running {
+        async fn start(open_browser: bool) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = free.local_addr().unwrap().port();
+            drop(free);
+            let os = Arc::new(FakeOs::default());
+            let (stop, rx) = watch::channel(false);
+            let options = Options {
+                home: dir.path().to_path_buf(),
+                port,
+                open_browser,
+            };
+            let engine = tokio::spawn(serve(options, Stop(rx), vec![], os.clone()));
+            while EngineFile::read(dir.path()).is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Self {
+                dir,
+                port,
+                os,
+                stop,
+                engine,
+            }
+        }
+
+        async fn end(self) {
+            self.stop.send(true).unwrap();
+            self.engine.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_browser_gets_a_start_address_that_works_once_and_buys_the_cookie() {
+        let running = Running::start(true).await;
+        let port = running.port;
+        let opened = opened(&running.os);
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        let own = format!("http://127.0.0.1:{port}");
+        let start = opened[0].strip_prefix(&own).unwrap();
+        assert!(start.starts_with("/start?code="), "{start}");
+        let first = fetch(port, start, &[]).await;
+        assert!(first.starts_with("HTTP/1.1 303"), "{first}");
+        let cookie = first.lines().find_map(|l| l.strip_prefix("set-cookie: "));
+        let cookie = cookie.unwrap().split(';').next().unwrap().to_owned();
+        let again = fetch(port, start, &[]).await;
+        assert!(again.starts_with("HTTP/1.1 401"), "{again}");
+        assert!(again.contains("session.refused"), "{again}");
+        let roots = "/api/v1/storage/roots";
+        let without = fetch(port, roots, &[]).await;
+        assert!(without.starts_with("HTTP/1.1 401"), "{without}");
+        assert!(without.contains("access.no_key"), "{without}");
+        let with = fetch(port, roots, &[&format!("Cookie: {cookie}")]).await;
+        assert!(with.starts_with("HTTP/1.1 200"), "{with}");
+        let key = std::fs::read_to_string(running.dir.path().join("engine.key")).unwrap();
+        let with = fetch(port, roots, &[&format!("Authorization: Bearer {key}")]).await;
+        assert!(with.starts_with("HTTP/1.1 200"), "{with}");
+        running.end().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_browser_no_start_code_is_made() {
+        let running = Running::start(false).await;
+        assert!(opened(&running.os).is_empty());
+        running.end().await;
+    }
+
+    /// What the fake computer was asked to open, in order.
+    fn opened(os: &FakeOs) -> Vec<String> {
+        let calls = os.calls.lock().unwrap().clone();
+        let paths = calls.into_iter().map(|call| match call {
+            Call::Open(path) => Some(path),
+            _ => None,
+        });
+        paths
+            .flatten()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn only_what_was_opened_is_listed() {
+        let os = FakeOs::default();
+        os.open(Path::new("one")).unwrap();
+        os.show_in_folder(Path::new("two")).unwrap();
+        os.open(Path::new("three")).unwrap();
+        assert_eq!(opened(&os), ["one", "three"]);
     }
 }
