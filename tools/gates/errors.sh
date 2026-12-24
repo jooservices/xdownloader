@@ -9,9 +9,9 @@ cd "$(dirname "$0")/../.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-grep -oE '^\["[^"]+"\]' api/errors.toml | tr -d '[]"' | sort -u > "$work/toml"
+grep -oE '^\["[^"]+"\]' api/errors.toml | tr -d '[]"\r' | sort -u > "$work/toml"
 awk '/^export const CODES/ { on = 1; next } /^\] as const/ { on = 0 } on' web/design/errors/codes.ts |
-  tr -d ' ",' | sort -u > "$work/web"
+  tr -d ' \r",' | sort -u > "$work/web"
 
 find engine apps -name '*.rs' -not -path '*/tests/*' -not -path '*/target/*' -print0 |
   xargs -0 awk '

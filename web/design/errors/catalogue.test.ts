@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,11 @@ import { describeError, errors, isCode } from "./catalogue.ts";
 import { ACTION_IDS, CODES } from "./codes.ts";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const TOMLS = readFileSync(join(ROOT, "api/errors.toml"), "utf8");
+function read(path: string): string {
+  return readFileSync(join(ROOT, path), "utf8").replace(/\r\n/g, "\n");
+}
+
+const TOMLS = read("api/errors.toml");
 
 type Row = { code: string; values: string[]; actions: string[] };
 
@@ -105,7 +109,8 @@ test("a known code keeps the values it came with", () => {
   expect(translate(vi, entry.text, values)).toContain("4096");
 });
 
-function runGate(extra: { rust: string; web?: string }): { status: number | null; out: string } {
+function runGate(extra: { rust: string; web?: string; eol?: string }): { status: number | null; out: string } {
+  const eol = extra.eol ?? "\n";
   const dir = mkdtempSync(join(tmpdir(), "xd-errors-gate-"));
   try {
     mkdirSync(join(dir, "tools/gates"), { recursive: true });
@@ -114,11 +119,11 @@ function runGate(extra: { rust: string; web?: string }): { status: number | null
     mkdirSync(join(dir, "engine/core/src"), { recursive: true });
     mkdirSync(join(dir, "engine/core/tests"), { recursive: true });
     mkdirSync(join(dir, "apps"), { recursive: true });
-    cpSync(join(ROOT, "tools/gates/errors.sh"), join(dir, "tools/gates/errors.sh"));
-    cpSync(join(ROOT, "api/errors.toml"), join(dir, "api/errors.toml"));
+    writeFileSync(join(dir, "tools/gates/errors.sh"), read("tools/gates/errors.sh"));
+    writeFileSync(join(dir, "api/errors.toml"), read("api/errors.toml").replace(/\n/g, eol));
     writeFileSync(
       join(dir, "web/design/errors/codes.ts"),
-      extra.web ?? readFileSync(join(ROOT, "web/design/errors/codes.ts"), "utf8"),
+      (extra.web ?? read("web/design/errors/codes.ts")).replace(/\n/g, eol),
     );
     writeFileSync(join(dir, "engine/core/src/lib.rs"), extra.rust);
     writeFileSync(join(dir, "engine/core/tests/t.rs"), 'fn t() { Failure::new("test.only"); }\n');
@@ -145,11 +150,17 @@ test("the gate passes when every code is known, and skips test code in a source 
 });
 
 test("the gate names a code that errors.toml has and the catalogue has not, and the reverse", () => {
-  const web = readFileSync(join(ROOT, "web/design/errors/codes.ts"), "utf8")
+  const web = read("web/design/errors/codes.ts")
     .replace('  "disk.full",\n', "")
     .replace('  "disk.failed",\n', '  "disk.failed",\n  "web.extra",\n');
   const run = runGate({ rust: "fn f() {}\n", web });
   expect(run.status).toBe(1);
   expect(run.out).toContain("errors: disk.full is in api/errors.toml but has no entry");
   expect(run.out).toContain("errors: web.extra is in web/design/errors/codes.ts but not in");
+});
+
+test("the gate reads files that were checked out with Windows line ends", () => {
+  const run = runGate({ rust: 'fn f() { Failure::new("disk.full") }\n', eol: "\r\n" });
+  expect(run.out).toBe("");
+  expect(run.status).toBe(0);
 });
