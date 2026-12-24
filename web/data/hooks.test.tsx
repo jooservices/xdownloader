@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { useConnection, useDownload, useProgress } from "./hooks.ts";
+import { useChange, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
 import { store } from "./store.ts";
 import { download, progress, startEngine } from "./testkit.ts";
 
@@ -62,4 +62,26 @@ test("useConnection gives the state and a retry that asks the feed", async () =>
   expect(screen.getByRole("button").textContent).toBe("engine_stopped");
   act(() => screen.getByRole("button").click());
   expect(worker.postMessage).toHaveBeenCalledWith({ t: "retry" });
+});
+
+function Tools(p: { id: string }) {
+  const change = useChange(p.id);
+  const lanes = useLanes();
+  const credentials = useCredentials();
+  return (
+    <button onClick={() => void change({ note: "n" })}>
+      {lanes.length}-{credentials.length}
+    </button>
+  );
+}
+
+test("useChange saves through the store; useLanes and useCredentials read the lists", async () => {
+  const engine = startEngine();
+  engine.downloads.set("t", download("t", 2));
+  engine.lists.lanes = [{ id: "l" }];
+  await store.ensure("t");
+  render(<Tools id="t" />);
+  const button = await screen.findByText("1-0");
+  await act(async () => button.click());
+  expect(engine.patches[0]?.ifMatch).toBe("2");
 });

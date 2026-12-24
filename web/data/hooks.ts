@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { getClient } from "./events.ts";
-import { store, type Connection, type Download, type Progress } from "./store.ts";
+import { readCredentials, readLanes, useList, type Credential, type Lane } from "./lists.ts";
+import { store, type Connection, type Download, type DownloadChange, type Progress, type Saved } from "./store.ts";
 
 export function useDownload(id: string): Download | undefined {
   useEffect(() => {
@@ -27,3 +28,10 @@ export function useConnection(): { state: Connection; retry(): void } {
   const state = useSyncExternalStore(store.watchConnection, store.connection);
   return useMemo(() => ({ state, retry: () => getClient().retry() }), [state]);
 }
+
+export function useChange(id: string): (change: DownloadChange) => Promise<Saved> {
+  return useCallback((change) => store.change(id, change), [id]);
+}
+
+export const useLanes = (): Lane[] => useList(readLanes);
+export const useCredentials = (): Credential[] => useList(readCredentials);

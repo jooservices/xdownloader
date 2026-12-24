@@ -119,3 +119,42 @@ test("progress and connection reach their own watchers; unwatching stops them", 
 test("the shared store starts empty", () => {
   expect(shared.download("none")).toBeUndefined();
 });
+
+test("change sends one PATCH with If-Match of the revision it holds and keeps the answer", async () => {
+  const engine = startEngine();
+  engine.downloads.set("a", download("a", 4));
+  const s = createStore();
+  await s.ensure("a");
+  expect(await s.change("a", { note: "x" })).toEqual({ kind: "saved" });
+  expect(engine.patches).toEqual([{ id: "a", ifMatch: "4", body: { note: "x" } }]);
+  expect(s.download("a")?.revision).toBe(5);
+});
+
+test("change on a download it does not hold sends nothing", async () => {
+  const engine = startEngine();
+  expect(await createStore().change("none", {})).toEqual({ kind: "failed", code: "download.missing" });
+  expect(engine.patches).toEqual([]);
+});
+
+test("a 412 reads the newer download and says conflict; nothing is sent again", async () => {
+  const engine = startEngine();
+  engine.downloads.set("a", download("a", 4));
+  const s = createStore();
+  await s.ensure("a");
+  engine.downloads.set("a", download("a", 7, { name: "newer" }));
+  engine.patchAnswers.push(412);
+  expect(await s.change("a", { note: "x" })).toEqual({ kind: "conflict" });
+  expect(s.download("a")?.name).toBe("newer");
+  expect(engine.patches).toHaveLength(1);
+});
+
+test("another problem gives its code; no answer gives engine.unreachable; an empty answer fails", async () => {
+  const engine = startEngine();
+  engine.downloads.set("a", download("a", 1));
+  const s = createStore();
+  await s.ensure("a");
+  engine.patchAnswers.push(422, "down", 204);
+  expect(await s.change("a", {})).toEqual({ kind: "failed", code: "test.422" });
+  expect(await s.change("a", {})).toEqual({ kind: "failed", code: "engine.unreachable" });
+  expect(await s.change("a", {})).toEqual({ kind: "failed", code: "answer.empty" });
+});

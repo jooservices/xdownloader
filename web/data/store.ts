@@ -4,6 +4,8 @@ import type { components } from "../api-client/schema.ts";
 export type Download = components["schemas"]["Download"];
 export type Progress = components["schemas"]["Progress"];
 export type Event = components["schemas"]["Event"];
+export type DownloadChange = components["schemas"]["DownloadChange"];
+export type Saved = { kind: "saved" } | { kind: "conflict" } | { kind: "failed"; code: string };
 export type Connection = "open" | "offline" | "engine_stopped" | "signed_out" | "other_version";
 
 const viaGlobal = (request: Request) => globalThis.fetch(request);
@@ -47,6 +49,39 @@ export function createStore() {
         drop(id);
       }
     }
+  }
+
+  // One PATCH with the revision the user saw. A 412 reads the newer download and keeps it for the view to show.
+  async function change(id: string, body: DownloadChange): Promise<Saved> {
+    const have = downloads.get(id);
+    if (have === undefined) {
+      return { kind: "failed", code: "download.missing" };
+    }
+    try {
+      const reply = await api.PATCH("/downloads/{id}", {
+        params: { path: { id }, header: { "If-Match": String(have.revision) } },
+        body,
+        fetch: viaGlobal,
+      });
+      if (reply.data === undefined) {
+        return { kind: "failed", code: "answer.empty" };
+      }
+      put(reply.data);
+      return { kind: "saved" };
+    } catch (error) {
+      return settle(id, error);
+    }
+  }
+
+  async function settle(id: string, error: unknown): Promise<Saved> {
+    if (!(error instanceof ProblemError)) {
+      return { kind: "failed", code: "engine.unreachable" };
+    }
+    if (error.status === 412) {
+      await load(id);
+      return { kind: "conflict" };
+    }
+    return { kind: "failed", code: error.code };
   }
 
   async function readAll(): Promise<Download[]> {
@@ -114,6 +149,7 @@ export function createStore() {
       state = next;
       notify("c");
     },
+    change,
     ensure: (id: string): Promise<void> => (downloads.has(id) ? Promise.resolve() : load(id)),
     apply,
     reloadAll,
