@@ -3051,7 +3051,20 @@ dependencies = [
 name = "xd-feature-capture"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "tower",
+ "utoipa",
+ "utoipa-axum",
+ "xd-api-kit",
  "xd-core",
+ "xd-test-kit",
 ]
 
 [[package]]
