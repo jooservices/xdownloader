@@ -7,7 +7,7 @@ import "@xdownloader/design/tokens.css";
 
 export function Providers(p: { children?: ReactNode }) {
   return (
-    <MantineProvider theme={theme} cssVariablesResolver={variables}>
+    <MantineProvider theme={theme} cssVariablesResolver={variables} defaultColorScheme="auto">
       <LanguageProvider language="vi">{p.children}</LanguageProvider>
     </MantineProvider>
   );

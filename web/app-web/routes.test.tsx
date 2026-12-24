@@ -1,8 +1,13 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
 import { buildRoutes, routes } from "./routes.tsx";
+
+vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
+stubRequest();
+startEngine();
 
 afterEach(cleanup);
 
