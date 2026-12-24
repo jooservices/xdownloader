@@ -343,11 +343,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let copies = tokio::spawn(daily.run(stop.clone()));
-    let live = xd_api_kit::Live::new(Arc::new(xd_api_kit::ProgressHub::new()));
-    let feed = tokio::spawn({
-        let (live, pool, stop) = (live.clone(), pool.clone(), stop.clone());
-        async move { live.run(pool, stop).await }
-    });
+    let (live, feed) = live_feed(&pool, &stop);
     let state = ApiState {
         downloads: cx.downloads,
         pool,
@@ -360,7 +356,7 @@ pub async fn serve(
             http::modules(Arc::new(modules)),
             http::backup_routes(&backups),
             http::status_routes(status),
-            live.routes(),
+            live,
         ],
         state,
     );
@@ -383,8 +379,7 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = copies.await;
-    let _ = feed.await;
+    let _ = tokio::join!(copies, feed);
     let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;
@@ -392,6 +387,20 @@ pub async fn serve(
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
+}
+
+/// `GET /events`, and the task that follows the stored events for it until `stop` ends.
+fn live_feed(
+    pool: &xd_store_kit::Pool,
+    stop: &Stop,
+) -> (xd_api_kit::Routes, tokio::task::JoinHandle<()>) {
+    let live = xd_api_kit::Live::new(Arc::new(xd_api_kit::ProgressHub::new()));
+    let routes = live.routes();
+    let (pool, stop) = (pool.clone(), stop.clone());
+    (
+        routes,
+        tokio::spawn(async move { live.run(pool, stop).await }),
+    )
 }
 
 /// The guard of the engine. On an address that the owner opened to other devices it accepts any
