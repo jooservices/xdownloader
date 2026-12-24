@@ -8,10 +8,21 @@ repository.workspace = true
 description = "Measures where a download loses time and names the bottleneck"
 
 [dependencies]
+async-trait = "0.1"
+axum = "0.8"
 serde = { version = "1", features = ["derive"] }
+utoipa = "6"
+utoipa-axum = "0.3"
+xd-api-kit = { path = "../../kits/api-kit" }
 
 [dev-dependencies]
+http-body-util = "0.1"
 serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
+xd-core = { path = "../../core" }
+xd-store-kit = { path = "../../kits/store-kit" }
 
 [lints]
 workspace = true
