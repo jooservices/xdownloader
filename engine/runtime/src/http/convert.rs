@@ -1,0 +1,348 @@
+//! Between the objects of the API and the contracts of the core.
+//!
+//! The core carries choices of modules unread in `Request::options`. What the core has no field for
+//! (extras, mirrors, the answer to a duplicate, the wish for a video) is kept there until the module
+//! that owns it exists: `downloads` for the first three, `media` for the last.
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
+use http::{HeaderName, HeaderValue, Method, Uri};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use xd_core::control::{self, New, Patch, Snapshot};
+use xd_core::source::Request;
+
+use super::problem::{invalid, not_allowed};
+use super::time::rfc3339;
+use super::wire::{
+    Download, DownloadChange, Extras, Failure, Header, NewDownload, Plan, ProbeIn, Target,
+};
+use super::{BY, OWNER};
+use xd_api_kit::Problem;
+
+/// Where the API keeps its choices in `Request::options`.
+const OPTIONS: &str = "downloads";
+
+fn check_url(url: &str) -> Result<(), Problem> {
+    let uri: Uri = url.parse().map_err(|_| invalid())?;
+    if uri.scheme().is_some() && uri.host().is_some_and(|host| !host.is_empty()) {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+fn method(text: Option<&str>) -> Result<String, Problem> {
+    let upper = text.unwrap_or("GET").to_ascii_uppercase();
+    Method::from_bytes(upper.as_bytes())
+        .map(|method| method.as_str().to_owned())
+        .map_err(|_| invalid())
+}
+
+fn pairs(headers: &[Header]) -> Result<Vec<(String, String)>, Problem> {
+    headers
+        .iter()
+        .map(|header| {
+            HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| invalid())?;
+            HeaderValue::from_str(&header.value).map_err(|_| invalid())?;
+            Ok((header.name.clone(), header.value.clone()))
+        })
+        .collect()
+}
+
+fn body(text: Option<&str>) -> Result<Option<Bytes>, Problem> {
+    text.map(|text| {
+        STANDARD
+            .decode(text)
+            .map(Bytes::from)
+            .map_err(|_| invalid())
+    })
+    .transpose()
+}
+
+/// The link of a probe or of a new download, with what goes with it.
+pub(super) struct Link<'a> {
+    pub url: &'a str,
+    pub method: Option<&'a str>,
+    pub headers: &'a [Header],
+    pub body_base64: Option<&'a str>,
+    pub page_url: Option<&'a str>,
+    pub credential: Option<&'a str>,
+}
+
+impl Link<'_> {
+    /// The request for a source; the user chose the address.
+    pub(super) fn request(&self) -> Result<Request, Problem> {
+        check_url(self.url)?;
+        Ok(Request {
+            link: self.url.to_owned(),
+            method: method(self.method)?,
+            page: self.page_url.map(str::to_owned),
+            headers: pairs(self.headers)?,
+            body: body(self.body_base64)?,
+            credential: self.credential.map(str::to_owned),
+            ..Request::default()
+        })
+    }
+}
+
+impl ProbeIn {
+    pub(super) fn link(&self) -> Link<'_> {
+        Link {
+            url: &self.url,
+            method: self.method.as_deref(),
+            headers: self.headers.as_deref().unwrap_or_default(),
+            body_base64: self.body_base64.as_deref(),
+            page_url: self.page_url.as_deref(),
+            credential: self.credential.as_deref(),
+        }
+    }
+}
+
+/// The extras of a download as the API shows them: the link carries the headers and the credential.
+pub(super) fn extras_of(request: &Request) -> Extras {
+    let mut extras = request
+        .options
+        .get(OPTIONS)
+        .and_then(|own| own.get("extras"))
+        .and_then(|stored| serde_json::from_value::<Extras>(stored.clone()).ok())
+        .unwrap_or_default();
+    extras.headers = request
+        .headers
+        .iter()
+        .map(|(name, value)| Header {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    extras.credential.clone_from(&request.credential);
+    extras
+}
+
+/// Puts extras into the request: headers and credential are the request's own, the rest is kept in the options.
+fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), Problem> {
+    request.headers = pairs(&extras.headers)?;
+    request.credential.clone_from(&extras.credential);
+    let mut rest = extras.clone();
+    rest.headers.clear();
+    rest.credential = None;
+    let own = request
+        .options
+        .entry(OPTIONS.to_owned())
+        .or_insert_with(|| json!({}));
+    own["extras"] = json!(rest);
+    Ok(())
+}
+
+fn core_plan(plan: &Plan) -> Result<control::Plan, Problem> {
+    if !(-1..=1).contains(&plan.priority) {
+        return Err(invalid());
+    }
+    Ok(control::Plan {
+        connections: plan.connections,
+        bytes_per_sec: plan.bytes_per_sec,
+        queue: plan.queue.clone(),
+        priority: plan.priority,
+    })
+}
+
+fn wire_plan(plan: &control::Plan) -> Plan {
+    Plan {
+        connections: plan.connections,
+        bytes_per_sec: plan.bytes_per_sec,
+        queue: plan.queue.clone(),
+        priority: plan.priority,
+    }
+}
+
+fn core_target(target: Target) -> control::Target {
+    control::Target {
+        root: target.root,
+        folder: target.folder,
+        name: target.name,
+    }
+}
+
+fn wire_target(target: &control::Target) -> Target {
+    Target {
+        root: target.root.clone(),
+        folder: target.folder.clone(),
+        name: target.name.clone(),
+    }
+}
+
+/// A folder and a name that cannot leave the allowed folder; the roots are asked of the disk.
+pub(super) fn check_names(target: &control::Target) -> Result<(), Problem> {
+    let folder = &target.folder;
+    let outside = folder.starts_with('/')
+        || folder.contains(['\\', ':'])
+        || folder.split('/').any(|part| part == "..");
+    if outside {
+        return Err(not_allowed("outside"));
+    }
+    let bad_name = target
+        .name
+        .as_ref()
+        .is_some_and(|name| name.contains(['/', '\\']) || name == "..");
+    if bad_name {
+        return Err(not_allowed("name"));
+    }
+    Ok(())
+}
+
+impl NewDownload {
+    /// The download for the core.
+    pub(super) fn build(self) -> Result<New, Problem> {
+        let link = Link {
+            url: &self.url,
+            method: self.method.as_deref(),
+            headers: &[],
+            body_base64: self.body_base64.as_deref(),
+            page_url: self.page_url.as_deref(),
+            credential: None,
+        };
+        let mut request = link.request()?;
+        let mut extras = self.extras.unwrap_or_default();
+        let mut headers = self.headers.unwrap_or_default();
+        headers.append(&mut extras.headers);
+        extras.headers = headers;
+        extras.credential = self.credential.or(extras.credential);
+        store_extras(&mut request, &extras)?;
+        request.options.entry(OPTIONS.to_owned()).and_modify(|own| {
+            own["mirrors"] = json!(self.mirrors);
+            own["resolution"] = json!(self.resolution);
+            own["on_duplicate"] = json!(self.on_duplicate);
+        });
+        if let Some(media) = &self.media {
+            request.options.insert("media".to_owned(), json!(media));
+        }
+        Ok(New {
+            request,
+            target: core_target(self.target.unwrap_or_default()),
+            desired: self.desired_state.unwrap_or_default(),
+            owner: OWNER.to_owned(),
+            by: BY.to_owned(),
+            group: self.group,
+            plan: core_plan(&self.plan.unwrap_or_default())?,
+        })
+    }
+}
+
+/// Current values with the fields of the change on top: a field that is `null` is `null`.
+fn merged<T: Serialize + DeserializeOwned>(
+    current: &T,
+    change: Option<&Value>,
+) -> Result<Option<T>, Problem> {
+    let Some(change) = change else {
+        return Ok(None);
+    };
+    let over = change.as_object().ok_or_else(invalid)?;
+    let mut base = json!(current);
+    base.as_object_mut()
+        .into_iter()
+        .for_each(|fields| fields.extend(over.clone()));
+    serde_json::from_value(base)
+        .map(Some)
+        .map_err(|_| invalid())
+}
+
+impl DownloadChange {
+    /// Everything but the wish needs the revision the client read.
+    pub(super) fn needs_revision(&self) -> bool {
+        self.url.is_some()
+            || self.headers.is_some()
+            || self.target.is_some()
+            || self.urgent.is_some()
+            || self.plan.is_some()
+            || self.extras.is_some()
+            || self.group.is_some()
+            || self.tags.is_some()
+            || self.note.is_some()
+            || self.page_url.is_some()
+    }
+
+    fn request(&self, current: &Request) -> Result<Option<Request>, Problem> {
+        let touched = self.url.is_some()
+            || self.headers.is_some()
+            || self.page_url.is_some()
+            || self.extras.is_some();
+        if !touched {
+            return Ok(None);
+        }
+        let mut request = current.clone();
+        if let Some(url) = &self.url {
+            check_url(url)?;
+            request.link.clone_from(url);
+        }
+        if let Some(headers) = &self.headers {
+            request.headers = pairs(headers)?;
+        }
+        if let Some(page) = &self.page_url {
+            request.page = Some(page.clone());
+        }
+        if let Some(extras) = merged(&extras_of(&request), self.extras.as_ref())? {
+            store_extras(&mut request, &extras)?;
+        }
+        Ok(Some(request))
+    }
+
+    /// What to change in the core; `None` when the core has nothing to do. Tags, note and `urgent`
+    /// wait for the modules that store them.
+    pub(super) fn patch(&self, now: &Snapshot) -> Result<Option<Patch>, Problem> {
+        let plan = merged(&wire_plan(&now.plan), self.plan.as_ref())?;
+        let target = merged(&wire_target(&now.target), self.target.as_ref())?;
+        let patch = Patch {
+            request: self.request(&now.request)?,
+            plan: plan.as_ref().map(core_plan).transpose()?,
+            group: self.group.clone(),
+            target: target.map(core_target),
+        };
+        let any = patch.request.is_some()
+            || patch.plan.is_some()
+            || patch.group.is_some()
+            || patch.target.is_some();
+        Ok(any.then_some(patch))
+    }
+}
+
+fn wire_failure(failure: &control::Failure) -> Failure {
+    Failure {
+        code: failure.code.clone(),
+        values: failure.values.clone(),
+    }
+}
+
+/// One download as a client sees it. The fields of modules that do not exist yet are empty.
+pub(super) fn download(s: &Snapshot) -> Download {
+    Download {
+        id: s.id.clone(),
+        name: s.name.clone(),
+        site: s.request.site().to_owned(),
+        url: s.request.link.clone(),
+        target: wire_target(&s.target),
+        kind: "other",
+        state: s.state,
+        desired_state: s.desired,
+        hold: s.hold.as_ref().map(wire_failure),
+        paused_by: s.paused_by.clone(),
+        done: s.done,
+        size: s.size,
+        plan: wire_plan(&s.plan),
+        failure: s.failure.as_ref().map(wire_failure),
+        extras: extras_of(&s.request),
+        resumable: false,
+        verified: "unchecked",
+        scan: "none",
+        presence: "here",
+        tags: Vec::new(),
+        note: "",
+        page_url: s.request.page.clone(),
+        group: s.group.clone(),
+        owner: s.owner.clone(),
+        by: s.by.clone(),
+        added_at: rfc3339(s.added_at),
+        finished_at: None,
+        revision: s.revision,
+    }
+}

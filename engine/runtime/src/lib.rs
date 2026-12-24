@@ -1,5 +1,7 @@
 //! Assembly of the engine: the only place that names the modules.
+mod direct;
 mod home;
+pub mod http;
 mod lock;
 mod log;
 mod unready;
@@ -12,7 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::ApiState;
 use xd_core::control::Events;
 pub use xd_core::control::Stop;
@@ -135,7 +137,7 @@ pub fn system_os() -> Box<dyn Os> {
 
 /// The modules of the engine; a new module is one line here.
 fn modules() -> Vec<Arc<dyn Module>> {
-    Vec::new()
+    vec![Arc::new(direct::DirectModule)]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.
@@ -205,13 +207,15 @@ async fn serve(
     let events = Events(broadcast::channel(256).0);
     let (cx, _settings) = context(&events);
     let ids: Vec<_> = all.iter().map(|m| m.manifest().id).collect();
-    let mut registry = Registry::start(all, cx.clone()).await;
+    let registry = Arc::new(RwLock::new(Registry::start(all, cx.clone()).await));
+    let folder = download_dir(Host::current(), &|name| std::env::var(name).ok());
+    let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
     let state = ApiState {
         downloads: cx.downloads,
         pool,
         events,
     };
-    let (router, _) = xd_api_kit::assemble(Vec::new(), state);
+    let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
     let (listener, port) = bind(options.port).await?;
     let engine = EngineFile {
         port,
@@ -228,6 +232,7 @@ async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
+    let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;
     }
