@@ -1,0 +1,30 @@
+[package]
+name = "xd-step-mux"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Joins picture and sound into one MP4 or MKV with ffmpeg, without encoding again"
+
+[[bin]]
+# Test helper: stands in for ffmpeg. It reads its arguments like ffmpeg does and acts by what its input files say.
+name = "xd-fake-ffmpeg"
+path = "tests/support/fake_ffmpeg.rs"
+test = false
+doc = false
+
+[dependencies]
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync", "fs"] }
+xd-core = { path = "../../core" }
+xd-tool-kit = { path = "../../kits/tool-kit" }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync"] }
+
+[lints]
+workspace = true
