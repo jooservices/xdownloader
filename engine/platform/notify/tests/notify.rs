@@ -1,5 +1,6 @@
+use std::sync::atomic::Ordering;
 use xd_platform_notify::fake::FakeNotifier;
-use xd_platform_notify::{Notice, Notifier, NotifyError, system};
+use xd_platform_notify::{Notice, Notifier, NotifyError, SystemNotifier, system};
 
 fn notice() -> Notice {
     Notice {
@@ -32,4 +33,14 @@ fn codes_of_the_errors() {
         .code(),
         "notify.blocked"
     );
+}
+
+#[test]
+fn the_system_notifier_is_a_notifier_that_starts_silent() {
+    fn is_a_notifier(_: &(impl Notifier + 'static)) {}
+    let notifier = SystemNotifier::default().on_click(|_| ());
+    is_a_notifier(&notifier);
+    assert!(!notifier.sound.load(Ordering::SeqCst));
+    notifier.sound.store(true, Ordering::SeqCst);
+    assert!(notifier.sound.load(Ordering::SeqCst));
 }

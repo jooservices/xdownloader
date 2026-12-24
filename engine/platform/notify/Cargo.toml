@@ -9,6 +9,19 @@ description = "System notifications"
 
 [dependencies]
 async-trait = "0.1"
+notify-rust = "4.19.1"
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-lite = "2"
+tempfile = "3"
+zbus = { version = "6.8", default-features = false, features = ["default-rt", "p2p"] }
+
+# Runs the real adapter against a private freedesktop service; it sets DBUS_SESSION_BUS_ADDRESS before any thread exists, so it has its own main.
+[[test]]
+name = "freedesktop"
+path = "tests/freedesktop.rs"
+harness = false

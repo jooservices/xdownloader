@@ -344,7 +344,9 @@ fn the_same_key_comes_back_at_the_next_start() {
 
 #[test]
 fn a_key_that_was_written_by_hand_is_kept_as_it_is() {
-    let hex = "0123456789ABCDEF".repeat(4);
+    let hex: String = (0..64_u32)
+        .map(|n| char::from_digit(n % 16, 16).unwrap().to_ascii_uppercase())
+        .collect();
     let spellings = [
         hex.clone(),
         format!("{hex}\n"),
