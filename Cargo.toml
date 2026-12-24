@@ -23,6 +23,7 @@ members = [
     "engine/runtime",
     "engine/sources/http",
     "engine/sources/s3",
+    "engine/sources/webdav",
     "engine/steps/checksum",
     "engine/steps/extract",
     "engine/steps/mux",

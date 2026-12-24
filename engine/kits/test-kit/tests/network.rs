@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::Instant;
 use xd_core::lane::{Binding, Endpoint, Lane, LaneError, Stream};
-use xd_test_kit::{Shape, ShapedLane};
+use xd_test_kit::{FakeServer, Shape, ShapedLane, TcpLane};
 
 /// A stream whose reads fail with a timeout.
 struct Broken;
@@ -276,4 +276,29 @@ async fn an_error_of_the_inner_stream_reaches_the_reader() {
     s.write_all(b"x").await.expect("write");
     s.flush().await.expect("flush");
     s.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn the_tcp_lane_opens_a_connection_and_refuses_a_closed_port() {
+    let server = FakeServer::start(1).await;
+    let port = server.url.rsplit(':').next().unwrap().parse().unwrap();
+    let lane = TcpLane;
+    assert_eq!(lane.id(), "tcp");
+    assert_eq!(lane.lookup("localhost").await.unwrap(), None);
+    let open = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    assert!(lane.connect(&open).await.is_ok());
+    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let shut = Endpoint {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    assert!(matches!(
+        lane.connect(&shut).await.err(),
+        Some(LaneError::Refused)
+    ));
 }

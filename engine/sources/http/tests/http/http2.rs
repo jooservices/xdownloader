@@ -1,6 +1,6 @@
 //! HTTP/2, and the way back to HTTP/1.1, against the secure front of the fake server.
 use crate::{
-    common::{TcpLane, collect, only_item, open_with, permanent, request, sent},
+    common::{TcpLane, collect, only_item, open_with, request, sent},
     front::{Front, Offer},
 };
 use bytes::Bytes;
@@ -204,25 +204,4 @@ async fn send_answers_with_the_version_the_server_chose() {
     assert_eq!(response.status(), 200);
     let plain = client.with_h2(false).send(&TcpLane, request).await.unwrap();
     assert_eq!(plain.version(), Version::HTTP_11);
-}
-
-#[tokio::test]
-async fn send_without_a_purpose_is_a_page_and_refuses_the_home_network() {
-    let server = FakeServer::start(1).await;
-    server.file("/a", 10);
-    let link = format!("{}/a", server.url);
-    let error = Client::system().send(&TcpLane, get(&link)).await.err();
-    assert_eq!(permanent(error.unwrap()).code, "network.private_address");
-    assert!(server.requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn send_with_the_purpose_user_reaches_the_home_network_over_http1() {
-    let server = FakeServer::start(1).await;
-    server.file("/a", 10);
-    let mut request = get(&format!("{}/a", server.url));
-    request.extensions_mut().insert(Purpose::User);
-    let response = Client::system().send(&TcpLane, request).await.unwrap();
-    assert_eq!(response.version(), Version::HTTP_11);
-    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }

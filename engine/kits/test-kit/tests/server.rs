@@ -313,3 +313,25 @@ async fn headers_of_a_path_without_a_file_are_kept_for_its_script() {
     assert_eq!(answer.status, 410);
     assert_eq!(answer.header("X-One"), Some("1"));
 }
+
+#[tokio::test]
+async fn multistatus_answers_207_with_the_xml_and_unauthorized_answers_401() {
+    let server = FakeServer::start(1).await;
+    server.script(
+        "/dav/",
+        vec![
+            Act::Multistatus("<multistatus/>".to_owned()),
+            Act::Status(401),
+        ],
+    );
+    let request = "PROPFIND /dav/ HTTP/1.1\r\nHost: x\r\nDepth: 1\r\n\r\n";
+    let out = raw(&server, request).await;
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("HTTP/1.1 207 "));
+    assert!(text.contains("Content-Type: application/xml; charset=utf-8\r\n"));
+    assert!(text.ends_with("<multistatus/>"));
+    let text = String::from_utf8(raw(&server, request).await).unwrap();
+    assert!(text.starts_with("HTTP/1.1 401 "));
+    let seen = server.requests.lock().unwrap();
+    assert_eq!(seen[0].method, "PROPFIND");
+}

@@ -4668,10 +4668,18 @@ name = "xd-net-kit"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
  "tokio",
+ "tokio-rustls",
  "url",
  "xd-core",
+ "xd-test-kit",
 ]
 
 [[package]]
@@ -4755,10 +4763,12 @@ dependencies = [
  "xd-api-kit",
  "xd-core",
  "xd-lane-direct",
+ "xd-net-kit",
  "xd-platform-files",
  "xd-platform-notify",
  "xd-platform-os",
  "xd-source-http",
+ "xd-source-webdav",
  "xd-store-kit",
  "xd-test-kit",
 ]
@@ -4778,7 +4788,6 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "rustls",
- "rustls-native-certs",
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
@@ -4807,6 +4816,25 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-rustls",
+ "url",
+ "xd-core",
+ "xd-net-kit",
+ "xd-test-kit",
+]
+
+[[package]]
+name = "xd-source-webdav"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "percent-encoding",
+ "quick-xml",
+ "tokio",
  "url",
  "xd-core",
  "xd-net-kit",

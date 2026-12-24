@@ -1,7 +1,6 @@
 //! Sends one range and reports what really came.
 use crate::{
     HttpSource,
-    client::interrupted,
     fetch::{bad_response, check_status},
     probe::content_length,
     validator::{if_range, validator},
@@ -16,6 +15,7 @@ use xd_core::{
     resume::Validator,
     source::{ByteStream, Item, Opened, RangedSource, Request, SourceError},
 };
+use xd_net_kit::interrupted;
 
 /// A part of a file as the server tells it in `Content-Range`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,5 @@
 //! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane,
 //! with HTTP/2 when the server offers it.
-mod client;
 mod fetch;
 mod header;
 mod name;
@@ -9,11 +8,11 @@ mod probe;
 mod sniff;
 mod validator;
 
-pub use client::Client;
 pub use name::file_name;
 pub use open::{ContentRange, content_range};
 pub use sniff::is_page_instead;
 pub use validator::{modified_at, validator};
+pub use xd_net_kit::Client;
 
 use async_trait::async_trait;
 use url::Url;
