@@ -69,6 +69,8 @@ pub struct Progress {
 #[derive(Debug, Default)]
 pub struct ProgressHub {
     latest: Mutex<HashMap<String, Progress>>,
+    /// The speed of every download that moves; a summary reads it without taking it away.
+    speeds: Mutex<HashMap<String, u64>>,
 }
 
 impl ProgressHub {
@@ -80,7 +82,21 @@ impl ProgressHub {
 
     /// Keeps this as the newest progress of its download; an older one that was not taken is gone.
     pub fn put(&self, p: Progress) {
+        let mut speeds = locked(&self.speeds);
+        if p.bytes_per_sec == 0 {
+            speeds.remove(&p.id);
+        } else {
+            speeds.insert(p.id.clone(), p.bytes_per_sec);
+        }
+        drop(speeds);
         locked(&self.latest).insert(p.id.clone(), p);
+    }
+
+    /// The last speed that was put for this download; 0 when it stands still or is unknown. Taking
+    /// the changed progress does not clear it.
+    #[must_use]
+    pub fn speed_of(&self, id: &str) -> u64 {
+        locked(&self.speeds).get(id).copied().unwrap_or(0)
     }
 
     /// The newest progress of every download that was put since the last call, ordered by id.

@@ -261,9 +261,10 @@ async fn core(
     events: &Events,
     folder: &Path,
     secrets: Arc<dyn Secrets>,
+    os: Arc<dyn Os>,
     hub: Arc<xd_api_kit::ProgressHub>,
-) -> Result<(Arc<RwLock<Registry>>, Context), StartError> {
-    let opened = store::SqliteDownloads::open(pool).await;
+) -> Result<(Arc<RwLock<Registry>>, Context, http::Desk), StartError> {
+    let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
     let files = disk(folder)?;
     // The modules need the downloads to start, the downloads need the modules to find a source:
@@ -272,13 +273,46 @@ async fn core(
     let work = Arc::new(transfer::Transfer::new(
         registry.clone(),
         files.clone(),
-        hub,
+        hub.clone(),
     ));
-    let commands = Arc::new(commands::Commands::new(store, work, events.clone()));
+    let commands = Arc::new(commands::Commands::new(store.clone(), work, events.clone()));
     let (cx, _settings) = context(events, commands.clone(), files, secrets);
     *registry.write().await = Registry::start(all, cx.clone()).await;
     commands.adopt_stored().await.map_err(StartError::Store)?;
-    Ok((registry, cx))
+    let desk = desk(&pool, store, os, hub).await?;
+    Ok((registry, cx, desk))
+}
+
+/// The routes of every part of the API, put under `/api/v1`.
+fn api(
+    app: Arc<http::App>,
+    modules: http::Modules,
+    backups: &Arc<http::Backups>,
+    extra: Vec<xd_api_kit::Routes>,
+    state: ApiState,
+) -> axum::Router {
+    let mut all = vec![
+        http::routes(app),
+        http::modules(Arc::new(modules)),
+        http::backup_routes(backups),
+        xd_feature_library::preferences_routes(),
+    ];
+    all.extend(extra);
+    xd_api_kit::assemble(all, state).0
+}
+
+/// What the routes of the summary, the files and the openings use; the tables of the library are
+/// made first.
+async fn desk(
+    pool: &xd_store_kit::Pool,
+    store: Arc<store::SqliteDownloads>,
+    os: Arc<dyn Os>,
+    hub: Arc<xd_api_kit::ProgressHub>,
+) -> Result<http::Desk, StartError> {
+    xd_feature_library::prepare(pool)
+        .await
+        .map_err(StartError::Store)?;
+    Ok(http::Desk { store, hub, os })
 }
 
 /// Runs the engine until `stop` fires: lock, database, modules, port, `engine.json`; on stop the
@@ -333,8 +367,17 @@ pub async fn serve(
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let wired = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
-    let (registry, cx) = core(wired, pool.clone(), &events, &folder, secrets, hub.clone()).await?;
-    let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder));
+    let (registry, cx, desk) = core(
+        wired,
+        pool.clone(),
+        &events,
+        &folder,
+        secrets,
+        os.clone(),
+        hub.clone(),
+    )
+    .await?;
+    let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder, desk));
     let modules = http::Modules::new(registry.clone(), manifests, settings);
     let folder = damaged::folder(&options.home);
     let backups = Arc::new(http::Backups::ready(
@@ -356,17 +399,12 @@ pub async fn serve(
         events,
     };
     let status = Arc::new(http::Status::new(registry.clone(), &options.home));
-    let (router, _) = xd_api_kit::assemble(
-        vec![
-            http::routes(app),
-            xd_feature_library::saved_filter_routes(),
-            http::modules(Arc::new(modules)),
-            http::backup_routes(&backups),
-            http::status_routes(status),
-            live,
-        ],
-        state,
-    );
+    let extra = vec![
+        xd_feature_library::saved_filter_routes(),
+        http::status_routes(status),
+        live,
+    ];
+    let router = api(app, modules, &backups, extra, state);
     let (listener, port) = http::bind(options.port, options.listen).await?;
     let access = access_for(key, port, options.listen);
     let router = http::protect(router, access.clone());
@@ -381,7 +419,8 @@ pub async fn serve(
     if options.open_browser {
         report(&log, open_start(&*os, &access));
     }
-    let served = axum::serve(listener, router).with_graceful_shutdown(async move {
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let served = axum::serve(listener, service).with_graceful_shutdown(async move {
         stop.wait().await;
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
@@ -710,6 +749,46 @@ mod tests {
         let key = std::fs::read_to_string(running.dir.path().join("engine.key")).unwrap();
         let with = fetch(port, roots, &[&format!("Authorization: Bearer {key}")]).await;
         assert!(with.starts_with("HTTP/1.1 200"), "{with}");
+        running.end().await;
+    }
+
+    /// One request with a body on its own connection; the whole answer as text.
+    async fn send(port: u16, method: &str, path: &str, key: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let head = format!(
+            "Host: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer {key}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let request = format!("{method} {path} HTTP/1.1\r\n{head}\r\n{body}");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        socket.read_to_string(&mut text).await.unwrap();
+        text
+    }
+
+    #[tokio::test]
+    async fn the_summary_the_preferences_and_the_openings_work_on_the_running_engine() {
+        let running = Running::start(false).await;
+        let key = std::fs::read_to_string(running.dir.path().join("engine.key")).unwrap();
+        let port = running.port;
+        let summary = send(port, "GET", "/api/v1/summary", &key, "").await;
+        assert!(summary.starts_with("HTTP/1.1 200"), "{summary}");
+        assert!(summary.contains("\"bytes_per_sec\":0"), "{summary}");
+        let change = r#"{"theme":"dark"}"#;
+        let patched = send(port, "PATCH", "/api/v1/me/preferences", &key, change).await;
+        assert!(patched.starts_with("HTTP/1.1 200"), "{patched}");
+        let read = send(port, "GET", "/api/v1/me/preferences", &key, "").await;
+        assert!(read.contains("\"theme\":\"dark\""), "{read}");
+        // The request comes from this computer, so it is not refused as `access.not_local`.
+        let open = r#"{"what":"file"}"#;
+        let url = "/api/v1/downloads/dl_none/openings";
+        let opened = send(port, "POST", url, &key, open).await;
+        assert!(opened.starts_with("HTTP/1.1 404"), "{opened}");
+        assert!(opened.contains("download.missing"), "{opened}");
         running.end().await;
     }
 

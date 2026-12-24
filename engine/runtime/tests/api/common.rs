@@ -13,7 +13,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::{RwLock, broadcast, watch};
 use tower::ServiceExt;
-use xd_api_kit::{ApiState, assemble};
+use xd_api_kit::{ApiState, ProgressHub, assemble};
 use xd_core::control::{
     ControlError, Desired, Downloads, Events, Failure, LanePolicy, New, Page, Patch, Plan, Query,
     Secret, SecretError, Secrets, Snapshot, State,
@@ -24,7 +24,10 @@ use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError, Reg
 use xd_core::source::{
     Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError, Transfer,
 };
-use xd_runtime::http::{App, Channels, routes};
+use xd_platform_files::DiskFiles;
+use xd_platform_os::fake::FakeOs;
+use xd_runtime::http::{App, Channels, Desk, routes};
+use xd_runtime::store::SqliteDownloads;
 
 /// The link a test uses to say what the fake source does.
 pub fn link(path: &str) -> String {
@@ -417,6 +420,8 @@ pub struct Parts {
     pub no_lane: bool,
     /// A disk that refuses everything.
     pub broken_disk: bool,
+    /// The real disk, in the download folder of the test.
+    pub real_disk: bool,
 }
 
 struct Parts1 {
@@ -471,6 +476,9 @@ pub struct Rig {
     pub state: ApiState,
     /// The home folder: `engine.db` is in it.
     pub home: std::path::PathBuf,
+    pub store: Arc<SqliteDownloads>,
+    pub hub: Arc<ProgressHub>,
+    pub os: Arc<FakeOs>,
     pub _dir: TempDir,
 }
 
@@ -487,14 +495,19 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
     let pool = xd_store_kit::open(&dir.path().join("engine.db"))
         .await
         .expect("open");
-    xd_runtime::store::SqliteDownloads::open(pool.clone())
-        .await
-        .expect("tables");
+    let store = Arc::new(SqliteDownloads::open(pool.clone()).await.expect("tables"));
+    let folder = dir.path().join("Downloads");
+    std::fs::create_dir_all(&folder).expect("download folder");
     let fake = Arc::new(Fake::default());
     let events = Events(broadcast::channel(4).0);
-    let files: Arc<dyn Files> = Arc::new(Disk {
-        broken: parts.broken_disk,
-    });
+    let files: Arc<dyn Files> = if parts.real_disk {
+        let roots = BTreeMap::from([("downloads".to_owned(), folder.clone())]);
+        Arc::new(DiskFiles::new(roots))
+    } else {
+        Arc::new(Disk {
+            broken: parts.broken_disk,
+        })
+    };
     let (_tx, settings) = watch::channel(Value::Null);
     let cx = Context {
         events: events.clone(),
@@ -510,8 +523,13 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
     };
     let registry = Registry::start(vec![Arc::new(module)], cx.clone()).await;
     let registry = Arc::new(RwLock::new(registry));
-    let folder = dir.path().join("Downloads");
-    let app = App::new(registry.clone(), files, &folder);
+    let (hub, os) = (Arc::new(ProgressHub::new()), Arc::new(FakeOs::default()));
+    let desk = Desk {
+        store: store.clone(),
+        hub: hub.clone(),
+        os: os.clone(),
+    };
+    let app = App::new(registry.clone(), files, &folder, desk);
     let app = Arc::new(app.with_channels(channels));
     let state = ApiState {
         downloads: fake.clone(),
@@ -535,6 +553,9 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
         cx,
         state,
         home: dir.path().to_path_buf(),
+        store,
+        hub,
+        os,
         _dir: dir,
     }
 }
@@ -655,4 +676,72 @@ impl Rig {
 /// Header values of a request as the API receives them.
 pub fn headers_of(request: &Request) -> BTreeMap<String, String> {
     request.headers.iter().cloned().collect()
+}
+
+/// An answer with its body as bytes, for the routes that do not answer JSON.
+pub struct Raw {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: Result<Bytes, axum::Error>,
+}
+
+impl Raw {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.body.as_ref().expect("a whole body")
+    }
+
+    /// The body as the problem it holds.
+    pub fn problem(&self, status: u16, code: &str) {
+        assert_eq!(self.status.as_u16(), status);
+        let body: Value = serde_json::from_slice(self.bytes()).expect("a problem");
+        assert_eq!(body["code"], code, "{body}");
+        assert_eq!(self.header("content-type"), "application/problem+json");
+    }
+}
+
+/// What the router answers, with the body kept as it is.
+pub async fn answer_raw(router: &Router, request: HttpRequest<Body>) -> Raw {
+    let response = router.clone().oneshot(request).await.expect("an answer");
+    let (parts, body) = response.into_parts();
+    Raw {
+        status: parts.status,
+        headers: parts.headers,
+        body: body.collect().await.map(|collected| collected.to_bytes()),
+    }
+}
+
+/// A download in this state, owned by the user of the engine.
+pub fn snapshot(number: u32, state: State) -> Snapshot {
+    Snapshot {
+        id: format!("dl_{number:026}"),
+        name: format!("file{number}.bin"),
+        target: xd_core::control::Target {
+            root: "downloads".into(),
+            ..xd_core::control::Target::default()
+        },
+        request: Request {
+            link: link("/a.bin"),
+            ..Request::default()
+        },
+        desired: Desired::Running,
+        state,
+        hold: None,
+        paused_by: None,
+        done: 0,
+        size: Some(1000),
+        owner: "local".into(),
+        by: "user".into(),
+        group: None,
+        plan: Plan::default(),
+        failure: None,
+        added_at: START + i64::from(number),
+        revision: 1,
+    }
 }

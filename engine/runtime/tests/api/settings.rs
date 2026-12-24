@@ -289,6 +289,13 @@ async fn a_secret_is_read_as_its_reference_and_never_reaches_the_database() {
     let read = rig.get(path).await;
     assert_eq!(read.body["value"]["bot_token"], json!({ "secret": true }));
     assert!(!read.body.to_string().contains("MARK"));
+    // The module takes the change from its channel in its own task: wait until it has.
+    for _ in 0..100 {
+        if !rig.seen()["bot_token"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let kept = rig.seen();
     assert_eq!(kept["bot_token"], "setting/bot/bot_token");
     let stored = rig.vault.open("setting/bot/bot_token").await.unwrap();
