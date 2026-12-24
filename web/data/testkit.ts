@@ -19,6 +19,31 @@ export function stubRequest(): void {
   );
 }
 
+export type Body = Record<string, unknown>;
+export type Reply = Response | Promise<Response>;
+export const replyJson = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+export const replyProblem = (status: number, code = `test.${status}`): Response =>
+  new Response(JSON.stringify({ type: "x", status, code, values: {}, request_id: "r" }), {
+    status,
+    headers: { "content-type": "application/problem+json" },
+  });
+
+export function probe(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    draft: "dr_1",
+    kind: "file",
+    name: "file.iso",
+    size: 1_000_000,
+    resumable: true,
+    content_type: null,
+    duplicate_of: null,
+    exists: false,
+    free_bytes: 2_000_000,
+    ...extra,
+  };
+}
+
 export function download(id: string, revision = 1, extra: Partial<Download> = {}): Download {
   return { id, revision, name: `file-${id}`, state: "running", ...extra } as Download;
 }
@@ -48,8 +73,12 @@ export function startEngine() {
   const pages: Download[][] = [];
   const patches: { id: string; ifMatch: string | null; body: Record<string, unknown> }[] = [];
   const patchAnswers: Answer[] = [];
-  const lists: Record<string, unknown> = { lanes: [], credentials: [] };
+  const lists: Record<string, unknown> = { lanes: [], credentials: [], queues: [], roots: [] };
   const text = new TextEncoder();
+  const probes: Body[] = [];
+  const created: { key: string | null; body: Body }[] = [];
+  let onProbe: (body: Body) => Reply = () => replyJson(probe());
+  let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let version = "1.0.0";
   let capabilitiesStatus = 200;
   let open: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -88,7 +117,7 @@ export function startEngine() {
   }
 
   function read(url: URL, one: string | undefined): Response {
-    const named = /^\/api\/v1\/(lanes|credentials)$/.exec(url.pathname)?.[1];
+    const named = /^\/api\/v1\/(lanes|credentials|queues|storage\/roots)$/.exec(url.pathname)?.[1]?.replace("storage/", "");
     if (url.pathname === "/api/v1/events") {
       return events();
     }
@@ -105,12 +134,25 @@ export function startEngine() {
     return found === undefined ? problem(404) : json(found);
   }
 
+  async function post(url: URL, request: Request): Promise<Response> {
+    const body = (await request.json()) as Body;
+    if (url.pathname === "/api/v1/probes") {
+      probes.push(body);
+      return onProbe(body);
+    }
+    created.push({ key: request.headers.get("idempotency-key"), body });
+    return onCreate(body);
+  }
+
   async function route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     calls.push({ path: url.pathname, lastId: request.headers.get("last-event-id"), query: url.search });
     const one = /^\/api\/v1\/downloads\/(.+)$/.exec(url.pathname)?.[1];
     if (request.method === "PATCH" && one !== undefined) {
       return patch(one, request.headers.get("if-match"), (await request.json()) as Record<string, unknown>);
+    }
+    if (request.method === "POST") {
+      return post(url, request);
     }
     return read(url, one);
   }
@@ -124,6 +166,10 @@ export function startEngine() {
     lists,
     downloads,
     pages,
+    probes,
+    created,
+    probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
+    creating: (fn: (body: Body) => Reply) => void (onCreate = fn),
     script: (...next: Answer[]) => void answers.push(...next),
     setVersion: (v: string) => void (version = v),
     setCapabilities: (status: number) => void (capabilitiesStatus = status),
