@@ -1,0 +1,18 @@
+{
+  "policies": {
+    "ExtensionSettings": {
+      "EXTENSION_ID": {
+        "installation_mode": "force_installed",
+        "install_url": "UPDATE_ADDRESS"
+      }
+    },
+    "3rdparty": {
+      "Extensions": {
+        "EXTENSION_ID": {
+          "receiver": "main",
+          "private_windows": false
+        }
+      }
+    }
+  }
+}
