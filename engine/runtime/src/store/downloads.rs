@@ -5,8 +5,9 @@
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
-use xd_core::control::{Event, Page, Query, Snapshot};
+use xd_core::control::{Event, Failure, Page, Query, Snapshot};
 use xd_core::resume::Mark;
+use xd_core::supervisor::Keep;
 use xd_store_kit::{Migration, Pool, append, migrate, prepare, stored_events};
 use xd_store_kit::{StoreError as Error, Tx};
 use xd_test_kit::store_suite::{DownloadStore, StoreError};
@@ -44,10 +45,24 @@ impl SqliteDownloads {
         mark: Option<&Mark>,
         event: Option<&Event>,
     ) -> Result<(), Error> {
+        let events: Vec<Event> = event.cloned().into_iter().collect();
+        self.put_all(s, mark, &events).await
+    }
+
+    /// [`Self::put`] for the events of one step, all in the same transaction.
+    ///
+    /// # Errors
+    /// The same as [`Self::put`]: then nothing was written.
+    pub async fn put_all(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        events: &[Event],
+    ) -> Result<(), Error> {
         let row = Raw::of(s);
         let id = s.id.clone();
         let mark = mark.map(mark_text);
-        let event = event.cloned();
+        let events = events.to_vec();
         self.0
             .write(move |tx| {
                 tx.execute(
@@ -58,7 +73,9 @@ impl SqliteDownloads {
                     row.values(),
                 )?;
                 put_mark(tx, &id, mark.as_deref())?;
-                event.map_or(Ok(()), |event| append(tx, &event).map(drop))
+                events
+                    .iter()
+                    .try_for_each(|event| append(tx, event).map(drop))
             })
             .await
     }
@@ -88,6 +105,24 @@ impl SqliteDownloads {
                 ))
             })
             .collect()
+    }
+
+    /// One download, or `None` when there is none with this id.
+    ///
+    /// # Errors
+    /// The error of the store; `Damaged` when the row cannot be understood.
+    pub async fn one(&self, id: &str) -> Result<Option<Snapshot>, Error> {
+        let sql = format!("SELECT {COLUMNS} FROM core_download WHERE id = ?1");
+        let id = id.to_owned();
+        let raw = self
+            .0
+            .read(move |c| {
+                c.query_row(&sql, params![id], Raw::read)
+                    .optional()
+                    .map_err(Error::from)
+            })
+            .await?;
+        raw.map(Raw::into_snapshot).transpose()
     }
 
     /// One page of the list; it reads only this page.
@@ -189,6 +224,11 @@ fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {
     written.map(drop).map_err(Error::from)
 }
 
+/// The failure the supervisor gets when the store refuses a step.
+fn failure_of(error: Error) -> Failure {
+    Failure::new(error.code())
+}
+
 /// The error of the kit as the suite names it.
 fn outward(error: Error) -> StoreError {
     match error {
@@ -197,6 +237,20 @@ fn outward(error: Error) -> StoreError {
         Error::Damaged(text) => StoreError::Damaged(text),
         Error::Newer { found, supported } => StoreError::Newer { found, supported },
         Error::UpgradeFailed(text) | Error::Sql(text) => StoreError::Sql(text),
+    }
+}
+
+#[async_trait]
+impl Keep for SqliteDownloads {
+    async fn save(
+        &self,
+        download: &Snapshot,
+        mark: Option<&Mark>,
+        events: &[Event],
+    ) -> Result<(), Failure> {
+        self.put_all(download, mark, events)
+            .await
+            .map_err(failure_of)
     }
 }
 
@@ -231,6 +285,12 @@ impl DownloadStore for SqliteDownloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_step_names_the_error_of_the_store() {
+        assert_eq!(failure_of(Error::Busy).code, "store.busy");
+        assert_eq!(failure_of(Error::Full).code, "disk.full");
+    }
 
     #[test]
     fn every_error_of_the_kit_reaches_the_suite_with_its_meaning() {

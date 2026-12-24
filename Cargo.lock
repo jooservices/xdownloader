@@ -4561,6 +4561,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "futures-util",
  "getrandom 0.4.4",
  "http",
  "http-body-util",
@@ -4577,7 +4578,9 @@ dependencies = [
  "xd-api-kit",
  "xd-core",
  "xd-lane-direct",
+ "xd-platform-files",
  "xd-platform-os",
+ "xd-source-http",
  "xd-store-kit",
  "xd-test-kit",
 ]

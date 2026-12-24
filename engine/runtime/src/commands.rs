@@ -1,0 +1,367 @@
+//! How everybody commands the core: the Downloads contract on the supervisor and the store.
+//! A download is stored first, then handed to the supervisor, which does what the table says.
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use xd_core::control::{
+    ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
+    State,
+};
+use xd_core::files::Removal;
+use xd_core::supervisor::{Supervisor, Work};
+use xd_core::transition::Signal;
+use xd_store_kit::StoreError;
+
+use crate::http::DEFAULT_ROOT;
+use crate::store::SqliteDownloads;
+
+/// The commands of the core.
+pub(crate) struct Commands {
+    supervisor: Supervisor,
+    store: Arc<SqliteDownloads>,
+    events: Events,
+}
+
+impl Commands {
+    pub(crate) fn new(store: Arc<SqliteDownloads>, work: Arc<dyn Work>, events: Events) -> Self {
+        let supervisor = Supervisor::new(store.clone(), work, events.clone());
+        Self {
+            supervisor,
+            store,
+            events,
+        }
+    }
+
+    /// Takes every stored download under control again; those that ran start again.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub(crate) async fn adopt_stored(&self) -> Result<(), StoreError> {
+        for (snapshot, mark) in self.store.all().await? {
+            self.supervisor.adopt(snapshot, mark).await;
+        }
+        Ok(())
+    }
+
+    /// The download, when it exists and still has the revision the caller read.
+    async fn current(&self, id: &str, read: Option<u64>) -> Result<Snapshot, ControlError> {
+        let now = self.get(id).await.ok_or(ControlError::NotFound)?;
+        match read {
+            Some(read) if read != now.revision => Err(ControlError::Conflict {
+                current: now.revision,
+            }),
+            _ => Ok(now),
+        }
+    }
+}
+
+fn denied(code: &str) -> ControlError {
+    ControlError::Denied { code: code.into() }
+}
+
+fn not_ready() -> ControlError {
+    denied("engine.not_ready")
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// 26 characters: the time in milliseconds, then random ones; both in the alphabet of ULID.
+fn new_id() -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).expect("the system gives random bytes");
+    let time = u64::try_from(now_ms()).unwrap_or_default();
+    let letter = |bits: u64| char::from(ALPHABET[(bits & 31) as usize]);
+    let stamp = (0..10).rev().map(|n| letter(time >> (5 * n)));
+    let noise = random.iter().map(|byte| letter(u64::from(*byte)));
+    format!("dl_{}", stamp.chain(noise).collect::<String>())
+}
+
+/// The name of a file without a folder, and without what a system does not allow in a name.
+fn clean(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let safe: String = last
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    match safe.trim_matches([' ', '.']) {
+        "" => "download".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// The download as it is stored when it is added: the name is the one the user gave, or the last
+/// part of the link; the server is not asked yet.
+fn made(mut new: New) -> Snapshot {
+    if new.target.root.is_empty() {
+        new.target.root = DEFAULT_ROOT.to_owned();
+    }
+    let given = new.target.name.clone();
+    let name = given
+        .unwrap_or_else(|| xd_source_http::file_name(&http::HeaderMap::new(), &new.request.link));
+    let state = match new.desired {
+        Desired::Running => State::Queued,
+        Desired::Paused => State::Paused,
+    };
+    Snapshot {
+        id: new_id(),
+        name: clean(&name),
+        target: new.target,
+        request: new.request,
+        desired: new.desired,
+        state,
+        hold: None,
+        paused_by: None,
+        done: 0,
+        size: None,
+        owner: new.owner,
+        by: new.by,
+        group: new.group,
+        plan: new.plan,
+        failure: None,
+        added_at: now_ms(),
+        revision: 1,
+    }
+}
+
+fn kept(error: StoreError) -> ControlError {
+    denied(error.code())
+}
+
+#[async_trait]
+impl Downloads for Commands {
+    async fn add(&self, new: New) -> Result<String, ControlError> {
+        let snapshot = made(new);
+        let id = snapshot.id.clone();
+        let event = Event::Changed {
+            id: id.clone(),
+            revision: snapshot.revision,
+        };
+        let stored = self.store.put(&snapshot, None, Some(&event)).await;
+        stored.map_err(kept)?;
+        let _ = self.events.0.send(event);
+        self.supervisor.adopt(snapshot, None).await;
+        Ok(id)
+    }
+
+    async fn set(
+        &self,
+        id: &str,
+        desired: Desired,
+        if_revision: Option<u64>,
+    ) -> Result<(), ControlError> {
+        let now = self.current(id, if_revision).await?;
+        let signal = match desired {
+            Desired::Running if now.state == State::Completed => {
+                return Err(denied("download.completed"));
+            }
+            Desired::Running => Signal::Start,
+            Desired::Paused => Signal::Stop,
+        };
+        self.supervisor.signal(id, 0, signal).await;
+        Ok(())
+    }
+
+    async fn hold(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        self.current(id, None).await?;
+        self.supervisor.signal(id, 0, Signal::Hold(reason)).await;
+        Ok(())
+    }
+
+    async fn clear(&self, id: &str, code: &str) -> Result<(), ControlError> {
+        let now = self.current(id, None).await?;
+        if now.hold.is_some_and(|hold| hold.code == code) {
+            self.supervisor.signal(id, 0, Signal::Clear).await;
+        }
+        Ok(())
+    }
+
+    /// Not wired yet: the choices of a download cannot be changed while the supervisor holds it.
+    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
+        Err(not_ready())
+    }
+
+    /// Not wired yet: the supervisor cannot forget a download.
+    async fn remove(
+        &self,
+        _: &str,
+        _: Option<Removal>,
+        _: Option<u64>,
+    ) -> Result<(), ControlError> {
+        Err(not_ready())
+    }
+
+    async fn get(&self, id: &str) -> Option<Snapshot> {
+        self.store.one(id).await.ok().flatten()
+    }
+
+    async fn list(&self, query: Query) -> Page {
+        self.store.page(&query).await.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use tokio::sync::{RwLock, broadcast};
+    use xd_core::control::{Plan, Target};
+    use xd_core::module::Registry;
+    use xd_core::source::Request;
+    use xd_platform_files::DiskFiles;
+
+    /// Commands over a store in a temporary folder, with no module: nothing can be loaded.
+    async fn commands(dir: &std::path::Path) -> (Commands, Arc<SqliteDownloads>) {
+        let pool = xd_store_kit::open(&dir.join("engine.db")).await.unwrap();
+        let store = Arc::new(SqliteDownloads::open(pool).await.unwrap());
+        let files = Arc::new(DiskFiles::new(BTreeMap::new()));
+        let registry = Arc::new(RwLock::new(Registry::default()));
+        let work = Arc::new(crate::transfer::Transfer::new(registry, files));
+        let events = Events(broadcast::channel(16).0);
+        (Commands::new(store.clone(), work, events), store)
+    }
+
+    fn new(link: &str, desired: Desired) -> New {
+        New {
+            request: Request {
+                link: link.into(),
+                ..Request::default()
+            },
+            desired,
+            owner: "local".into(),
+            by: "user".into(),
+            ..New::default()
+        }
+    }
+
+    #[test]
+    fn an_id_has_26_characters_after_dl_and_is_new_every_time() {
+        let (a, b) = (new_id(), new_id());
+        assert!(a.starts_with("dl_"), "{a}");
+        assert_eq!(a.len(), 29, "{a}");
+        assert!(a[3..].bytes().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_name_is_one_part_that_every_system_accepts() {
+        let names = [
+            ("a/b\\c.txt", "c.txt"),
+            ("a<b>:c\"d|e?f*.bin", "a_b__c_d_e_f_.bin"),
+            ("line\nbreak", "line_break"),
+            ("  ..  ", "download"),
+            ("", "download"),
+        ];
+        for (name, clean_name) in names {
+            assert_eq!(clean(name), clean_name, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_download_is_named_by_the_user_or_by_its_link() {
+        let by_link = made(new("https://h/dir/file%20one.zip?x=1", Desired::Running));
+        assert_eq!(by_link.name, "file one.zip");
+        assert_eq!((by_link.state, by_link.revision), (State::Queued, 1));
+        assert_eq!(by_link.target.root, DEFAULT_ROOT);
+        let mut own = new("https://h/x", Desired::Paused);
+        own.target = Target {
+            root: "other".into(),
+            folder: "f".into(),
+            name: Some("mine.bin".into()),
+        };
+        own.plan = Plan::default();
+        let made = made(own);
+        assert_eq!(
+            (made.name.as_str(), made.state),
+            ("mine.bin", State::Paused)
+        );
+        assert_eq!(made.target.root, "other");
+    }
+
+    #[test]
+    fn a_store_error_is_denied_with_its_code() {
+        assert_eq!(kept(StoreError::Busy), denied("store.busy"));
+        assert_eq!(kept(StoreError::Full), denied("disk.full"));
+    }
+
+    #[tokio::test]
+    async fn commands_for_an_unknown_download_find_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let set = commands.set("dl_x", Desired::Running, None).await;
+        assert_eq!(set, Err(ControlError::NotFound));
+        let hold = commands.hold("dl_x", Failure::new("a")).await;
+        assert_eq!(hold, Err(ControlError::NotFound));
+        assert_eq!(
+            commands.clear("dl_x", "a").await,
+            Err(ControlError::NotFound)
+        );
+        assert!(commands.get("dl_x").await.is_none());
+        assert!(commands.list(Query::default()).await.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_command_with_an_old_revision_is_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let old = commands.set(&id, Desired::Running, Some(7)).await;
+        assert_eq!(old, Err(ControlError::Conflict { current: 1 }));
+        let now = commands.set(&id, Desired::Running, Some(1)).await;
+        assert_eq!(now, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_choices_of_a_download_and_its_removal_are_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let patch = commands.patch("a", Patch::default(), None).await;
+        assert_eq!(patch, Err(not_ready()));
+        assert_eq!(commands.remove("a", None, None).await, Err(not_ready()));
+    }
+
+    #[tokio::test]
+    async fn only_the_reason_that_is_named_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let mut held = store.one(&id).await.unwrap().unwrap();
+        held.state = State::Held;
+        held.desired = Desired::Running;
+        held.hold = Some(Failure::new("vpn.down"));
+        store.put(&held, None, None).await.unwrap();
+        commands.adopt_stored().await.unwrap();
+        commands.clear(&id, "other").await.unwrap();
+        assert_eq!(commands.get(&id).await.unwrap().state, State::Held);
+        commands.clear(&id, "vpn.down").await.unwrap();
+        // Nothing can load the link, so the download that goes on fails at once.
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let now = commands.get(&id).await.unwrap();
+                if now.state == State::Failed {
+                    return now;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let code = failed.failure.map(|failure| failure.code);
+        assert_eq!(code.as_deref(), Some("source.unsupported"));
+        commands.hold(&id, Failure::new("vpn.down")).await.unwrap();
+    }
+}
