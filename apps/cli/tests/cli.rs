@@ -60,7 +60,7 @@ impl Home {
     }
 
     fn xdl(&self, words: &[&str]) -> Output {
-        self.command(words).output().unwrap()
+        capture(&mut self.command(words))
     }
 
     fn port(&self) -> Option<u16> {
@@ -101,6 +101,21 @@ impl Drop for Home {
         while self.port().is_some() && begin.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+/// Runs the command with its output in files, not pipes: an engine that xdl starts keeps the handles
+/// it inherited, and on Windows a pipe would not end until that engine ends.
+fn capture(command: &mut Command) -> Output {
+    let dir = TempDir::new().unwrap();
+    let (out, err) = (dir.path().join("out"), dir.path().join("err"));
+    command.stdout(std::fs::File::create(&out).unwrap());
+    command.stderr(std::fs::File::create(&err).unwrap());
+    let status = command.status().unwrap();
+    Output {
+        status,
+        stdout: std::fs::read(out).unwrap(),
+        stderr: std::fs::read(err).unwrap(),
     }
 }
 
@@ -350,7 +365,7 @@ fn it_exits_with_3_when_there_is_no_home_folder() {
     for name in ["XDOWNLOADER_HOME", "HOME", "USERPROFILE", "LOCALAPPDATA"] {
         command.env_remove(name);
     }
-    let output = command.output().unwrap();
+    let output = capture(&mut command);
     assert_eq!(code(&output), 3);
     assert!(
         err(&output).contains("there is no home folder"),
@@ -362,12 +377,12 @@ fn it_exits_with_3_when_there_is_no_home_folder() {
 #[test]
 fn it_exits_with_3_when_the_engine_cannot_be_started() {
     let home = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_xdl"))
-        .arg("list")
-        .env("XDOWNLOADER_HOME", home.path())
-        .env("XDL_ENGINE", home.path().join("no-such-program"))
-        .output()
-        .unwrap();
+    let output = capture(
+        Command::new(env!("CARGO_BIN_EXE_xdl"))
+            .arg("list")
+            .env("XDOWNLOADER_HOME", home.path())
+            .env("XDL_ENGINE", home.path().join("no-such-program")),
+    );
     assert_eq!(code(&output), 3);
     assert!(
         err(&output).starts_with("The engine cannot be reached: "),
@@ -379,12 +394,12 @@ fn it_exits_with_3_when_the_engine_cannot_be_started() {
 #[test]
 fn it_finds_the_engine_in_the_default_home_folder() {
     let home = Home::new();
-    let output = Command::new(env!("CARGO_BIN_EXE_xdl"))
-        .arg("list")
-        .env("XDL_ENGINE", fake_engine())
-        .env("XDOWNLOADER_HOME", home.path())
-        .output()
-        .unwrap();
+    let output = capture(
+        Command::new(env!("CARGO_BIN_EXE_xdl"))
+            .arg("list")
+            .env("XDL_ENGINE", fake_engine())
+            .env("XDOWNLOADER_HOME", home.path()),
+    );
     assert_eq!(code(&output), 0, "{}", err(&output));
     assert!(home.port().is_some());
 }
