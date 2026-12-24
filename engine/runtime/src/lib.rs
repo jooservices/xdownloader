@@ -348,17 +348,19 @@ pub async fn serve(
         pool,
         events,
     };
+    let status = Arc::new(http::Status::new(registry.clone(), &options.home));
     let (router, _) = xd_api_kit::assemble(
         vec![
             http::routes(app),
             http::modules(Arc::new(modules)),
             http::backup_routes(&backups),
+            http::status_routes(status),
         ],
         state,
     );
     let (listener, port) = http::bind(options.port, options.listen).await?;
     let access = access_for(key, port, options.listen);
-    let router = http::protect(router.merge(http::health()), access.clone());
+    let router = http::protect(router, access.clone());
     let router = with_web(router, options.web_dir.as_deref());
     let engine = EngineFile {
         port,

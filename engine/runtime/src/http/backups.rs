@@ -198,7 +198,7 @@ pub(super) async fn restore(
 }
 
 /// Without a key. A damaged store says its part and the time of the newest copy. An engine that
-/// works answers with `health::routes` instead.
+/// works answers with `status::routes` instead.
 #[utoipa::path(
     get,
     path = "/health",
