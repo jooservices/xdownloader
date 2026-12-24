@@ -3044,8 +3044,11 @@ name = "xd-platform-notify"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-lite",
  "notify-rust",
+ "tempfile",
  "tokio",
+ "zbus 6.8.0",
 ]
 
 [[package]]
