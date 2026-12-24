@@ -31,6 +31,7 @@ xd-lane-direct = { version = "0.1.0", path = "../lanes/direct" }
 xd-platform-files = { path = "../platform/files" }
 xd-source-http = { path = "../sources/http" }
 futures-util = "0.3"
+jsonschema = { version = "0.67.0", default-features = false }
 
 [dev-dependencies]
 xd-net-kit = { path = "../kits/net-kit" }
@@ -41,6 +42,7 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
+xd-platform-secrets = { path = "../platform/secrets" }
 
 [lints]
 workspace = true
