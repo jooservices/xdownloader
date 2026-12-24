@@ -5,15 +5,33 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Small shared helpers, among them hiding private data"
+description = "Small shared helpers: hiding private data and loading programs of others"
 
 [lints]
 workspace = true
 
+[[bin]]
+# Test helper: stands in for ffmpeg. It prints the version of tools.toml and leaves a mark when it is started.
+name = "xd-tool-stand-in"
+path = "tests/support/stand_in_ffmpeg.rs"
+test = false
+doc = false
+
 [dependencies]
+async-trait = "0.1"
+futures-util = "0.3"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt"] }
+# Exact version: tools.toml is read with it, and a changed reading rule must be a decision, not a drift.
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "std"] }
+xd-core = { path = "../../core" }
 
 [dev-dependencies]
+bytes = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
 xd-test-kit = { path = "../test-kit" }

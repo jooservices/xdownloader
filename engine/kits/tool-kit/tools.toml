@@ -1,0 +1,39 @@
+# Programs of others that xDownloader loads after the user has agreed. Read by `xd_tool_kit::list`.
+#
+# `version` is what `<program> -version` prints; `licence` is shown when the user is asked.
+# A build is named `<os>-<arch>` as Rust names them. `link` is where the file is loaded from, `sha256`
+# is checked before the file is used and `bytes` is its size. A system without a build gets tool.no_build.
+
+# ffmpeg: the static builds of https://github.com/shaka-project/static-ffmpeg-binaries, release n8.1.2-2
+# of 2026-11-07. FFmpeg n8.1.2 is built from source for every system with --enable-gpl --enable-version3.
+# Each SHA-256 and size below was computed on the downloaded file; the SHA-256 equals the digest that
+# GitHub shows for the asset and the MD5 equals the one in the release notes.
+[[tool]]
+name = "ffmpeg"
+version = "n8.1.2"
+licence = "GPL-3.0-or-later"
+
+[tool.build.linux-x86_64]
+link = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n8.1.2-2/ffmpeg-linux-x64"
+sha256 = "9eac5b2b5076db5ff853a6fa0dcd6b8de7d0cac8481eadda6c47cd935825f1ee"
+bytes = 48299480
+
+[tool.build.linux-aarch64]
+link = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n8.1.2-2/ffmpeg-linux-arm64"
+sha256 = "6e7b1d7d1aa8c35e3fedd78a140aa0968717aeb7386ecfb0ee00773d9f0a4503"
+bytes = 36523320
+
+[tool.build.macos-x86_64]
+link = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n8.1.2-2/ffmpeg-osx-x64"
+sha256 = "241c8d5718ceb8b6741887cc13b70cf2b07bf5393356407c83fafe798d0b0930"
+bytes = 42745472
+
+[tool.build.macos-aarch64]
+link = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n8.1.2-2/ffmpeg-osx-arm64"
+sha256 = "bae78d9849a6e99eadcc83872f4de68adbd149d0847290bbada612d25c12f15e"
+bytes = 34833592
+
+[tool.build.windows-x86_64]
+link = "https://github.com/shaka-project/static-ffmpeg-binaries/releases/download/n8.1.2-2/ffmpeg-win-x64.exe"
+sha256 = "e86f2793c73ae6ab4256428a7b5a75a3d323fcd743a7272a948e77f916a87da0"
+bytes = 53738496
