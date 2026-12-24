@@ -82,9 +82,11 @@ impl Running {
         http(self.port, method, path, Some(&self.key)).await
     }
 
-    async fn end(self) {
+    /// Stops the engine; the home folder stays as long as the caller keeps it.
+    async fn end(self) -> tempfile::TempDir {
         self.stop.send(true).unwrap();
         self.engine.await.unwrap().unwrap();
+        self.dir
     }
 }
 
@@ -128,6 +130,10 @@ async fn a_folder_that_cannot_be_used_is_store_failed() {
     let dir = tempfile::tempdir().unwrap();
     let running = Running::start(dir).await;
     let folder = running.dir.path().join("backups");
+    until("the first copy", || {
+        folder.is_dir() && folder.read_dir().is_ok_and(|d| d.count() > 0)
+    })
+    .await;
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::write(&folder, "a file").unwrap();
     let (status, body) = running.call("GET", "/api/v1/backups").await;
@@ -251,17 +257,9 @@ async fn home_with_one_copy_and_damage() -> (tempfile::TempDir, PathBuf) {
 
 #[tokio::test]
 async fn ac1_a_damaged_database_offers_the_copy_and_the_restoration_brings_the_list_back() {
-    let (dir, database) = home_with_one_copy_and_damage().await;
-    let port = free_port_sync();
-    let (stop, rx) = watch::channel(false);
-    let options = Options {
-        home: dir.path().to_path_buf(),
-        port,
-        open_browser: false,
-    };
-    let engine = tokio::spawn(run(options, Stop(rx)));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
-    let key = std::fs::read_to_string(dir.path().join("engine.key")).unwrap();
+    let (dir, _) = home_with_one_copy_and_damage().await;
+    let running = Running::start(dir).await;
+    let (port, key) = (running.port, running.key.clone());
     let (status, body) = http(port, "GET", "/api/v1/health", None).await;
     assert_eq!((status, code(&body)), (503, "engine.not_ready"));
     assert_eq!(body["values"]["part"], "store");
@@ -294,10 +292,9 @@ async fn ac1_a_damaged_database_offers_the_copy_and_the_restoration_brings_the_l
     );
     let (status, _) = http(port, "GET", "/api/v1/storage/roots", Some(&key)).await;
     assert_eq!(status, 200);
-    stop.send(true).unwrap();
-    engine.await.unwrap().unwrap();
-    assert!(dir.path().join("engine.db.damaged").exists());
-    assert_eq!(rows(&database).await, 1);
+    assert!(running.dir.path().join("engine.db.damaged").exists());
+    let home = running.end().await;
+    assert_eq!(rows(&home.path().join("engine.db")).await, 1);
 }
 
 /// The rows of the restored list, read with the store kit.
@@ -311,17 +308,9 @@ async fn rows(database: &Path) -> i64 {
 #[tokio::test]
 async fn a_damaged_engine_that_is_stopped_ends_cleanly() {
     let (dir, _) = home_with_one_copy_and_damage().await;
-    let port = free_port_sync();
-    let (stop, rx) = watch::channel(false);
-    let options = Options {
-        home: dir.path().to_path_buf(),
-        port,
-        open_browser: false,
-    };
-    let engine = tokio::spawn(run(options, Stop(rx)));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
-    stop.send(true).unwrap();
-    engine.await.unwrap().unwrap();
-    assert!(EngineFile::read(dir.path()).is_none());
+    let running = Running::start(dir).await;
+    let (home, port) = (running.dir.path().to_path_buf(), running.port);
+    running.end().await;
+    assert!(EngineFile::read(&home).is_none());
     assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
 }

@@ -51,11 +51,10 @@ impl Moment {
 
 /// The clock of the computer.
 pub(crate) fn system_clock() -> Moment {
-    let now = chrono::Utc::now().timestamp_millis();
-    let offset = chrono::Local::now().offset().local_minus_utc();
+    let here = jiff::Zoned::now();
     Moment {
-        now,
-        offset: i64::from(offset),
+        now: here.timestamp().as_millisecond(),
+        offset: i64::from(here.offset().seconds()),
     }
 }
 
