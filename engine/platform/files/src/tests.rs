@@ -8,6 +8,13 @@ use xd_core::files::FileHandle;
 use super::*;
 use crate::reserve::BLOCK;
 
+/// A write through a read only handle is refused as access denied on Windows and as a bad handle elsewhere.
+const READ_ONLY_HANDLE: &str = if cfg!(windows) {
+    "disk.denied"
+} else {
+    "disk.failed"
+};
+
 fn code(failure: &Failure) -> &str {
     &failure.code
 }
@@ -113,7 +120,7 @@ async fn a_failed_write_is_translated_and_a_poisoned_handle_still_works() {
         .write_at(0, Bytes::from_static(b"x"))
         .await
         .expect_err("read only");
-    assert_eq!(code(&failure), "disk.failed");
+    assert_eq!(code(&failure), READ_ONLY_HANDLE);
     assert_eq!(
         handle.read_at(1, 2).await.expect("read"),
         Bytes::from_static(b"at")
@@ -127,7 +134,7 @@ fn a_reservation_that_the_system_refuses_is_translated() {
     let file = handle.file.lock().expect("lock");
     assert_eq!(
         code(&reserve(&file, 10).expect_err("read only")),
-        "disk.failed"
+        READ_ONLY_HANDLE
     );
     drop(file);
     fs::remove_file(path).expect("cleanup");
