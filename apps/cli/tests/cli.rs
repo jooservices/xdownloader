@@ -1,0 +1,485 @@
+//! The command line as a user runs it, against a stand-in for the engine (examples/fake-engine.rs).
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The stand-in for the engine program. `cargo test` builds the examples, but a run that builds
+/// only the tests (as the coverage run does) does not, so it is built here when it is missing.
+fn fake_engine() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let bin = PathBuf::from(env!("CARGO_BIN_EXE_xdl"));
+        let profile = bin.parent().unwrap();
+        let program = profile
+            .join("examples")
+            .join(format!("fake-engine{}", std::env::consts::EXE_SUFFIX));
+        if !program.is_file() {
+            let cargo = std::env::var_os("CARGO").unwrap();
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+            let mut build = Command::new(cargo);
+            build.args(["build", "--example", "fake-engine", "--manifest-path"]);
+            build
+                .arg(manifest)
+                .arg("--target-dir")
+                .arg(profile.parent().unwrap());
+            if profile.ends_with("release") {
+                build.arg("--release");
+            }
+            assert!(build.status().unwrap().success());
+        }
+        program
+    })
+    .clone()
+}
+
+/// A home folder; the engine that runs in it is told to stop when the test ends.
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn command(&self, words: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xdl"));
+        command.env("XDOWNLOADER_HOME", self.path()).args(words);
+        command.env("XDL_ENGINE", fake_engine());
+        command
+    }
+
+    fn xdl(&self, words: &[&str]) -> Output {
+        capture(&mut self.command(words))
+    }
+
+    fn port(&self) -> Option<u16> {
+        let text = std::fs::read_to_string(self.path().join("engine.json")).ok()?;
+        let file: Value = serde_json::from_str(&text).ok()?;
+        u16::try_from(file["port"].as_u64()?).ok()
+    }
+
+    /// One request to the stand-in, outside the command line; the answer body as JSON.
+    fn fetch(&self, path: &str) -> Value {
+        let port = self.port().unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {KEY}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let body = answer.split("\r\n\r\n").nth(1).unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// What the stand-in has seen: `METHOD path?query idempotency-key`.
+    fn seen(&self) -> Vec<String> {
+        let log = self.fetch("/__log");
+        log.as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.path().join("stop"), "");
+        let begin = Instant::now();
+        while self.port().is_some() && begin.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// Runs the command with its output in files, not pipes: an engine that xdl starts keeps the handles
+/// it inherited, and on Windows a pipe would not end until that engine ends.
+fn capture(command: &mut Command) -> Output {
+    let dir = TempDir::new().unwrap();
+    let (out, err) = (dir.path().join("out"), dir.path().join("err"));
+    command.stdout(std::fs::File::create(&out).unwrap());
+    command.stderr(std::fs::File::create(&err).unwrap());
+    let status = command.status().unwrap();
+    Output {
+        status,
+        stdout: std::fs::read(out).unwrap(),
+        stderr: std::fs::read(err).unwrap(),
+    }
+}
+
+fn out(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+}
+
+fn err(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n")
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap()
+}
+
+#[test]
+fn it_adds_a_link_and_waits_until_the_file_is_complete() {
+    let home = Home::new();
+    let output = home.xdl(&["add", "http://files.test/big.bin", "--wait"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    assert_eq!(out(&output), "d1\n");
+    assert!(err(&output).contains("100%"), "{}", err(&output));
+    assert!(err(&output).contains("40%"), "{}", err(&output));
+    let list = home.xdl(&["list"]);
+    assert_eq!(out(&list), "d1\tcompleted\t100%\tbig.bin\n");
+}
+
+#[test]
+fn it_starts_the_engine_when_none_runs() {
+    let home = Home::new();
+    assert!(home.port().is_none());
+    let output = home.xdl(&["list"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    assert_eq!(out(&output), "");
+    assert!(home.port().is_some());
+}
+
+#[test]
+fn it_uses_the_engine_that_runs_and_replaces_a_stale_engine_file() {
+    let home = Home::new();
+    std::fs::write(
+        home.path().join("engine.json"),
+        r#"{"port":1,"pid":1,"version":"0"}"#,
+    )
+    .unwrap();
+    std::fs::write(home.path().join("engine.key"), KEY).unwrap();
+    assert_eq!(code(&home.xdl(&["list"])), 0);
+    let port = home.port().unwrap();
+    assert_ne!(port, 1);
+    assert_eq!(code(&home.xdl(&["list"])), 0);
+    assert_eq!(home.port(), Some(port));
+}
+
+#[test]
+fn it_shows_the_code_and_one_sentence_of_a_failed_download() {
+    let home = Home::new();
+    let output = home.xdl(&["add", "http://files.test/missing.bin", "--wait"]);
+    assert_eq!(code(&output), 1);
+    let text = err(&output);
+    assert!(
+        text.contains("source.missing: The link does not lead to a file any more.\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn it_shows_the_error_of_a_link_that_is_refused() {
+    let home = Home::new();
+    let output = home.xdl(&["add", "http://files.test/invalid"]);
+    assert_eq!(code(&output), 1);
+    assert_eq!(err(&output), "link.invalid: The link cannot be used.\n");
+    assert_eq!(out(&output), "");
+}
+
+#[test]
+fn it_pauses_resumes_and_removes() {
+    let home = Home::new();
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    assert_eq!(code(&home.xdl(&["pause", "d1"])), 0);
+    assert_eq!(out(&home.xdl(&["list"])), "d1\tpaused\t  0%\ta.bin\n");
+    assert_eq!(code(&home.xdl(&["resume", "d1"])), 0);
+    assert!(out(&home.xdl(&["list"])).starts_with("d1\trunning\t"));
+    let removed = home.xdl(&["remove", "d1", "--files=trash"]);
+    assert_eq!(code(&removed), 0, "{}", err(&removed));
+    assert_eq!(out(&home.xdl(&["list"])), "");
+    let seen = home.seen();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("DELETE /api/v1/downloads/d1?files=trash ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("PATCH /api/v1/downloads/d1? ")),
+        "{seen:?}"
+    );
+    assert_eq!(home.fetch("/api/v1/downloads")["total"], 0);
+}
+
+#[test]
+fn it_removes_without_files_option() {
+    let home = Home::new();
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    assert_eq!(code(&home.xdl(&["remove", "d1"])), 0);
+    let seen = home.seen();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("DELETE /api/v1/downloads/d1? ")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn it_says_when_a_download_does_not_exist() {
+    let home = Home::new();
+    for words in [["pause", "x9"], ["resume", "x9"], ["remove", "x9"]] {
+        let output = home.xdl(&words);
+        assert_eq!(code(&output), 1);
+        assert_eq!(
+            err(&output),
+            "download.missing: There is no download with this id.\n"
+        );
+    }
+}
+
+#[test]
+fn it_lists_every_page() {
+    let home = Home::new();
+    for name in ["a", "b", "c"] {
+        home.xdl(&["add", &format!("http://files.test/{name}.bin")]);
+    }
+    let list = out(&home.xdl(&["list"]));
+    assert_eq!(list.lines().count(), 3, "{list}");
+    assert!(list.contains("d3\trunning\t  0%\tc.bin"), "{list}");
+    let seen = home.seen();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("GET /api/v1/downloads?limit=100&cursor=2 ")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn it_sends_a_new_idempotency_key_with_every_add() {
+    let home = Home::new();
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    let keys: Vec<String> = home
+        .seen()
+        .iter()
+        .filter(|l| l.starts_with("POST "))
+        .map(|l| l.rsplit(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].len(), 32);
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
+fn it_puts_the_connections_in_the_plan_and_the_folder_in_the_target() {
+    let home = Home::new();
+    let root = format!(
+        "{}/downloads",
+        home.path().to_string_lossy().replace('\\', "/")
+    );
+    let inside = format!("{root}/films/new");
+    let output = home.xdl(&[
+        "add",
+        "http://files.test/a.bin",
+        "--connections",
+        "4",
+        "--to",
+        &inside,
+    ]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let item = home.fetch("/api/v1/downloads/d1");
+    assert_eq!(item["plan"]["connections"], 4);
+    assert_eq!(item["target"]["root"], "r1");
+    assert_eq!(item["target"]["folder"], "films/new");
+    home.xdl(&["add", "http://files.test/b.bin", "--to", &root]);
+    assert_eq!(home.fetch("/api/v1/downloads/d2")["target"]["folder"], "");
+}
+
+#[test]
+fn it_refuses_a_folder_outside_the_allowed_ones_with_code_2() {
+    let home = Home::new();
+    let other = TempDir::new().unwrap();
+    let outside = other.path().to_string_lossy().into_owned();
+    for dir in [outside.as_str(), ""] {
+        let output = home.xdl(&["add", "http://files.test/a.bin", "--to", dir]);
+        assert_eq!(code(&output), 2);
+        assert!(
+            err(&output).contains("is not inside an allowed folder"),
+            "{}",
+            err(&output)
+        );
+    }
+    assert_eq!(home.fetch("/api/v1/downloads")["total"], 0);
+}
+
+#[test]
+fn it_exits_with_2_for_wrong_words_and_does_not_start_the_engine() {
+    let home = Home::new();
+    let wrong: [&[&str]; 6] = [
+        &[],
+        &["fetch"],
+        &["add"],
+        &["add", "a", "b"],
+        &["list", "--wait"],
+        &["pause"],
+    ];
+    for words in wrong {
+        let output = home.xdl(words);
+        assert_eq!(code(&output), 2, "{words:?}");
+        assert!(err(&output).contains("Usage: xdl"), "{}", err(&output));
+    }
+    assert!(
+        home.port().is_none(),
+        "a wrong use must not start the engine"
+    );
+}
+
+#[test]
+fn it_prints_the_downloads_as_one_json_document() {
+    let home = Home::new();
+    for name in ["a", "b", "c"] {
+        home.xdl(&["add", &format!("http://files.test/{name}.bin")]);
+    }
+    let output = home.xdl(&["list", "--json"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let page: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["next"], Value::Null);
+    let names: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a.bin", "b.bin", "c.bin"]);
+}
+
+#[test]
+fn it_exits_with_3_when_there_is_no_home_folder() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xdl"));
+    command.arg("list");
+    for name in ["XDOWNLOADER_HOME", "HOME", "USERPROFILE", "LOCALAPPDATA"] {
+        command.env_remove(name);
+    }
+    let output = capture(&mut command);
+    assert_eq!(code(&output), 3);
+    assert!(
+        err(&output).contains("there is no home folder"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn it_exits_with_3_when_the_engine_cannot_be_started() {
+    let home = TempDir::new().unwrap();
+    let output = capture(
+        Command::new(env!("CARGO_BIN_EXE_xdl"))
+            .arg("list")
+            .env("XDOWNLOADER_HOME", home.path())
+            .env("XDL_ENGINE", home.path().join("no-such-program")),
+    );
+    assert_eq!(code(&output), 3);
+    assert!(
+        err(&output).starts_with("The engine cannot be reached: "),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn it_finds_the_engine_in_the_default_home_folder() {
+    let home = Home::new();
+    let output = capture(
+        Command::new(env!("CARGO_BIN_EXE_xdl"))
+            .arg("list")
+            .env("XDL_ENGINE", fake_engine())
+            .env("XDOWNLOADER_HOME", home.path()),
+    );
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    assert!(home.port().is_some());
+}
+
+#[cfg(unix)]
+fn interrupt(child: &std::process::Child) {
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_the_wait_with_code_1_and_leaves_the_download_to_the_engine() {
+    let home = Home::new();
+    let mut child = home
+        .command(&["add", "http://files.test/slow.bin", "--wait"])
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0_u8; 1];
+    child
+        .stderr
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    interrupt(&child);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(code(&output), 1);
+    assert!(err(&output).contains("Interrupted"), "{}", err(&output));
+    assert_eq!(home.fetch("/api/v1/downloads")["total"], 1);
+}
+
+#[test]
+fn it_names_a_failure_that_has_no_code() {
+    let home = Home::new();
+    let output = home.xdl(&["add", "http://files.test/nocode.bin", "--wait"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        err(&output).contains("download.failed: The download failed.\n"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn it_reports_an_answer_of_a_shape_it_does_not_know() {
+    let home = Home::new();
+    home.xdl(&["list"]);
+    for shape in ["page", "item"] {
+        std::fs::write(home.path().join("broken"), shape).unwrap();
+        for words in [
+            &["list"][..],
+            &["add", "http://files.test/a.bin", "--to", "/x"],
+            &["add", "http://files.test/a.bin"],
+        ] {
+            let output = home.xdl(words);
+            assert_eq!(code(&output), 1, "{shape} {words:?}");
+            assert_eq!(
+                err(&output),
+                "http.200: The engine answered with status 200.\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn it_exits_with_3_when_the_engine_hangs_up() {
+    let home = Home::new();
+    home.xdl(&["list"]);
+    std::fs::write(home.path().join("cut"), "").unwrap();
+    let output = home.xdl(&["list"]);
+    assert_eq!(code(&output), 3, "{}", err(&output));
+    assert!(
+        err(&output).starts_with("The engine cannot be reached: "),
+        "{}",
+        err(&output)
+    );
+}

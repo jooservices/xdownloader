@@ -121,7 +121,7 @@ fn list() -> Process {
 
 /// The system the program runs on; the folder of the engine is not the same on each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Host {
+pub enum Host {
     Linux,
     Mac,
     Windows,
@@ -129,7 +129,7 @@ enum Host {
 
 impl Host {
     /// The system by the name that `std::env::consts::OS` gives; every other system is taken as Linux.
-    fn of(os: &str) -> Self {
+    pub fn of(os: &str) -> Self {
         match os {
             "windows" => Self::Windows,
             "macos" => Self::Mac,
@@ -139,7 +139,7 @@ impl Host {
 }
 
 /// The home folder of the engine: `XDOWNLOADER_HOME`, else the folder of the system.
-fn home(host: Host, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+pub fn home(host: Host, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let get = |name: &str| {
         env(name)
             .filter(|value| !value.is_empty())

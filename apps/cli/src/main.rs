@@ -1,14 +1,50 @@
-//! The command line.
-//!
-//! The words that Tab completes are here; the commands themselves are built by their own tickets.
+//! The command line: `xdl add`, `list`, `pause`, `resume` and `remove`. It speaks the Downloads API
+//! to the engine and starts the engine when it does not run. The words that Tab completes are here too.
+mod client;
+mod commands;
 mod completion;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use clap_complete::engine::ArgValueCandidates;
+
+use client::{CliError, ensure_engine};
+use commands::Job;
+
+fn id_arg(ids: &ArgValueCandidates) -> Arg {
+    Arg::new("id")
+        .value_name("ID")
+        .required(true)
+        .add(ids.clone())
+}
+
+fn add() -> Command {
+    Command::new("add")
+        .about("Add a download")
+        .arg(Arg::new("link").value_name("LINK").required(true))
+        .arg(
+            Arg::new("to")
+                .long("to")
+                .value_name("DIR")
+                .help("The folder for the file; it must be inside an allowed folder"),
+        )
+        .arg(
+            Arg::new("connections")
+                .long("connections")
+                .value_name("N")
+                .value_parser(value_parser!(u16).range(1..))
+                .help("How many connections the download may use"),
+        )
+        .arg(
+            Arg::new("wait")
+                .long("wait")
+                .action(ArgAction::SetTrue)
+                .help("Show the progress and wait until the file is complete"),
+        )
+}
 
 /// The commands. `ids` completes the id of a download.
 fn command(ids: ArgValueCandidates) -> Command {
@@ -17,6 +53,7 @@ fn command(ids: ArgValueCandidates) -> Command {
         .about("The command line of xDownloader")
         .subcommand_required(true)
         .subcommand(completion::command())
+        .subcommand(add())
         .subcommand(
             Command::new("list").about("List the downloads").arg(
                 Arg::new("json")
@@ -28,12 +65,53 @@ fn command(ids: ArgValueCandidates) -> Command {
         .subcommand(
             Command::new("pause")
                 .about("Pause a download")
-                .arg(Arg::new("id").value_name("ID").required(true).add(ids)),
+                .arg(id_arg(&ids)),
+        )
+        .subcommand(
+            Command::new("resume")
+                .about("Resume a download")
+                .arg(id_arg(&ids)),
+        )
+        .subcommand(
+            Command::new("remove")
+                .about("Remove a download; the file stays unless --files says otherwise")
+                .arg(id_arg(&ids))
+                .arg(
+                    Arg::new("files")
+                        .long("files")
+                        .value_name("WHAT")
+                        .value_parser(["trash", "delete"])
+                        .help("Also move the file to the trash, or delete it"),
+                ),
         )
 }
 
 fn tree() -> Command {
     command(ArgValueCandidates::new(completion::downloads))
+}
+
+/// Finds or starts the engine, then does the job.
+async fn attempt(job: Job, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
+    let host = completion::Host::of(std::env::consts::OS);
+    let folder = completion::home(host, &|name| std::env::var(name).ok()).ok_or_else(|| {
+        CliError::NoEngine("there is no home folder: set XDOWNLOADER_HOME".into())
+    })?;
+    let client = ensure_engine(&folder).await?;
+    commands::run(&client, job, out, err).await
+}
+
+/// Does a job of the engine; a failure is told on `err`. Returns the exit code.
+fn work(name: &str, words: &ArgMatches, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let job = Job::read(name, words);
+    let Err(error) = runtime.block_on(attempt(job, out, err)) else {
+        return 0;
+    };
+    let _ = writeln!(err, "{error}");
+    error.exit_code()
 }
 
 /// Runs the words; returns the exit code.
@@ -43,11 +121,8 @@ fn run(args: Vec<OsString>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         Err(error) => return explain(&error, out, err),
     };
     match matches.subcommand().expect("a command is required") {
-        ("completion", matches) => finish(completion::run(matches, out), err),
-        (name, _) => {
-            let _ = writeln!(err, "xdl {name} is not built yet");
-            1
-        }
+        ("completion", words) => finish(completion::run(words, out), err),
+        (name, words) => work(name, words, out, err),
     }
 }
 
@@ -192,29 +267,37 @@ mod tests {
     }
 
     #[test]
-    fn test_the_commands_that_are_not_built_yet_say_so_and_the_code_is_1() {
-        for line in [
-            &["xdl", "list"][..],
-            &["xdl", "list", "--json"],
-            &["xdl", "pause", FIRST],
-        ] {
-            let (code, out, err) = execute(line);
-            assert_eq!((code, out.as_str()), (1, ""), "{line:?}");
-            assert!(err.contains("not built yet"), "{line:?}: {err}");
-        }
-    }
-
-    #[test]
     fn test_a_wrong_use_is_explained_on_stderr_and_the_code_is_2() {
         for line in [
             &["xdl"][..],
             &["xdl", "nothing"],
             &["xdl", "pause"],
             &["xdl", "completion"],
+            &["xdl", "add"],
+            &["xdl", "resume"],
+            &["xdl", "remove"],
         ] {
             let (code, out, err) = execute(line);
             assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
             assert!(err.contains("Usage: xdl"), "{line:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_a_value_that_is_not_allowed_is_explained_and_the_code_is_2() {
+        for (line, part) in [
+            (
+                &["xdl", "add", "http://a/b", "--connections", "0"][..],
+                "1..=65535",
+            ),
+            (
+                &["xdl", "remove", FIRST, "--files=copy"],
+                "[possible values: trash, delete]",
+            ),
+        ] {
+            let (code, out, err) = execute(line);
+            assert_eq!((code, out.as_str()), (2, ""), "{line:?}");
+            assert!(err.contains(part), "{line:?}: {err}");
         }
     }
 
@@ -232,7 +315,7 @@ mod tests {
     fn test_help_is_printed_on_stdout_and_the_code_is_0() {
         let (code, out, err) = execute(&["xdl", "--help"]);
         assert_eq!((code, err.as_str()), (0, ""));
-        for name in ["completion", "list", "pause"] {
+        for name in ["completion", "add", "list", "pause", "resume", "remove"] {
             assert!(out.contains(name), "{out}");
         }
     }
