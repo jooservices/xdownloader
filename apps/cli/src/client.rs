@@ -19,6 +19,8 @@ use tokio::time::Instant;
 
 /// How long a started engine has to answer `GET /health`.
 const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long `/health` or a connection to the port of the engine may take.
+const HEALTH: Duration = Duration::from_secs(2);
 const START_STEP: Duration = Duration::from_millis(50);
 const API: &str = "/api/v1";
 
@@ -232,8 +234,24 @@ async fn connect(home: &Path) -> Option<Client> {
         base: format!("http://127.0.0.1:{port}"),
         key,
     };
-    client.send(Method::GET, "/health", &[], None).await.ok()?;
+    let health = client.send(Method::GET, "/health", &[], None);
+    tokio::time::timeout(HEALTH, health).await.ok()?.ok()?;
     Some(client)
+}
+
+/// Does something take a connection on the port that `engine.json` names? Then a new engine would
+/// not be wanted: it could not use that port, and the one there is not ours to judge.
+async fn port_taken(home: &Path) -> bool {
+    let Ok(file) = std::fs::read(home.join("engine.json")) else {
+        return false;
+    };
+    let Ok(EngineFile { port }) = serde_json::from_slice(&file) else {
+        return false;
+    };
+    let open = TcpStream::connect(("127.0.0.1", port));
+    tokio::time::timeout(HEALTH, open)
+        .await
+        .is_ok_and(|done| done.is_ok())
 }
 
 /// A path as text with `/` between the parts, on every system.
@@ -273,6 +291,10 @@ fn program() -> PathBuf {
 async fn ensure_with(home: &Path, program: &Path, limit: Duration) -> Result<Client, CliError> {
     if let Some(client) = connect(home).await {
         return Ok(client);
+    }
+    if port_taken(home).await {
+        let why = "something answers on the port of engine.json, but it is not the engine";
+        return Err(CliError::NoEngine(why.to_owned()));
     }
     start(program, home)?;
     let end = Instant::now() + limit;
@@ -422,6 +444,22 @@ mod tests {
         assert!(connect(home.path()).await.is_none());
         std::fs::write(home.path().join("engine.key"), KEY).unwrap();
         assert!(connect(home.path()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_port_that_is_taken_by_another_program_does_not_get_a_new_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let taker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taker.local_addr().unwrap().port();
+        let file = format!(r#"{{"port":{port}}}"#);
+        std::fs::write(home.path().join("engine.json"), file).unwrap();
+        std::fs::write(home.path().join("engine.key"), KEY).unwrap();
+        let program = home.path().join("none");
+        let error = ensure_with(home.path(), &program, START_LIMIT).await;
+        let text = error.err().unwrap().to_string();
+        assert!(text.contains("it is not the engine"), "{text}");
+        std::fs::write(home.path().join("engine.json"), "{").unwrap();
+        assert!(!port_taken(home.path()).await);
     }
 
     #[tokio::test]
