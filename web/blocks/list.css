@@ -1,0 +1,50 @@
+/* The list of V13. The columns are one template, shared by the header and the rows (--extra). */
+.list-grid { --extra: 84px 92px 96px; position: relative; }
+.list-head, .list-row { display: grid; grid-template-columns: 40px minmax(200px, 1.25fr) minmax(190px, 1fr) var(--extra) 88px; column-gap: 16px; align-items: center; padding-inline: 12px; }
+.list-row { position: absolute; inset-inline: 0; top: 0; box-sizing: border-box; border-bottom: 1px solid var(--line); }
+.list-row:hover { background: var(--raised); }
+.list-row[aria-selected='true'] { background: var(--accent-soft); }
+.list-head { position: sticky; top: 0; z-index: 2; height: 38px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--ink-2); font: 500 13px var(--font-ui); }
+.cell-check { display: grid; place-items: center; }
+.cell-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.kind { flex: none; line-height: 0; }
+.names { display: grid; min-width: 0; line-height: 1.35; }
+.file { font-size: 14.5px; font-weight: 500; }
+.site { font-size: 12.5px; color: var(--ink-2); }
+.cell-progress { display: grid; gap: 4px; min-width: 0; }
+.cell-extra { font-size: 13.5px; color: var(--ink-2); }
+.end { text-align: right; white-space: nowrap; }
+.cell-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.row-button { display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); cursor: pointer; }
+.row-button:hover { background: var(--accent-soft); color: var(--ink); }
+.row-button:focus-visible, .check:focus-visible, .row-chip:focus-visible, .sorter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.check { appearance: none; width: 22px; height: 22px; margin: 0; border: 1.5px solid var(--line-strong); border-radius: 5px; background: var(--surface); cursor: pointer; }
+.check:checked { border-color: var(--accent); background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E") center / 80% no-repeat; }
+.check:indeterminate { border-color: var(--accent); background: var(--accent) linear-gradient(var(--accent-ink), var(--accent-ink)) center / 10px 2px no-repeat; }
+.sorter { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 4px; margin-inline: -4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.sorter:hover { color: var(--ink); }
+.row-strip { display: block; }
+.row-dim .strip-piece { opacity: 0.55; }
+.row-status { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; color: var(--ink-2); }
+.row-status strong { color: var(--ink); font-weight: 600; }
+.row-status-bad { color: var(--bad); --glyph: var(--bad); }
+.row-status-warn { color: var(--warn); --glyph: var(--warn); }
+.row-status-good { --glyph: var(--good); }
+.glyph { flex: none; }
+.row-chip { flex: none; height: 24px; padding: 0 10px; border: 0; border-radius: 6px; font: 500 13px var(--font-ui); cursor: pointer; }
+.row-chip-bad { background: var(--bad-soft); color: var(--bad); }
+.row-chip-warn { background: var(--warn-soft); color: var(--warn); }
+.when-narrow { display: none; }
+@media (max-width: 760px) {
+  .list-head { display: flex; height: 44px; column-gap: 14px; padding-inline: 8px; }
+  .list-head .cell-extra { display: none; }
+  .list-row { grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-areas: 'check name actions' '. progress progress'; row-gap: 6px; column-gap: 8px; align-content: center; padding-inline: 8px 12px; }
+  .list-row .cell-check { grid-area: check; }
+  .list-row .cell-name { grid-area: name; }
+  .list-row .cell-progress { grid-area: progress; }
+  .list-row .cell-actions { grid-area: actions; gap: 0; }
+  .list-row .cell-extra { display: none; }
+  .when-wide { display: none; }
+  .when-narrow { display: inline; }
+  .row-button { width: 44px; height: 44px; }
+}
