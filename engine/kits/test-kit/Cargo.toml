@@ -15,11 +15,9 @@ async-trait = "0.1"
 xd-core = { path = "../../core" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
 sha2 = "0.10"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-async-trait = "0.1"
-serde_json = "1"
-xd-core = { path = "../../core" }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 
 [dev-dependencies]
