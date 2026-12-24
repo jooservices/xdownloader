@@ -1,0 +1,13 @@
+{
+  "ExtensionInstallForcelist": ["EXTENSION_ID;UPDATE_ADDRESS"],
+  "3rdparty": {
+    "extensions": {
+      "EXTENSION_ID": {
+        "policy": {
+          "receiver": "main",
+          "private_windows": false
+        }
+      }
+    }
+  }
+}
