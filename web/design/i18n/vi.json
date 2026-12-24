@@ -1,3 +1,7 @@
 {
-  "list.empty": "Chưa có tệp nào"
+  "list.empty": "Chưa có tệp nào",
+  "design.close": "Đóng",
+  "design.edit": "Sửa",
+  "design.actions": "Thao tác",
+  "design.select_all": "Chọn tất cả"
 }

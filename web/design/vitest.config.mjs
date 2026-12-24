@@ -5,7 +5,14 @@ export default defineConfig({
     testTimeout: 180000,
     coverage: {
       provider: "v8",
-      include: ["theme.ts", "i18n/index.ts", "i18n/check.ts"],
+      include: [
+        "theme.ts",
+        "i18n/index.ts",
+        "i18n/check.ts",
+        "kit.tsx",
+        "Message.tsx",
+        "IconAction.tsx",
+      ],
       reporter: ["text"],
       thresholds: {
         lines: 100,
