@@ -1,11 +1,14 @@
 //! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane.
 mod fetch;
+mod header;
 mod name;
 mod open;
 mod probe;
+mod validator;
 
 pub use name::file_name;
 pub use open::{ContentRange, content_range};
+pub use validator::{modified_at, validator};
 
 use async_trait::async_trait;
 use rustls::{ClientConfig, RootCertStore, pki_types::CertificateDer};

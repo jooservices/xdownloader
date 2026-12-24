@@ -2,7 +2,8 @@
 use crate::{
     HttpSource,
     fetch::{bad_response, check_status, interrupted},
-    probe::{content_length, validator},
+    probe::content_length,
+    validator::validator,
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;

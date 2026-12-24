@@ -2,18 +2,17 @@
 use crate::{
     HttpSource,
     fetch::{bad_response, check_status},
+    header::text,
     name::file_name,
     open::content_range,
+    validator::{modified_at, validator},
 };
-use httpdate::parse_http_date;
 use hyper::{
     HeaderMap, StatusCode,
-    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, LAST_MODIFIED},
+    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE},
 };
-use std::time::UNIX_EPOCH;
 use xd_core::{
     lane::Lane,
-    resume::Validator,
     source::{Item, Probe, Request, SourceError},
 };
 
@@ -29,7 +28,7 @@ pub(crate) async fn probe(
         name: file_name(headers, fetched.url.as_str()),
         size,
         validator: validator(headers),
-        modified: modified(headers),
+        modified: modified_at(headers),
         content_type: text(headers, CONTENT_TYPE.as_str()),
         digests: Vec::new(),
         mirrors: Vec::new(),
@@ -78,30 +77,4 @@ fn accepts_ranges(headers: &HeaderMap) -> bool {
 
 pub(crate) fn content_length(headers: &HeaderMap) -> Option<u64> {
     text(headers, CONTENT_LENGTH.as_str()).and_then(|value| value.trim().parse().ok())
-}
-
-/// The strong or weak `ETag`, otherwise `Last-Modified` as it was sent.
-pub(crate) fn validator(headers: &HeaderMap) -> Option<Validator> {
-    if let Some(tag) = text(headers, ETAG.as_str()) {
-        let strong = !tag.starts_with("W/");
-        return Some(Validator { value: tag, strong });
-    }
-    text(headers, LAST_MODIFIED.as_str()).map(|value| Validator {
-        value,
-        strong: false,
-    })
-}
-
-/// `Last-Modified` as Unix time in milliseconds.
-fn modified(headers: &HeaderMap) -> Option<i64> {
-    let date = parse_http_date(&text(headers, LAST_MODIFIED.as_str())?).ok()?;
-    let since = date.duration_since(UNIX_EPOCH).ok();
-    since.and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-}
-
-fn text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
 }

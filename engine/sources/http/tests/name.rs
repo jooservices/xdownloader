@@ -66,6 +66,14 @@ fn quoted_names_may_hold_escapes_and_semicolons() {
 }
 
 #[test]
+fn a_backslash_outside_quotes_is_part_of_the_name() {
+    assert_eq!(
+        named(b"attachment; filename=a\\b.pdf", "http://h/x"),
+        "a\\b.pdf"
+    );
+}
+
+#[test]
 fn raw_bytes_in_the_header_are_utf_8_or_latin_1() {
     assert_eq!(
         named("attachment; filename=\"bài.pdf\"".as_bytes(), "http://h/x"),
