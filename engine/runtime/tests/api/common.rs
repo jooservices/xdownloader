@@ -473,6 +473,9 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
     let pool = xd_store_kit::open(&dir.path().join("xd.db"))
         .await
         .expect("open");
+    xd_runtime::store::SqliteDownloads::open(pool.clone())
+        .await
+        .expect("tables");
     let fake = Arc::new(Fake::default());
     let events = Events(broadcast::channel(4).0);
     let files: Arc<dyn Files> = Arc::new(Disk {

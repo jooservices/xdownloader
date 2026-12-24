@@ -82,6 +82,17 @@ fn number<T: std::str::FromStr>(field: &str, text: Option<&str>) -> Result<Optio
         .transpose()
 }
 
+/// The query of an operation on a filter text such as `state:failed`: every download of the owner
+/// that the filter finds, one page of the largest size at a time.
+pub(super) fn matching(text: &str) -> Result<Query, Problem> {
+    Ok(Query {
+        owner: Some(super::OWNER.to_owned()),
+        states: states(text)?,
+        limit: core_limit(xd_api_kit::MAX_LIMIT),
+        ..Query::default()
+    })
+}
+
 impl ListQuery {
     /// The query for the core. The route of a user always sets the owner; there are no users yet.
     pub(super) fn query(&self) -> Result<Query, Problem> {

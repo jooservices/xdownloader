@@ -7,20 +7,17 @@ use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::{Extension, Json};
 use bytes::Bytes;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use utoipa::IntoParams;
-use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag, once, scope};
+use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag};
 use xd_core::control::{ControlError, Downloads, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
 
 use super::convert::{check_names, download};
 use super::filter::{ListQuery, core_limit};
 use super::problem::{control, invalid, missing, not_allowed};
-use super::support::parse;
+use super::support::{keyed, parse};
 use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
-use super::{App, DEFAULT_ROOT, OWNER};
-
-const PREFIX: &str = "/api/v1";
+use super::{App, DEFAULT_ROOT, PREFIX};
 
 fn shown(status: StatusCode, snapshot: &Snapshot) -> Response {
     let headers = AppendHeaders([(header::ETAG, etag(snapshot.revision))]);
@@ -29,7 +26,7 @@ fn shown(status: StatusCode, snapshot: &Snapshot) -> Response {
 
 impl App {
     /// A folder and a name that stay inside an allowed folder, and a folder that is allowed.
-    async fn allow(&self, target: &Target) -> Result<(), Problem> {
+    pub(super) async fn allow(&self, target: &Target) -> Result<(), Problem> {
         check_names(target)?;
         if !target.root.is_empty() && self.files.free(&target.root).await.is_err() {
             return Err(not_allowed("root"));
@@ -125,16 +122,7 @@ pub(super) async fn add(
         let made = create(&api, &app, &body).await;
         made.unwrap_or_else(IntoResponse::into_response)
     };
-    let key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok());
-    match key {
-        Some(key) => {
-            let scope = scope(OWNER, "POST", &format!("{PREFIX}/downloads"));
-            once(&api.pool, &scope, key, Sha256::digest(&body).into(), run).await
-        }
-        None => run().await,
-    }
+    keyed(&api, &headers, "/downloads", &body, run).await
 }
 
 /// One download.
