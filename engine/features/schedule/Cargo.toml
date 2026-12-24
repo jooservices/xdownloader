@@ -9,12 +9,16 @@ description = "Rules of time and power: when downloads may run"
 
 [dependencies]
 async-trait = "0.1"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = { version = "=0.1.45", default-features = false, features = ["std"] }
 xd-core = { path = "../../core" }
 xd-platform-os = { path = "../../platform/os" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "std"] }
 
 [lints]
 workspace = true
