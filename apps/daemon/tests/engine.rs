@@ -145,3 +145,54 @@ fn the_home_folder_can_come_from_the_environment() {
     }
     stop(&mut engine, "-TERM");
 }
+
+fn page(address: &str, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn a_staging_run_serves_the_built_page_at_the_address_it_was_given() {
+    let home = tempfile::tempdir().unwrap();
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("index.html"), "<html>staged</html>").unwrap();
+    let address = format!("127.0.0.1:{}", port());
+    let mut command = command(home.path(), &["--no-browser", "--listen", &address]);
+    let mut engine = command.arg("--web-dir").arg(web.path()).spawn().unwrap();
+    let begin = Instant::now();
+    while engine_file(home.path()).is_none() {
+        assert!(begin.elapsed() < Duration::from_secs(20), "no engine.json");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let answer = page(&address, "/some/route");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("<html>staged</html>"), "{answer}");
+    let api = page(&address, "/api/v1/storage/roots");
+    assert!(api.starts_with("HTTP/1.1 401"), "{api}");
+    stop(&mut engine, "-TERM");
+}
+
+#[test]
+fn an_address_for_other_devices_is_refused_without_the_flag() {
+    let home = tempfile::tempdir().unwrap();
+    let address = format!("0.0.0.0:{}", port());
+    let refused = command(home.path(), &["--no-browser", "--listen", &address])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused).contains("--allow-remote"),
+        "{}",
+        text(&refused)
+    );
+    let missing = command(home.path(), &["--no-browser", "--web-dir", "no/such/dir"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(text(&missing).contains("index.html"), "{}", text(&missing));
+}

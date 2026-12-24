@@ -355,6 +355,8 @@ impl Engine {
             home: home.clone(),
             port,
             open_browser: false,
+            web_dir: None,
+            listen: None,
         };
         let computer = Computer {
             os: Arc::new(FakeOs::default()),

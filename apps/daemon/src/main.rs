@@ -5,6 +5,7 @@ mod stop;
 use std::io::Write;
 use std::process::ExitCode;
 
+use xd_runtime::http::Listen;
 use xd_runtime::{Host, Options, StartError, Stop, address, home_dir, open_browser, run, show};
 
 fn environment(name: &str) -> Option<String> {
@@ -19,6 +20,11 @@ fn options(args: &args::Args) -> Options {
             .unwrap_or_else(|| home_dir(Host::current(), &environment)),
         port: args.port,
         open_browser: !args.no_browser,
+        web_dir: args.web_dir.clone(),
+        listen: args.listen.map(|address| Listen {
+            address,
+            allow_remote: args.allow_remote,
+        }),
     }
 }
 

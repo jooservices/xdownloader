@@ -60,6 +60,9 @@ pub struct Access {
     sessions: Mutex<Vec<String>>,
     /// The `Origin` of every extension that may call the engine; none until one is given.
     extensions: Vec<String>,
+    /// The owner opened the engine to other devices: any single `Host` is accepted, and an `Origin` must
+    /// be the address that the request was sent to. The key or a session is still needed.
+    others: bool,
 }
 
 // The key and the codes are secrets: only the port is shown.
@@ -81,7 +84,17 @@ impl Access {
             codes: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(Vec::new()),
             extensions: Vec::new(),
+            others: false,
         }
+    }
+
+    /// For a staging run on an address that other devices can reach, which the owner allowed: the
+    /// `Host` need no longer be a local name, because it is the name of this computer on
+    /// the network. The key or the cookie of a session stays the only way in.
+    #[must_use]
+    pub const fn open_to_others(mut self) -> Self {
+        self.others = true;
+        self
     }
 
     /// Lets the extension with this id call the engine, in Chrome, Edge and Firefox.
@@ -101,7 +114,7 @@ impl Access {
 
     /// The first failed check, as the answer to the request.
     fn judge(&self, request: &Request) -> Result<(), Problem> {
-        if !(local_host(request) && self.known_origin(request.headers())) {
+        if !(self.known_host(request) && self.known_origin(request)) {
             return Err(Problem::new(StatusCode::FORBIDDEN, "access.origin"));
         }
         let headers = request.headers();
@@ -114,13 +127,26 @@ impl Access {
         Err(Problem::new(StatusCode::UNAUTHORIZED, "access.no_key"))
     }
 
+    /// A local name; for an engine that the owner opened to others, any name, but exactly one.
+    fn known_host(&self, request: &Request) -> bool {
+        if self.others {
+            sent_to(request.headers()).is_some()
+        } else {
+            local_host(request)
+        }
+    }
+
     /// No `Origin`, the own address, or the extension; every `Origin` of the request must be one.
-    fn known_origin(&self, headers: &HeaderMap) -> bool {
+    fn known_origin(&self, request: &Request) -> bool {
+        let headers = request.headers();
         let own = format!("http://127.0.0.1:{}", self.port);
+        let sent_to = self.others.then(|| sent_to(headers)).flatten();
         headers.get_all(ORIGIN).iter().all(|origin| {
-            origin
-                .to_str()
-                .is_ok_and(|text| text == own || self.extensions.iter().any(|known| known == text))
+            origin.to_str().is_ok_and(|text| {
+                text == own
+                    || sent_to.as_deref() == Some(text)
+                    || self.extensions.iter().any(|known| known == text)
+            })
         })
     }
 
@@ -288,6 +314,13 @@ fn local_host(request: &Request) -> bool {
     let target = request.uri().authority().map(Authority::as_str);
     let hosts: Vec<&str> = named.chain(target).collect();
     !hosts.is_empty() && hosts.into_iter().all(is_local)
+}
+
+/// `http://` and the `Host` of the request, when it has exactly one.
+fn sent_to(headers: &HeaderMap) -> Option<String> {
+    let mut hosts = headers.get_all(HOST).iter();
+    let host = hosts.next()?.to_str().ok()?;
+    hosts.next().is_none().then(|| format!("http://{host}"))
 }
 
 fn is_local(host: &str) -> bool {

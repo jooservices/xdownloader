@@ -14,11 +14,11 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpListener;
 use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::ApiState;
 pub use xd_core::control::Stop;
@@ -45,6 +45,10 @@ pub struct Options {
     pub port: u16,
     /// Open the Web UI in the browser when the engine is up.
     pub open_browser: bool,
+    /// The output of `npm run build` of the Web UI, served at `/`; none: the engine has no page.
+    pub web_dir: Option<PathBuf>,
+    /// An address named by the owner instead of `127.0.0.1` and the next free port.
+    pub listen: Option<http::Listen>,
 }
 
 /// Why the engine did not start.
@@ -63,6 +67,12 @@ pub enum StartError {
     Key(io::Error),
     /// The download folder cannot be made.
     Folder(io::Error),
+    /// The address of the owner cannot be opened.
+    Listen(io::Error),
+    /// The address of the owner can be reached by other devices, and the owner did not allow it.
+    NotLocal(SocketAddr),
+    /// The folder of the Web UI holds no `index.html`.
+    WebDir(PathBuf),
 }
 
 impl StartError {
@@ -88,6 +98,12 @@ impl std::fmt::Display for StartError {
             Self::Store(e) => write!(f, "the database cannot be used: {e}"),
             Self::Key(e) => write!(f, "the key of the computer cannot be used: {e}"),
             Self::Folder(e) => write!(f, "the download folder cannot be made: {e}"),
+            Self::Listen(e) => write!(f, "the address cannot be opened: {e}"),
+            Self::NotLocal(address) => write!(
+                f,
+                "{address} can be reached by other devices; add --allow-remote to allow it"
+            ),
+            Self::WebDir(dir) => write!(f, "{} holds no index.html", show(dir)),
         }
     }
 }
@@ -193,15 +209,6 @@ fn new_key() -> String {
         .collect()
 }
 
-async fn bind(first: u16) -> Result<(TcpListener, u16), StartError> {
-    for port in first..=LAST_PORT.max(first) {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
-            return Ok((listener, port));
-        }
-    }
-    Err(StartError::PortTaken)
-}
-
 fn context(
     events: &Events,
     downloads: Arc<dyn Downloads>,
@@ -286,6 +293,9 @@ pub async fn serve(
     computer: Computer,
 ) -> Result<(), StartError> {
     let Computer { os, folder } = computer;
+    if let Some(dir) = options.web_dir.as_ref().filter(|dir| !http::complete(dir)) {
+        return Err(StartError::WebDir(dir.clone()));
+    }
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
     let log = Log::open(&options.home.join("logs")).map_err(StartError::Key)?;
@@ -303,9 +313,10 @@ pub async fn serve(
         events,
     };
     let (router, _) = xd_api_kit::assemble(vec![http::routes(app)], state);
-    let (listener, port) = bind(options.port).await?;
-    let access = Arc::new(http::Access::new(key, port));
+    let (listener, port) = http::bind(options.port, options.listen).await?;
+    let access = access_for(key, port, options.listen);
     let router = http::protect(router.merge(http::health()), access.clone());
+    let router = with_web(router, options.web_dir.as_deref());
     let engine = EngineFile {
         port,
         pid: std::process::id(),
@@ -328,6 +339,26 @@ pub async fn serve(
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
+}
+
+/// The guard of the engine. On an address that the owner opened to other devices it accepts any
+/// host name, and still needs the key.
+fn access_for(key: http::LocalKey, port: u16, listen: Option<http::Listen>) -> Arc<http::Access> {
+    let access = http::Access::new(key, port);
+    let opened = listen.is_some_and(|listen| listen.opens_to_others());
+    Arc::new(if opened {
+        access.open_to_others()
+    } else {
+        access
+    })
+}
+
+/// The routes, and the Web UI at `/` when the owner named its folder.
+fn with_web(router: axum::Router, web_dir: Option<&Path>) -> axum::Router {
+    match web_dir {
+        Some(dir) => router.merge(http::assets(dir)),
+        None => router,
+    }
 }
 
 fn report(log: &Log, result: Result<(), String>) {
@@ -480,6 +511,8 @@ mod tests {
             home: dir.path().to_path_buf(),
             port: 17489,
             open_browser: false,
+            web_dir: None,
+            listen: None,
         };
         let all: Vec<Arc<dyn Module>> = vec![Arc::new(Probe(&STEPS))];
         let computer = Computer {
@@ -535,6 +568,8 @@ mod tests {
                 home: dir.path().to_path_buf(),
                 port,
                 open_browser,
+                web_dir: None,
+                listen: None,
             };
             let computer = Computer {
                 os: os.clone(),
