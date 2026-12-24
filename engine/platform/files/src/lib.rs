@@ -152,7 +152,10 @@ fn reserve(file: &File, size: u64) -> Result<(), Failure> {
 
 fn free_space(path: &Path) -> u64 {
     let folder = path.parent().unwrap_or(path);
-    fs4::available_space(folder).unwrap_or(0)
+    fs4::available_space(folder)
+        .ok()
+        .filter(|_| folder.is_dir())
+        .unwrap_or(0)
 }
 
 fn write_failure(error: &io::Error, len: u64, path: &Path) -> Failure {

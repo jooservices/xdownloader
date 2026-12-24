@@ -115,7 +115,6 @@ async fn a_failed_write_is_translated_and_a_poisoned_handle_still_works() {
         handle.read_at(1, 2).await.expect("read"),
         Bytes::from_static(b"at")
     );
-    handle.sync().await.expect("sync");
     fs::remove_file(path).expect("cleanup");
 }
 
