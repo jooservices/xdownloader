@@ -8,6 +8,7 @@
 //! the key of this computer, and the own Web UI, may call the engine.
 mod assets;
 mod backups;
+mod capture;
 mod content;
 mod convert;
 mod downloads;
@@ -48,6 +49,7 @@ use crate::store::SqliteDownloads;
 
 pub use assets::{assets, complete};
 pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
+pub use capture::mount as capture;
 pub use content::available;
 pub use insight::mount as insight;
 pub use listen::Listen;
