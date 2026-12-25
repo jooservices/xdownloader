@@ -30,6 +30,7 @@ let sent: Sent[];
 let refuse: Response | null;
 let readable: boolean;
 let theme: string;
+let reads: string[];
 
 beforeEach(() => {
   forgetSettings();
@@ -39,6 +40,7 @@ beforeEach(() => {
   refuse = null;
   readable = true;
   theme = "light";
+  reads = [];
   startEngine().listing(() => replyJson({ items: [], next: null, total: 0 }));
   store.setConnection("open");
   const engine = globalThis.fetch;
@@ -59,10 +61,11 @@ async function answer(request: Request): Promise<Response> {
     return answerRead(path, module);
   }
   sent.push({ method: request.method, path, ifMatch: request.headers.get("If-Match"), type: request.headers.get("Content-Type"), body });
-  return refuse ?? answerWrite(module, body ?? {});
+  return refuse ?? answerWrite(module, body ?? {}, request.headers.get("If-Match") ?? "");
 }
 
 function answerRead(path: string, module: string | undefined): Response {
+  reads.push(path);
   if (!readable) {
     return replyProblem(500);
   }
@@ -80,8 +83,11 @@ function answerRead(path: string, module: string | undefined): Response {
   return reply;
 }
 
-function answerWrite(module: string | undefined, body: Record<string, unknown>): Response {
+function answerWrite(module: string | undefined, body: Record<string, unknown>, ifMatch: string): Response {
   if (module === undefined) {
+    if (!/^".*"$/.test(ifMatch)) {
+      return replyProblem(428, "revision.missing");
+    }
     queue = { ...queue, ...body, revision: queue.revision + 1 } as typeof queue;
     return replyJson(queue);
   }
@@ -98,6 +104,9 @@ function open() {
   );
   return router;
 }
+
+/** The labels of the 21 controls, in reading order. */
+const NAMES = ["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn khi hộp thoại còn mở", "Số lần thử lại", "Chờ tối đa", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Thư mục", "Trùng tên", "Giữ ngày giờ của server", "Đuôi file đang tải", "Kiểm checksum nếu trang có công bố", "Quét virus", "Kiểm chữ ký số", "Tự giải nén", "HTTP/2", "HTTP/3", "Kết nối giống trình duyệt", "Mở port cho torrent"];
 
 function expectStartValues(): void {
   expect(count("File cùng lúc")).toHaveValue("3");
@@ -119,7 +128,7 @@ function expectOrder(): void {
   const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
   expect(titles).toEqual(["Tải và kết nối", "Mặc định", "Khi có lỗi", "Lưu file", "Sau khi tải", "Giao thức"]);
   const names = screen.getAllByText(/./, { selector: ".setting-name" }).map((n) => n.textContent);
-  expect(names).toEqual(["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn khi hộp thoại còn mở", "Số lần thử lại", "Chờ tối đa", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Thư mục", "Trùng tên", "Giữ ngày giờ của server", "Đuôi file đang tải", "Kiểm checksum nếu trang có công bố", "Quét virus", "Kiểm chữ ký số", "Tự giải nén", "HTTP/2", "HTTP/3", "Kết nối giống trình duyệt", "Mở port cho torrent"]);
+  expect(names).toEqual(NAMES);
   const hints = screen.getAllByText(/./, { selector: ".setting-hint" }).map((n) => n.textContent);
   expect(hints).toEqual(["0 là tự tìm mức tốt nhất cho từng server", "0 là không giới hạn", "Tránh ghép hai phiên bản khác nhau của file", "Dùng khi trang từ chối app tải"]);
   expect(screen.getByLabelText("Nhóm cài đặt", { selector: "input" })).toHaveValue("Tải và kết nối");
@@ -151,7 +160,7 @@ test("AC2 files at once is one PATCH of the queue when the field is left, and is
   expect(sent).toEqual([]);
   await user.tab();
   await waitFor(() => expect(sent).toHaveLength(1));
-  expect(sent[0]).toEqual({ method: "PATCH", path: "/queues/main", ifMatch: "4", type: "application/json", body: { files_at_once: 5 } });
+  expect(sent[0]).toEqual({ method: "PATCH", path: "/queues/main", ifMatch: '"4"', type: "application/json", body: { files_at_once: 5 } });
   await waitFor(() => expect(count("File cùng lúc")).toHaveValue("5"));
   cleanup();
   forgetSettings();
@@ -225,7 +234,7 @@ test("the folder, the name rule and the scan are picked, and the suffix is typed
   expect(sent).toHaveLength(4);
 });
 
-test("a refusal is shown with its code and the control keeps the old value", async () => {
+test("a refusal is shown with its code and what was typed stays", async () => {
   const user = userEvent.setup();
   open();
   await ready();
@@ -234,7 +243,7 @@ test("a refusal is shown with its code and the control keeps the old value", asy
   await user.type(count("Số lần thử lại"), "99");
   await user.tab();
   expect(await screen.findByRole("alert")).toHaveTextContent("Không lưu được. Mã lỗi: setting.invalid");
-  expect(count("Số lần thử lại")).toHaveValue("10");
+  expect(count("Số lần thử lại")).toHaveValue("99");
   refuse = replyProblem(412, "revision.old");
   await user.click(screen.getByRole("switch", { name: "HTTP/3" }));
   await waitFor(() => expect(screen.getAllByRole("alert")[1]).toHaveTextContent("revision.old"));
@@ -275,17 +284,24 @@ test("AC3 when the engine does not answer the controls are locked and typed text
 test("the controls stay locked while the engine does not give the settings", async () => {
   readable = false;
   open();
+  await waitFor(() => expect(reads).toEqual(expect.arrayContaining(["/modules/core/settings", "/modules/library/settings", "/modules/torrent/settings", "/queues"])));
+  await act(async () => undefined);
   expect(await screen.findByRole("switch", { name: "HTTP/2" })).toBeDisabled();
   expect(count("File cùng lúc")).toBeDisabled();
 });
 
 test("a queue or a module that is missing leaves its controls locked", async () => {
+  let answered = 0;
   const before = globalThis.fetch;
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
+    const missing = path.endsWith("/queues") || path.endsWith("/settings");
+    answered += missing ? 1 : 0;
     return path.endsWith("/queues") ? replyJson([]) : path.endsWith("/settings") ? replyProblem(404) : before(request);
   });
   open();
+  await waitFor(() => expect(answered).toBe(4));
+  await act(async () => undefined);
   expect(await screen.findByRole("switch", { name: "HTTP/2" })).toBeDisabled();
   expect(count("File cùng lúc")).toBeDisabled();
 });
@@ -297,12 +313,12 @@ test("AC4 axe reports nothing and the keyboard reaches every control in reading 
   const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
   expect(result.violations.map((v) => v.id)).toEqual([]);
   const names: string[] = [];
-  for (let step = 0; step < 60; step += 1) {
+  for (let step = 0; step < 80; step += 1) {
     await user.tab();
     const now = document.activeElement as HTMLElement;
     names.push(now.getAttribute("aria-label") ?? now.textContent ?? "");
   }
-  const order = ["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn", "Số lần thử lại", "Chờ tối đa", "Thư mục", "Trùng tên", "Đuôi file", "Kiểm checksum", "Quét virus", "HTTP/2", "HTTP/3", "Mở port"];
+  const order = NAMES;
   let from = 0;
   const at = order.map((name) => (from = names.findIndex((s, i) => i >= from && s.includes(name))));
   expect(at.every((i) => i >= 0)).toBe(true);
@@ -324,4 +340,39 @@ test("AC1 dark: the same groups, rows, hints and states, and axe reports nothing
   expectStartValues();
   const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
   expect(result.violations.map((v) => v.id)).toEqual([]);
+});
+
+test("AC3 a save that the engine refuses with an error of its own keeps what was typed and shows the code", async () => {
+  const user = userEvent.setup();
+  open();
+  await ready();
+  refuse = new Response("down", { status: 500, headers: { "content-type": "text/plain" } });
+  await user.clear(count("Đuôi file đang tải"));
+  await user.type(count("Đuôi file đang tải"), ".part");
+  await user.tab();
+  expect(await screen.findByRole("alert")).toHaveTextContent("engine.unreachable");
+  expect(count("Đuôi file đang tải")).toHaveValue(".part");
+  refuse = null;
+  await user.click(count("Đuôi file đang tải"));
+  await user.tab();
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(patches()).toEqual([{ partial_suffix: ".part" }, { partial_suffix: ".part" }]);
+});
+
+test("AC3 a number that is refused stays as typed", async () => {
+  const user = userEvent.setup();
+  open();
+  await ready();
+  refuse = new Response("down", { status: 500, headers: { "content-type": "text/plain" } });
+  await user.clear(count("Số lần thử lại"));
+  await user.type(count("Số lần thử lại"), "12");
+  await user.tab();
+  expect(await screen.findByRole("alert")).toHaveTextContent("engine.unreachable");
+  expect(count("Số lần thử lại")).toHaveValue("12");
+});
+
+test("a queue change with an unquoted If-Match is refused by the engine with 428", async () => {
+  const response = answerWrite(undefined, { files_at_once: 5 }, "4");
+  expect(response.status).toBe(428);
+  expect(await response.json()).toMatchObject({ code: "revision.missing" });
 });

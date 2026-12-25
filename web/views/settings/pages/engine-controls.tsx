@@ -19,11 +19,13 @@ interface Field {
 }
 
 /** A field that is saved alone, and the code of the last refusal. It is locked while the engine does not answer. */
-function useField<T>(p: Field): { setting: Setting<T>; off: boolean; failed: string | null; commit(next: T): void } {
+function useField<T>(p: Field): { setting: Setting<T>; off: boolean; failed: string | null; commit(next: T): Promise<boolean> } {
   const setting = useSetting<T>(p.target, p.field);
   const [failed, setFailed] = useState<string | null>(null);
-  const commit = (next: T): void => {
-    void setting.save(next).then((saved) => setFailed(saved.kind === "failed" ? saved.code : saved.kind === "conflict" ? "revision.old" : null));
+  const commit = async (next: T): Promise<boolean> => {
+    const saved = await setting.save(next);
+    setFailed(saved.kind === "failed" ? saved.code : saved.kind === "conflict" ? "revision.old" : null);
+    return saved.kind === "saved";
   };
   return { setting, off: !setting.ready, failed, commit };
 }
@@ -43,7 +45,7 @@ export function Flag(p: Field): JSX.Element {
   const { setting, off, failed, commit } = useField<boolean>(p);
   return (
     <>
-      <Switch aria-label={t(p.name)} checked={setting.value === true} disabled={off} onChange={(e) => commit(e.currentTarget.checked)} />
+      <Switch aria-label={t(p.name)} checked={setting.value === true} disabled={off} onChange={(e) => void commit(e.currentTarget.checked)} />
       <Refusal code={failed} />
     </>
   );
@@ -56,7 +58,7 @@ export function Pick(p: Field & { options: [string, Key][] }): JSX.Element {
   const data = p.options.map(([value, label]) => ({ value, label: t(label) }));
   return (
     <>
-      <Select aria-label={t(p.name)} data={data} value={setting.value ?? null} disabled={off} allowDeselect={false} w={CHOICE} maw="100%" onChange={(value) => commit(value as string)} />
+      <Select aria-label={t(p.name)} data={data} value={setting.value ?? null} disabled={off} allowDeselect={false} w={CHOICE} maw="100%" onChange={(value) => void commit(value as string)} />
       <Refusal code={failed} />
     </>
   );
@@ -70,7 +72,7 @@ export function Folder(p: Field): JSX.Element {
   const data = roots.map((root) => ({ value: root.id, label: root.path }));
   return (
     <>
-      <Select aria-label={t(p.name)} data={data} value={setting.value ?? null} disabled={off} allowDeselect={false} w={WIDE} maw="100%" onChange={(value) => commit(value as string)} />
+      <Select aria-label={t(p.name)} data={data} value={setting.value ?? null} disabled={off} allowDeselect={false} w={WIDE} maw="100%" onChange={(value) => void commit(value as string)} />
       <Refusal code={failed} />
     </>
   );
@@ -82,10 +84,11 @@ export function Line(p: Field): JSX.Element {
   const { setting, off, failed, commit } = useField<string>(p);
   const [draft, setDraft] = useState<string>();
   const leave = (): void => {
-    if (draft !== undefined && draft !== setting.value) {
-      commit(draft);
+    if (draft === undefined || draft === setting.value) {
+      setDraft(undefined);
+    } else {
+      void commit(draft).then((saved) => saved && setDraft(undefined));
     }
-    setDraft(undefined);
   };
   return (
     <>
@@ -106,10 +109,11 @@ export function Count(p: Field & { unit?: Key; scale?: number; automatic?: boole
   const [draft, setDraft] = useState<string | number>();
   const shown = setting.value === undefined ? "" : (setting.value ?? 0) / scale;
   const leave = (): void => {
-    const next = draft === undefined || draft === "" ? undefined : Number(draft);
-    setDraft(undefined);
-    if (next !== undefined && next !== shown) {
-      commit(p.automatic === true && next === 0 ? null : next * scale);
+    const next = typeof draft === "number" ? draft : undefined;
+    if (next === undefined || next === shown) {
+      setDraft(undefined);
+    } else {
+      void commit(p.automatic === true && next === 0 ? null : next * scale).then((saved) => saved && setDraft(undefined));
     }
   };
   return (

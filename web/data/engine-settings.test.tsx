@@ -103,7 +103,7 @@ test("a queue is read from the list and saved with its revision", async () => {
   const { result } = renderHook(() => useSetting<number>(queueTarget("main"), "files_at_once"));
   await waitFor(() => expect(result.current.value).toBe(3));
   await act(async () => void (await result.current.save(5)));
-  expect(seen).toEqual({ etag: "4", body: { files_at_once: 5 } });
+  expect(seen).toEqual({ etag: '"4"', body: { files_at_once: 5 } });
 });
 
 test("nothing is ready while the engine is closed, or has no such module, queue or answer", async () => {
@@ -119,4 +119,55 @@ test("nothing is ready while the engine is closed, or has no such module, queue 
   expect([core, queue, library].map((hook) => hook.result.current.ready)).toEqual([false, false, false]);
   act(() => store.setConnection("engine_stopped"));
   expect(core.result.current.ready).toBe(false);
+});
+
+test("an answer that is not a success and not a Problem is a failure", async () => {
+  routes["GET /api/v1/modules/core/settings"] = () => settings({ tries: 10 });
+  routes["PATCH /api/v1/modules/core/settings"] = () => new Response("<html>", { status: 503, headers: { "content-type": "text/html" } });
+  routes["GET /api/v1/queues"] = () => replyJson([{ id: "main", name: "main", files_at_once: 3, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 }]);
+  routes["PATCH /api/v1/queues/main"] = () => new Response(null, { status: 503 });
+  const module = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  const queue = renderHook(() => useSetting<number>(queueTarget("main"), "files_at_once"));
+  await waitFor(() => expect(module.result.current.ready && queue.result.current.ready).toBe(true));
+  let saved: unknown[] = [];
+  await act(async () => void (saved = [await module.result.current.save(11), await queue.result.current.save(4)]));
+  expect(saved).toEqual([{ kind: "failed", code: "engine.unreachable" }, { kind: "failed", code: "engine.unreachable" }]);
+  expect(module.result.current.value).toBe(10);
+});
+
+test("when the value cannot be read again after a save, the old value and ETag are dropped", async () => {
+  let readable = true;
+  routes["GET /api/v1/modules/core/settings"] = () => (readable ? settings({ tries: 10 }) : replyProblem(500));
+  routes["PATCH /api/v1/modules/core/settings"] = () => ((readable = false), replyJson({ value: {} }));
+  const { result } = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  let saved: unknown;
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "saved" });
+  expect(result.current.ready).toBe(false);
+  expect(result.current.value).toBeUndefined();
+});
+
+test("saves of one target go in turn, each with the ETag that the one before has left; other targets are free", async () => {
+  let version = 1;
+  const patches: { etag: string | null; body: unknown }[] = [];
+  routes["GET /api/v1/modules/core/settings"] = () => settings({ tries: version }, `"v${version}"`);
+  routes["PATCH /api/v1/modules/core/settings"] = async (request) => {
+    patches.push({ etag: request.headers.get("If-Match"), body: await request.json() });
+    await Promise.resolve();
+    version += 1;
+    return replyJson({ value: {} });
+  };
+  routes["GET /api/v1/modules/library/settings"] = () => settings({ checksum: true });
+  routes["PATCH /api/v1/modules/library/settings"] = async (request) => (patches.push({ etag: request.headers.get("If-Match"), body: await request.json() }), replyJson({ value: {} }));
+  const both = renderHook(() => [useSetting<number>(moduleTarget("core"), "tries"), useSetting<boolean>(moduleTarget("library"), "checksum")] as const);
+  await waitFor(() => expect(both.result.current.every((s) => s.ready)).toBe(true));
+  let saved: unknown[] = [];
+  await act(async () => void (saved = await Promise.all([both.result.current[0].save(5), both.result.current[0].save(6), both.result.current[1].save(false)])));
+  expect(saved).toEqual([{ kind: "saved" }, { kind: "saved" }, { kind: "saved" }]);
+  expect(patches.filter((p) => "tries" in (p.body as object))).toEqual([
+    { etag: '"v1"', body: { tries: 5 } },
+    { etag: '"v2"', body: { tries: 6 } },
+  ]);
+  expect(patches.find((p) => "checksum" in (p.body as object))).toEqual({ etag: '"1"', body: { checksum: false } });
 });

@@ -22,8 +22,16 @@ export interface Setting<T> {
 const viaGlobal = (request: Request) => globalThis.fetch(request);
 const targets = new Map<string, SettingsTarget>();
 const loading = new Map<string, Promise<void>>();
+const chains = new Map<string, Promise<unknown>>();
 const listeners = new Set<() => void>();
 let entries: ReadonlyMap<string, Entry> = new Map();
+
+/** The engine answers a refusal as a Problem, which the client throws; anything else that is not a success is the same as no answer. */
+function succeeded(reply: { response: Response }): void {
+  if (!reply.response.ok) {
+    throw new Error(`engine answered ${reply.response.status}`);
+  }
+}
 
 function remember<T extends SettingsTarget>(target: T): T {
   return (targets.get(target.key) as T | undefined) ?? (targets.set(target.key, target), target);
@@ -38,12 +46,13 @@ export const moduleTarget = (id: string): SettingsTarget =>
       return reply.data === undefined ? undefined : { value: reply.data.value as Patch, etag: reply.response.headers.get("ETag") ?? "" };
     },
     async write(etag, patch) {
-      await api.PATCH("/modules/{id}/settings", {
+      const reply = await api.PATCH("/modules/{id}/settings", {
         params: { path: { id }, header: { "If-Match": etag } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body: patch,
         fetch: viaGlobal,
       });
+      succeeded(reply);
     },
   });
 
@@ -53,23 +62,27 @@ export const queueTarget = (id: string): SettingsTarget =>
     key: `queue:${id}`,
     async read() {
       const queue = ((await api.GET("/queues", { fetch: viaGlobal })).data ?? []).find((one) => one.id === id);
-      return queue === undefined ? undefined : { value: queue, etag: String(queue.revision) };
+      return queue === undefined ? undefined : { value: queue, etag: `"${queue.revision}"` };
     },
     async write(etag, patch) {
-      await api.PATCH("/queues/{id}", { params: { path: { id }, header: { "If-Match": etag } }, body: patch, fetch: viaGlobal });
+      succeeded(await api.PATCH("/queues/{id}", { params: { path: { id }, header: { "If-Match": etag } }, body: patch, fetch: viaGlobal }));
     },
   });
 
-function publish(key: string, entry: Entry): void {
-  entries = new Map(entries).set(key, entry);
+function publish(key: string, entry: Entry | undefined): void {
+  const next = new Map(entries);
+  if (entry === undefined) {
+    next.delete(key);
+  } else {
+    next.set(key, entry);
+  }
+  entries = next;
   listeners.forEach((listener) => listener());
 }
 
+// What cannot be read again is forgotten: an old value and an old ETag must not pass as fresh.
 async function refresh(target: SettingsTarget): Promise<void> {
-  const entry = await target.read().catch(() => undefined);
-  if (entry !== undefined) {
-    publish(target.key, entry);
-  }
+  publish(target.key, await target.read().catch(() => undefined));
 }
 
 // Controls of one page mount together: they share one read.
@@ -77,6 +90,13 @@ function load(target: SettingsTarget): void {
   if (!loading.has(target.key)) {
     loading.set(target.key, refresh(target).finally(() => loading.delete(target.key)));
   }
+}
+
+// Saves of one target go one after the other, so that each one carries the ETag that the one before has left.
+function inTurn<T>(key: string, job: () => Promise<T>): Promise<T> {
+  const run = (chains.get(key) ?? Promise.resolve()).then(job);
+  chains.set(key, run);
+  return run;
 }
 
 async function write(target: SettingsTarget, field: string, next: unknown): Promise<Saved> {
@@ -107,7 +127,7 @@ export function useSetting<T>(target: SettingsTarget, field: string): Setting<T>
       load(target);
     }
   }, [open, target]);
-  const save = useCallback((next: T) => write(target, field, next), [target, field]);
+  const save = useCallback((next: T) => inTurn(target.key, () => write(target, field, next)), [target, field]);
   return { value: entry?.value[field] as T | undefined, ready: open && entry !== undefined, save };
 }
 
@@ -115,4 +135,5 @@ export function useSetting<T>(target: SettingsTarget, field: string): Setting<T>
 export function forgetSettings(): void {
   entries = new Map();
   loading.clear();
+  chains.clear();
 }
