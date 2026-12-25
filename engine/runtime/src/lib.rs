@@ -433,6 +433,12 @@ pub async fn serve(
     let features = feature_routes(&pool, cx.downloads.clone(), module_ids).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let starts = tokio::spawn(turns.run(stop.clone()));
+    let fallbacks = tokio::spawn(xd_feature_capture::app::fallback::watch(
+        pool.clone(),
+        cx.downloads.clone(),
+        events.clone(),
+        stop.clone(),
+    ));
     let (live, feed) = live_feed(&pool, &stop, hub);
     let state = ApiState {
         downloads: cx.downloads,
@@ -465,7 +471,7 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = tokio::join!(copies, feed, starts);
+    let _ = tokio::join!(copies, feed, starts, fallbacks);
     let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;
