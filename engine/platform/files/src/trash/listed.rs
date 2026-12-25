@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use xd_core::control::Failure;
 
@@ -15,10 +15,22 @@ fn commit_with(
     before_list: fn() -> Result<Vec<trash::TrashItem>, trash::Error>,
     after_list: fn() -> Result<Vec<trash::TrashItem>, trash::Error>,
 ) -> Result<String, Failure> {
-    let origin = fs::canonicalize(path).map_err(|_| Failure::new("disk.denied"))?;
+    let origin = fs::canonicalize(path)
+        .map(|full| plain(&full))
+        .map_err(|_| Failure::new("disk.denied"))?;
     let before = ids_for(&origin, before_list)?;
     delete_path(&origin).map_err(|error| super::failure_of(&error))?;
     fresh_id(ids_for(&origin, after_list)?, &before)
+}
+
+/// The path without the `\\?\` prefix Windows adds when it canonicalizes: the recycle bin lists
+/// the original place of a file without it, so only the plain form can be compared.
+fn plain(full: &Path) -> PathBuf {
+    let text = full.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => full.to_path_buf(),
+    }
 }
 
 pub(super) fn put_back(from: &Path, id: &str) -> Result<(), Failure> {
@@ -86,6 +98,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use super::plain;
     use super::{
         commit, commit_with, fresh_id, ids_for, list_items, names_at, put_back, put_back_with,
         read_items, same_id,
@@ -149,6 +162,17 @@ mod tests {
         assert_eq!(kept_items.len(), 2);
         purge_origin(origin, broken());
         purge_origin(origin, Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_prefix_of_a_canonical_windows_path_is_dropped() {
+        assert_eq!(
+            plain(Path::new(r"\\?\D:\a\b.bin")),
+            Path::new(r"D:\a\b.bin")
+        );
+        let share = Path::new(r"\\?\UNC\host\share\b.bin");
+        assert_eq!(plain(share), share);
+        assert_eq!(plain(Path::new("/tmp/b.bin")), Path::new("/tmp/b.bin"));
     }
 
     #[test]
