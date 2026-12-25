@@ -140,6 +140,7 @@
       "when": [
         "web/**",
         "tools/gates/web.sh",
+        "tools/gates/web/**",
         "tsconfig.json",
         "package.json",
         "package-lock.json",
@@ -238,13 +239,15 @@
       "name": "unit",
       "group": "test",
       "order": 2,
-      "cmd": "cargo test --workspace --locked",
+      "cmd": "bash tools/ci/rust-tests.sh",
       "cwd": ".",
       "when": [
         "**/*.rs",
         "Cargo.toml",
         "Cargo.lock",
-        "rust-toolchain.toml"
+        "rust-toolchain.toml",
+        ".config/nextest.toml",
+        "tools/ci/rust-tests.sh"
       ],
       "parallel": "",
       "expectedSeconds": 600,

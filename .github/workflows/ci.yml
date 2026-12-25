@@ -8,32 +8,36 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Owner rule 2026-12-25: nothing here has a time limit (no limit on a job or a step).
+# Rust caches are saved only by runs on main: a pull request cache can be read by no other branch and would evict the main caches.
+# macOS runs after a merge in its own file (macos.yml) and is not part of gate.
 jobs:
-  # Stage 1: fast checks, each in parallel; one failure cancels the others and stage 2 never starts.
-  # The Rust gate runs as three jobs (tools/gates/rust/*.sh), the same files tools/gates/rust.sh runs locally.
-  # Rust cache keys: one shared-key per job that compiles, so no two jobs write the same key and every
-  # run restores the key its job saved before. "gates" is the key the clippy job inherits from the former
-  # single gates job, so its cache on main is reused. Caches are saved only by runs on main: a pull
-  # request cache can be read by no other branch and would evict the main caches from the 10 GB quota.
+  # Stage 1: fast checks as one matrix with fail-fast: one failure cancels the others and stage 2 never starts.
+  # Each entry is a group of the gates in tools/gates (the same files run on a developer machine):
+  # scripts are run in order; rust, npm and deny say what the entry needs; cache is its Rust cache key
+  # ("gates" is the key of the former single gates job, so its cache on main is reused); depth 0 fetches
+  # the history for the secret scan.
   check:
-    name: check (${{ matrix.gate }})
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       matrix:
         include:
-          - { gate: rust/lint, rust: true, cache: gates }
-          - { gate: rust/deny, rust: true }
-          - { gate: rust/source, npm: true }
-          - { gate: web, npm: true }
-          - { gate: arch, rust: true, cache: check-arch }
-          - { gate: api, rust: true, cache: check-api }
-          - { gate: errors }
+          - { name: lint-rust, scripts: rust/lint, rust: true, cache: gates, depth: 1 }
+          - { name: lint-web, scripts: web/lint, npm: true, depth: 1 }
+          - { name: security, scripts: "rust/deny web/audit", rust: true, npm: true, deny: true, secrets: true, depth: 0 }
+          - { name: code-rules, scripts: "rust/source web/source arch", rust: true, npm: true, cache: check-arch, depth: 1 }
+          - { name: api, scripts: "api errors web/i18n", rust: true, npm: true, cache: check-api, depth: 1 }
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.depth }}
       - name: Install the Rust toolchain of rust-toolchain.toml
         if: matrix.rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -53,91 +57,192 @@ jobs:
         if: matrix.npm
         run: npm ci
       - name: Install the released cargo-deny 0.22.3 binary, checked against its SHA-256
-        if: matrix.gate == 'rust/deny'
+        if: matrix.deny
         run: |
           name=cargo-deny-0.22.3-x86_64-unknown-linux-musl
           curl -sSfLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$name.tar.gz"
           echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $name.tar.gz" | sha256sum -c -
           tar -xzf "$name.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" "$name/cargo-deny"
-      - name: Run the gate
-        run: bash tools/gates/${{ matrix.gate }}.sh
-  secrets:
-    name: check (secrets)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out the repository with its history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
+      - name: Run the gates
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          for script in $SCRIPTS; do
+            bash "tools/gates/$script.sh"
+          done
       - name: Scan for secrets with gitleaks 8.30.1, the version of the local secrets stage
+        if: matrix.secrets
         run: |
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar -xz gitleaks
           ./gitleaks git --no-banner --redact -v .
-  # Stage 2: tests, only after every stage-1 check passed; Rust and web run on separate machines.
-  test:
-    name: test (${{ matrix.part }}, ${{ matrix.os }})
-    needs: [check, secrets]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-        part: [rust, web]
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
+  # Stage 2: tests, only after every stage-1 job passed; each on its own machine.
+  rust-windows:
+    name: rust-windows
+    runs-on: windows-2025
+    needs: [check]
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the Rust toolchain of rust-toolchain.toml
-        if: matrix.part == 'rust'
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - name: Restore the Rust cache
-        if: matrix.part == 'rust'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # "test" is the key of the former test job, so the caches it saved on main per OS are reused;
-          # the OS is part of every rust-cache key, so ubuntu and windows never share one.
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest 0.9.154
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=linux ;;
+            Windows) target=windows-tar ;;
+          esac
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}/bin"
+          curl -LsSf "https://get.nexte.st/0.9.154/$target" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
       - name: Test the Rust workspace
-        if: matrix.part == 'rust'
-        run: cargo test --workspace --locked
+        shell: bash
+        run: bash tools/ci/rust-tests.sh
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
+  rust-ubuntu:
+    name: rust-ubuntu
+    runs-on: ubuntu-24.04
+    needs: [check]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain of rust-toolchain.toml
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-nextest 0.9.154
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=linux ;;
+            Windows) target=windows-tar ;;
+          esac
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}/bin"
+          curl -LsSf "https://get.nexte.st/0.9.154/$target" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      - name: Test the Rust workspace
+        shell: bash
+        run: bash tools/ci/rust-tests.sh
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
+  web-windows:
+    name: web-windows
+    runs-on: windows-2025
+    needs: [check]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Node from .nvmrc
-        if: matrix.part == 'web'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
       - name: Install the web packages
-        if: matrix.part == 'web'
         run: npm ci
       - name: Read the Playwright version
-        if: matrix.part == 'web'
         id: playwright
         shell: bash
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Restore the Playwright browsers
-        if: matrix.part == 'web'
-        id: browsers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.os == 'Windows' && '~\AppData\Local\ms-playwright' || '~/.cache/ms-playwright' }}
+          path: '~\AppData\Local\ms-playwright'
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
       - name: Install the Chromium that Playwright drives
-        if: matrix.part == 'web' && steps.browsers.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
+      - name: Test the web packages
+        run: npm test
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
+  web-ubuntu:
+    name: web-ubuntu
+    runs-on: ubuntu-24.04
+    needs: [check]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node from .nvmrc
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install the web packages
+        run: npm ci
+      - name: Read the Playwright version
+        id: playwright
+        shell: bash
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore the Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: '~/.cache/ms-playwright'
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install the Chromium that Playwright drives
+        run: npx playwright install chromium
       - name: Install the system libraries Chromium needs
-        if: matrix.part == 'web' && steps.browsers.outputs.cache-hit == 'true' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
         run: npx playwright install-deps chromium
       - name: Test the web packages
-        if: matrix.part == 'web'
         run: npm test
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
   gate:
     name: gate
     runs-on: ubuntu-24.04
-    needs: [check, secrets, test]
+    needs: [check, rust-windows, rust-ubuntu, web-windows, web-ubuntu]
     if: always()
     steps:
       - name: Fail when a needed job did not succeed

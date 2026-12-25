@@ -5,7 +5,12 @@
 //! Other systems have no such service to fake: their adapters are tested with the script in `src/tests.rs`.
 
 #[cfg(target_os = "linux")]
+#[path = "freedesktop/args.rs"]
+mod args;
+
+#[cfg(target_os = "linux")]
 mod linux {
+    use super::args::{NAMES, selected};
     use futures_lite::StreamExt;
     use std::collections::HashMap;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -313,7 +318,7 @@ mod linux {
         was_dropped(events);
     }
 
-    pub fn run() {
+    pub fn run(only: &Option<String>) {
         let folder = tempfile::tempdir().unwrap();
         let socket = folder.path().join("bus");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -338,25 +343,49 @@ mod linux {
             .build()
             .unwrap();
         runtime.block_on(async {
-            a_click_opens_the_folder_ac2(&desk, &events).await;
-            println!("ok - a_click_opens_the_folder_ac2");
-            a_closed_message_opens_nothing_ac2(&desk, &events).await;
-            println!("ok - a_closed_message_opens_nothing_ac2");
-            a_message_nobody_can_click_offers_no_click_ac2(&desk, &events).await;
-            println!("ok - a_message_nobody_can_click_offers_no_click_ac2");
-            the_sound_is_asked_for_only_when_wanted(&desk, &events).await;
-            println!("ok - the_sound_is_asked_for_only_when_wanted");
-            a_refusal_of_the_system_is_blocked_ac1(&desk, &events).await;
-            println!("ok - a_refusal_of_the_system_is_blocked_ac1");
-            no_service_is_unavailable(&desk, &events).await;
-            println!("ok - no_service_is_unavailable");
+            let (desk, events) = (&desk, &events);
+            let [a, b, c, d, e, f] = NAMES;
+            if selected(only, a) {
+                a_click_opens_the_folder_ac2(desk, events).await;
+                println!("ok - {a}");
+            }
+            if selected(only, b) {
+                a_closed_message_opens_nothing_ac2(desk, events).await;
+                println!("ok - {b}");
+            }
+            if selected(only, c) {
+                a_message_nobody_can_click_offers_no_click_ac2(desk, events).await;
+                println!("ok - {c}");
+            }
+            if selected(only, d) {
+                the_sound_is_asked_for_only_when_wanted(desk, events).await;
+                println!("ok - {d}");
+            }
+            if selected(only, e) {
+                a_refusal_of_the_system_is_blocked_ac1(desk, events).await;
+                println!("ok - {e}");
+            }
+            if selected(only, f) {
+                no_service_is_unavailable(desk, events).await;
+                println!("ok - {f}");
+            }
         });
     }
 }
 
 #[cfg(target_os = "linux")]
 fn main() {
-    linux::run();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args::ask(&args) {
+        args::Ask::List { ignored } => args::listing(ignored)
+            .iter()
+            .for_each(|line| println!("{line}")),
+        args::Ask::Run(only) => linux::run(&only),
+        args::Ask::Unknown(name) => {
+            eprintln!("error: no test is named {name}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

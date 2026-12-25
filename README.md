@@ -15,7 +15,7 @@ Status: planning is finished and the code is being written. The plan, requiremen
 
 ```
 cargo build --locked
-cargo test --workspace --locked
+bash tools/ci/rust-tests.sh   # cargo-nextest 0.9.154 is needed: cargo install cargo-nextest --version 0.9.154 --locked
 npm ci
 npm run build
 npm test
