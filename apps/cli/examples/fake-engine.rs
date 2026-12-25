@@ -138,6 +138,29 @@ fn one(state: &mut State, request: &Parsed, id: &str) -> (u16, Vec<(&'static str
     }
 }
 
+/// Every route that the stand-in does not know says what it was asked, so a test can read it.
+/// `/events` is a stream that ends after two events; `/modules/*/settings` has a revision.
+fn echo(request: &Parsed, route: &str) -> (u16, Vec<(&'static str, String)>, Value) {
+    if route == "/events" {
+        let events = format!(
+            "id: 1\nevent: event\ndata: {}\n\nid: 2\nevent: event\ndata: {}\n\n",
+            request.query, request.last_event
+        );
+        return (200, vec![], Value::String(events));
+    }
+    if route.ends_with("/openings") || request.method == "DELETE" {
+        return (204, vec![], Value::Null);
+    }
+    let seen = json!({
+        "method": request.method, "route": route, "query": request.query,
+        "body": request.body, "if_match": request.if_match,
+    });
+    let tag = route
+        .ends_with("/settings")
+        .then(|| ("etag", "\"7\"".to_owned()));
+    (200, tag.into_iter().collect(), seen)
+}
+
 struct Parsed {
     method: String,
     path: String,
@@ -145,6 +168,7 @@ struct Parsed {
     key: String,
     if_match: String,
     idempotency: String,
+    last_event: String,
     body: Value,
 }
 
@@ -180,8 +204,8 @@ fn answer(state: &mut State, request: &Parsed) -> (u16, Vec<(&'static str, Strin
         ("GET", "/downloads") => list(state, &request.query),
         ("POST", "/downloads") => add(state, &request.body),
         (_, other) => match other.strip_prefix("/downloads/") {
-            Some(id) => one(state, request, id),
-            None => problem(404, "route.missing"),
+            Some(id) if !id.contains('/') => one(state, request, id),
+            _ => echo(request, route),
         },
     }
 }
@@ -199,6 +223,7 @@ async fn parse(request: Request<Incoming>) -> Parsed {
         header("if-match"),
         header("idempotency-key"),
     );
+    let last_event = header("last-event-id");
     let (method, uri) = (request.method().to_string(), request.uri().clone());
     let bytes = request
         .into_body()
@@ -213,6 +238,7 @@ async fn parse(request: Request<Incoming>) -> Parsed {
         key,
         if_match,
         idempotency,
+        last_event,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     }
 }
@@ -240,10 +266,10 @@ async fn serve(
     for (name, value) in headers {
         response = response.header(name, value);
     }
-    let text = if body.is_null() {
-        String::new()
-    } else {
-        body.to_string()
+    let text = match &body {
+        Value::Null => String::new(),
+        Value::String(stream) => stream.clone(),
+        other => other.to_string(),
     };
     Ok(response
         .body(Full::new(Bytes::from(text)))

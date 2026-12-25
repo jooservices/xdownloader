@@ -1,65 +1,21 @@
-//! The commands: each one sends requests to the Downloads API and prints the answer.
+//! The words of XDWL-129: add, list, pause, resume and remove.
 use std::future::Future;
 use std::io::Write;
 use std::path::Path;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use clap::ArgMatches;
 use hyper::Method;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[cfg(test)]
+use super::coverage::CommandInfo;
 use crate::client::{CliError, Client, new_idempotency_key, shown, unknown};
 
 /// How often `--wait` asks the engine.
 const POLL: Duration = Duration::from_millis(200);
-
-/// What the user asked for.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Job {
-    /// `xdl add <link> [--to DIR] [--connections N] [--wait]`
-    Add {
-        link: String,
-        to: Option<String>,
-        connections: Option<u16>,
-        wait: bool,
-    },
-    /// `xdl list [--json]`
-    List { json: bool },
-    /// `xdl pause <id>`
-    Pause(String),
-    /// `xdl resume <id>`
-    Resume(String),
-    /// `xdl remove <id> [--files=trash|delete]`
-    Remove { id: String, files: Option<String> },
-}
-
-impl Job {
-    /// The job that the words of the command `name` ask for; clap has checked them.
-    pub fn read(name: &str, words: &ArgMatches) -> Self {
-        let text = |key: &str| words.get_one::<String>(key).cloned();
-        let id = || text("id").expect("the id is required");
-        match name {
-            "add" => Self::Add {
-                link: text("link").expect("the link is required"),
-                to: text("to"),
-                connections: words.get_one::<u16>("connections").copied(),
-                wait: words.get_flag("wait"),
-            },
-            "list" => Self::List {
-                json: words.get_flag("json"),
-            },
-            "pause" => Self::Pause(id()),
-            "resume" => Self::Resume(id()),
-            _ => Self::Remove {
-                id: id(),
-                files: text("files"),
-            },
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Failure {
@@ -89,7 +45,7 @@ struct Root {
     path: String,
 }
 
-fn encoded(text: &str) -> String {
+pub(super) fn encoded(text: &str) -> String {
     utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }
 
@@ -179,7 +135,7 @@ async fn follow(client: &Client, id: &str, err: &mut dyn Write) -> Result<(), Cl
     }
 }
 
-async fn add(
+pub(super) async fn add(
     client: &Client,
     (link, to, connections, wait): (String, Option<String>, Option<u16>, bool),
     out: &mut dyn Write,
@@ -219,7 +175,7 @@ async fn everything(client: &Client) -> Result<Vec<Value>, CliError> {
 }
 
 /// One line for each download, or with `--json` one document like a page of the API.
-async fn list(client: &Client, json: bool, out: &mut dyn Write) -> Result<(), CliError> {
+pub(super) async fn list(client: &Client, json: bool, out: &mut dyn Write) -> Result<(), CliError> {
     let all = everything(client).await?;
     if json {
         let page = json!({"items": all, "next": null, "total": all.len()});
@@ -240,7 +196,7 @@ async fn list(client: &Client, json: bool, out: &mut dyn Write) -> Result<(), Cl
     Ok(())
 }
 
-async fn change(client: &Client, id: &str, wish: &str) -> Result<(), CliError> {
+pub(super) async fn change(client: &Client, id: &str, wish: &str) -> Result<(), CliError> {
     let path = format!("/downloads/{}", encoded(id));
     let body = json!({"desired_state": wish});
     client.send(Method::PATCH, &path, &[], Some(&body)).await?;
@@ -248,7 +204,11 @@ async fn change(client: &Client, id: &str, wish: &str) -> Result<(), CliError> {
 }
 
 /// `DELETE` needs the revision that was read last, so it is read first.
-async fn remove(client: &Client, id: &str, files: Option<String>) -> Result<(), CliError> {
+pub(super) async fn remove(
+    client: &Client,
+    id: &str,
+    files: Option<String>,
+) -> Result<(), CliError> {
     let path = format!("/downloads/{}", encoded(id));
     let read = client.send(Method::GET, &path, &[], None).await?;
     let held: Vec<_> = read.etag.into_iter().map(|tag| ("If-Match", tag)).collect();
@@ -259,29 +219,30 @@ async fn remove(client: &Client, id: &str, files: Option<String>) -> Result<(), 
     Ok(())
 }
 
-/// Runs the command; what it prints goes to `out` (answers) and `err` (progress).
-///
-/// # Errors
-/// What the engine refused or what went wrong on the way; see `CliError`.
-pub async fn run(
-    client: &Client,
-    job: Job,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<(), CliError> {
-    match job {
-        Job::Add {
-            link,
-            to,
-            connections,
-            wait,
-        } => add(client, (link, to, connections, wait), out, err).await,
-        Job::List { json } => list(client, json, out).await,
-        Job::Pause(id) => change(client, &id, "paused").await,
-        Job::Resume(id) => change(client, &id, "running").await,
-        Job::Remove { id, files } => remove(client, &id, files).await,
-    }
-}
+/// The operations that the words of XDWL-129 call.
+#[cfg(test)]
+pub const INFOS: [CommandInfo; 5] = [
+    CommandInfo {
+        name: "add",
+        operations: &[("POST", "/downloads")],
+    },
+    CommandInfo {
+        name: "list",
+        operations: &[("GET", "/downloads")],
+    },
+    CommandInfo {
+        name: "pause",
+        operations: &[("PATCH", "/downloads/{id}")],
+    },
+    CommandInfo {
+        name: "resume",
+        operations: &[("PATCH", "/downloads/{id}")],
+    },
+    CommandInfo {
+        name: "remove",
+        operations: &[("DELETE", "/downloads/{id}")],
+    },
+];
 
 #[cfg(test)]
 mod tests {

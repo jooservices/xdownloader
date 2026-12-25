@@ -1,5 +1,5 @@
-//! The command line: `xdl add`, `list`, `pause`, `resume` and `remove`. It speaks the Downloads API
-//! to the engine and starts the engine when it does not run. The words that Tab completes are here too.
+//! The command line: `xdl add`, `list`, `show`, `pause`, `resume`, `remove`, `open`, `watch` and one
+//! word for each noun of the API. It speaks the API to the engine and starts the engine when it does not run. The words that Tab completes are here too.
 mod client;
 mod commands;
 mod completion;
@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use clap::error::ContextKind;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use clap_complete::engine::ArgValueCandidates;
 
@@ -46,6 +47,17 @@ fn add() -> Command {
         )
 }
 
+/// The commands of the nouns; the commands that ask for a download complete its id.
+fn nouns(ids: &ArgValueCandidates) -> Vec<Command> {
+    commands::tree()
+        .into_iter()
+        .map(|command| match command.get_name() {
+            "show" | "open" => command.mut_arg("id", |id| id.add(ids.clone())),
+            _ => command,
+        })
+        .collect()
+}
+
 /// The commands. `ids` completes the id of a download.
 fn command(ids: ArgValueCandidates) -> Command {
     Command::new("xdl")
@@ -53,6 +65,7 @@ fn command(ids: ArgValueCandidates) -> Command {
         .about("The command line of xDownloader")
         .subcommand_required(true)
         .subcommand(completion::command())
+        .subcommands(nouns(&ids))
         .subcommand(add())
         .subcommand(
             Command::new("list").about("List the downloads").arg(
@@ -136,9 +149,30 @@ fn finish(result: io::Result<()>, err: &mut dyn Write) -> u8 {
     }
 }
 
-/// Help goes to stdout with code 0; a wrong use goes to stderr with code 2.
+/// What the user typed that is not known, and the nearest word that is, when there is one.
+fn nearest(error: &clap::Error) -> Option<(String, String)> {
+    let near = [
+        ContextKind::SuggestedSubcommand,
+        ContextKind::SuggestedArg,
+        ContextKind::SuggestedValue,
+    ];
+    let wrong = [
+        ContextKind::InvalidSubcommand,
+        ContextKind::InvalidArg,
+        ContextKind::InvalidValue,
+    ];
+    let first = |kinds: &[ContextKind]| kinds.iter().find_map(|kind| error.get(*kind));
+    let wrong = first(&wrong).map_or_else(String::new, ToString::to_string);
+    Some((wrong, first(&near)?.to_string()))
+}
+
+/// Help goes to stdout with code 0; a wrong use goes to stderr with code 2, and when a word is
+/// near the one that was typed, it is named first: `xdl: "ad" is not known. Did you mean add?`
 fn explain(error: &clap::Error, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let text = error.render().to_string();
+    let said = nearest(error).map_or_else(String::new, |(wrong, near)| {
+        format!("xdl: \"{wrong}\" is not known. Did you mean {near}?\n\n")
+    });
+    let text = format!("{said}{}", error.render());
     let _ = if error.use_stderr() {
         err.write_all(text.as_bytes())
     } else {
