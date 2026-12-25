@@ -4843,6 +4843,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-browser-host"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "xd-core"
 version = "4.0.0"
 dependencies = [

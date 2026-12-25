@@ -5,7 +5,7 @@ export default defineConfig({
     exclude: ["e2e/**", "node_modules/**"],
     coverage: {
       provider: "v8",
-      include: ["media/detect.ts", "media/index.ts", "browsers/index.ts", "permissions/options.ts"],
+      include: ["bridge/port.ts", "media/detect.ts", "media/index.ts", "browsers/index.ts", "permissions/options.ts"],
       reporter: ["text"],
       thresholds: {
         lines: 100,
