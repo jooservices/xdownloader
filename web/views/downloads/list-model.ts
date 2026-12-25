@@ -1,3 +1,4 @@
+import type { ListMode } from "@xdownloader/blocks/types.ts";
 import type { Ran } from "@xdownloader/data";
 import type { Key } from "@xdownloader/design/i18n";
 
@@ -10,16 +11,25 @@ export const HEAD = 38;
 export const HEAD_NARROW = 44;
 export const OVERSCAN = 8;
 
-export type Column = { id: string; label: Key; sort: string | null; extra: boolean };
+export type Column = { id: string; label: Key; sort: string | null; extra: boolean; end: boolean; full: boolean };
 
-// The engine sorts by name, size and state; the speed and the time left are only live values and cannot be sorted.
+// The engine sorts by name and state; the other columns are live values or not sent yet and cannot be sorted.
+// Simple mode has no size column: the progress cell carries the sizes. The last four columns are for full mode.
 export const COLUMNS: Column[] = [
-  { id: "name", label: "list.name", sort: "name", extra: false },
-  { id: "progress", label: "list.progress", sort: "state", extra: false },
-  { id: "size", label: "list.size", sort: "size", extra: true },
-  { id: "speed", label: "list.speed", sort: null, extra: true },
-  { id: "left", label: "list.left", sort: null, extra: true },
+  { id: "name", label: "list.name", sort: "name", extra: false, end: false, full: false },
+  { id: "progress", label: "list.progress", sort: "state", extra: false, end: false, full: false },
+  { id: "speed", label: "list.speed", sort: null, extra: true, end: true, full: false },
+  { id: "left", label: "list.left", sort: null, extra: true, end: true, full: false },
+  { id: "connections", label: "list.connections", sort: null, extra: true, end: true, full: true },
+  { id: "parts", label: "list.parts", sort: null, extra: true, end: true, full: true },
+  { id: "lane", label: "list.lane", sort: null, extra: true, end: false, full: true },
+  { id: "errors", label: "list.errors", sort: null, extra: true, end: false, full: true },
 ];
+
+/** The columns of a mode: full shows all of them, simple leaves out the ones for full. */
+export function columnsFor(mode: ListMode): Column[] {
+  return COLUMNS.filter((column) => mode === "full" || !column.full);
+}
 
 /** The first click sorts up, the second down, the third goes back to the newest first. */
 export function nextSort(current: string, key: string): string {

@@ -1,6 +1,12 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+// jsdom has no Web Locks on some Node versions (the CI one): the page asks for the leader lock of the events, so give it one that never answers.
+beforeEach(() => {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: () => new Promise<void>(() => undefined) } });
+});
 
 afterEach(() => {
+  Reflect.deleteProperty(navigator, "locks");
   vi.resetModules();
   document.body.innerHTML = "";
   window.history.pushState({}, "", "/");
