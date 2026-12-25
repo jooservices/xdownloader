@@ -4,11 +4,17 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "build": "tsc --build --noEmit",
-    "test": "vitest run --coverage"
+    "build": "tsc --build --noEmit && node build.mjs",
+    "build:chrome": "node build.mjs chrome",
+    "build:edge": "node build.mjs edge",
+    "build:firefox": "node build.mjs firefox",
+    "test": "vitest run --coverage && node build.mjs chrome && playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/chrome": "0.3.10",
     "@vitest/coverage-v8": "5.1.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "vite": "8.4.5"
   }
 }

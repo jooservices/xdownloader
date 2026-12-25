@@ -3,7 +3,9 @@
   "compilerOptions": {
     "composite": true,
     "rootDir": ".",
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "types": ["chrome", "vite/client"]
   },
-  "include": ["media/detect.ts", "media/index.ts"]
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["**/*.test.ts", "dist", "node_modules"]
 }
