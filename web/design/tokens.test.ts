@@ -11,7 +11,7 @@ function spell(parts: readonly string[]): string {
   return parts.join("");
 }
 
-const ACCENTS = ["petrol", spell(["gre", "en"]), spell(["vio", "let"]), "rose"] as const;
+const ACCENTS = ["petrol", spell(["gre", "en"]), spell(["vio", "let"]), "rose", spell(["bl", "ue"]), spell(["or", "ange"])] as const;
 const PAGES = ["ground", "surface", "raised"] as const;
 const TEXT = ["ink", "ink-2", "good", "warn", "bad"] as const;
 
@@ -157,11 +157,11 @@ function repoRoot(): string {
   return fileURLToPath(new URL("../..", import.meta.url));
 }
 
-test("AC1 both themes and the four accents meet contrast", () => {
+test("AC1 both themes and every accent meet contrast", () => {
   const css = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
   const themes = readThemes(css);
   const minimum = 4.5;
-  expect(ACCENTS).toHaveLength(4);
+  expect(ACCENTS).toHaveLength(6);
   for (const scheme of ["light", "dark"] as const) {
     const values = themes[scheme];
     for (const text of TEXT) {

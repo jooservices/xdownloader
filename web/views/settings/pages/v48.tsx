@@ -1,5 +1,5 @@
 import { SegmentedControl, Select, Switch } from "@mantine/core";
-import type { Preferences } from "@xdownloader/data";
+import { ACCENTS, type Preferences } from "@xdownloader/data";
 import { useText, type Key } from "@xdownloader/design/i18n";
 import type { JSX } from "react";
 import type { SettingsPage, SettingsRow } from "../types.ts";
@@ -8,7 +8,6 @@ import { usePref, type Pref } from "./preferences.tsx";
 type Choices<K extends keyof Preferences> = [Preferences[K], Key][];
 type Field = "language" | "theme" | "accent" | "text_size" | "mode" | "speed_unit";
 type Flag = "sound" | "ask_before_adding" | "notify_when_done" | "ask_before_removing";
-type Accent = Preferences["accent"];
 type Tool = Preferences["toolbar"][number];
 
 const CHOICE = 230;
@@ -16,9 +15,9 @@ const SELECT_FROM = 4;
 
 const LANGUAGE: Choices<"language"> = [["vi", "settings.general.t4"], ["en", "settings.general.t5"]];
 const THEME: Choices<"theme"> = [["system", "settings.general.t7"], ["light", "settings.general.t8"], ["dark", "settings.general.t9"]];
-// The ids of the API are colour names, which the colour rule of the lint refuses as plain strings: they are ids here, not colours.
-const [TEAL, BLUE, VIOLET, ORANGE] = "teal blue violet orange".split(" ") as [Accent, Accent, Accent, Accent];
-const ACCENT: Choices<"accent"> = [[TEAL, "settings.general.t11"], [BLUE, "settings.general.t12"], [VIOLET, "settings.general.t13"], [ORANGE, "settings.general.accent_orange"]];
+/** The labels of the accents, in the order that the API lists the values. */
+const ACCENT_LABELS: Key[] = ["settings.general.t11", "settings.general.t12", "settings.general.t13", "settings.general.accent_orange"];
+const ACCENT: Choices<"accent"> = ACCENTS.map((id, index) => [id, ACCENT_LABELS[index] as Key]);
 const TEXT_SIZE: Choices<"text_size"> = [["small", "settings.general.t15"], ["normal", "settings.general.t16"], ["large", "settings.general.t17"]];
 const MODE: Choices<"mode"> = [["simple", "side.simple"], ["full", "side.full"]];
 const SPEED_UNIT: Choices<"speed_unit"> = [["MB/s", "settings.general.t21"], ["Mbit/s", "settings.general.t22"]];

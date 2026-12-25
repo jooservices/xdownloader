@@ -7,6 +7,7 @@ import { MantineProvider } from "@mantine/core";
 import { theme, variables } from "@xdownloader/design";
 import { LanguageProvider } from "@xdownloader/design/i18n";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ACCENTS } from "../data/index.ts";
 import { store } from "../data/store.ts";
 import { replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
@@ -17,7 +18,7 @@ import { v48 } from "../views/settings/pages/v48.tsx";
 vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
-const [TEAL, , , ORANGE] = "teal blue violet orange".split(" ");
+const [TEAL, , , ORANGE] = ACCENTS;
 const base = { language: "vi", theme: "system", accent: TEAL, text_size: "normal", speed_unit: "MB/s", mode: "simple", columns: [], toolbar: ["add", "pause_all"], sound: false, ask_before_adding: true, notify_when_done: true, ask_before_removing: true };
 type Seen = { method: string; body: unknown };
 let seen: Seen[];
@@ -89,7 +90,6 @@ test("each change is one PATCH with one field", async () => {
   const user = userEvent.setup();
   open();
   await ready();
-  await user.click(screen.getByRole("radio", { name: "English" }));
   await user.click(screen.getByRole("radio", { name: "Tối" }));
   await user.click(screen.getByRole("radio", { name: "Lớn" }));
   await user.click(screen.getByRole("radio", { name: "Đầy đủ" }));
@@ -98,8 +98,8 @@ test("each change is one PATCH with one field", async () => {
   await user.click(screen.getByRole("switch", { name: "Báo khi tải xong" }));
   await user.click(screen.getByRole("switch", { name: "Hỏi trước khi tải" }));
   await user.click(screen.getByRole("switch", { name: "Hỏi khi xóa" }));
+  await user.click(screen.getByRole("radio", { name: "English" }));
   expect(patches()).toEqual([
-    { language: "en" },
     { theme: "dark" },
     { text_size: "large" },
     { mode: "full" },
@@ -108,6 +108,7 @@ test("each change is one PATCH with one field", async () => {
     { notify_when_done: false },
     { ask_before_adding: false },
     { ask_before_removing: false },
+    { language: "en" },
   ]);
 });
 
@@ -205,4 +206,20 @@ test("in English the page speaks English", async () => {
   );
   expect(await screen.findByRole("radio", { name: "Light" })).toBeTruthy();
   expect(screen.getByLabelText("Accent colour", { selector: "input" })).toBeTruthy();
+});
+
+test("the choices are applied to the running page at once", async () => {
+  const user = userEvent.setup();
+  open();
+  await ready();
+  await user.click(screen.getByRole("radio", { name: "Tối" }));
+  await waitFor(() => expect(document.documentElement.dataset.mantineColorScheme).toBe("dark"));
+  await user.click(screen.getByRole("radio", { name: "Lớn" }));
+  await waitFor(() => expect(document.documentElement.dataset.textSize).toBe("large"));
+  await user.click(screen.getByLabelText("Màu nhấn", { selector: "input" }));
+  await user.click(await screen.findByText("Cam", { selector: "[role=option] span" }));
+  await waitFor(() => expect(document.documentElement.dataset.accent).toBe(ORANGE));
+  await user.click(screen.getByRole("radio", { name: "English" }));
+  expect(await screen.findByRole("radio", { name: "Light" })).toBeTruthy();
+  expect(document.documentElement.lang).toBe("en");
 });

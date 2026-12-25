@@ -14,6 +14,8 @@
   --accent-green: #096d3e; --accent-ink-green: #ffffff; --accent-soft-green: #e4f1eb;
   --accent-violet: #8033cc; --accent-ink-violet: #ffffff; --accent-soft-violet: #ebe4f1;
   --accent-rose: #bd0a37; --accent-ink-rose: #ffffff; --accent-soft-rose: #f1e4e8;
+  --accent-blue: #1f5fbf; --accent-ink-blue: #ffffff; --accent-soft-blue: #e1e9f5;
+  --accent-orange: #a8480a; --accent-ink-orange: #ffffff; --accent-soft-orange: #f5e8dc;
   --accent: var(--accent-petrol); --accent-ink: var(--accent-ink-petrol); --accent-soft: var(--accent-soft-petrol);
   --good: #1b7048; --warn: #8a5300; --bad: #b3261e; --warn-soft: #fbefd9; --bad-soft: #fbe6e4;
   --route-1: #0a8196; --route-2: #d98a00; --route-3: #7a5cc4; --track: #dde5e7;
@@ -34,10 +36,12 @@
   --accent-green: #62cb9a; --accent-ink-green: #06232a; --accent-soft-green: #203c2f;
   --accent-violet: #c7aee0; --accent-ink-violet: #06232a; --accent-soft-violet: #2e203c;
   --accent-rose: #e9a5b6; --accent-ink-rose: #06232a; --accent-soft-rose: #3c2027;
+  --accent-blue: #8db6f0; --accent-ink-blue: #06232a; --accent-soft-blue: #1c2f48;
+  --accent-orange: #f0a066; --accent-ink-orange: #06232a; --accent-soft-orange: #3d2a18;
   --good: #72d3a1; --warn: #f0b65a; --bad: #ff9c92; --warn-soft: #3a2c12; --bad-soft: #42211f;
   --route-1: #45b9cd; --route-2: #f0ab35; --route-3: #a78bea; --track: #2a4149; color-scheme: dark;
 }
-:root[data-accent='petrol'] {
+:root[data-accent='petrol'], :root[data-accent='teal'] {
   --accent: var(--accent-petrol); --accent-ink: var(--accent-ink-petrol); --accent-soft: var(--accent-soft-petrol);
 }
 :root[data-accent='green'] {
@@ -49,6 +53,14 @@
 :root[data-accent='rose'] {
   --accent: var(--accent-rose); --accent-ink: var(--accent-ink-rose); --accent-soft: var(--accent-soft-rose);
 }
+:root[data-accent='blue'] {
+  --accent: var(--accent-blue); --accent-ink: var(--accent-ink-blue); --accent-soft: var(--accent-soft-blue);
+}
+:root[data-accent='orange'] {
+  --accent: var(--accent-orange); --accent-ink: var(--accent-ink-orange); --accent-soft: var(--accent-soft-orange);
+}
+:root[data-text-size='small'] { font-size: 14px; }
+:root[data-text-size='large'] { font-size: 18px; }
 html, body, #root { height: 100%; }
 body { margin: 0; background: var(--ground); color: var(--ink); font-family: var(--font-ui); }
 .num { font-variant-numeric: tabular-nums; }
