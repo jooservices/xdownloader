@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { UNREACHABLE, WAIT_MS, useAdd, useProbe, useQueues, useRoots, type Added } from "./add.ts";
+import { UNREACHABLE, WAIT_MS, useAdd, useOpenExisting, useProbe, useQueues, useRoots, type Added } from "./add.ts";
 import { probe, replyJson, replyProblem, startEngine } from "./testkit.ts";
 
 beforeEach(() => void vi.useFakeTimers());
@@ -154,4 +154,32 @@ test("roots and queues are read from the engine", async () => {
   render(<Lists />);
   await act(() => vi.advanceTimersByTimeAsync(10));
   expect(screen.getByText("/volume1|Main")).toBeTruthy();
+});
+
+function Opener(p: { id: string; seen: unknown[] }) {
+  const open = useOpenExisting();
+  return <button onClick={() => void open(p.id).then((r) => p.seen.push(r))}>open</button>;
+}
+
+test("the existing file is read from /content and opened in a new tab; a failure gives its code", async () => {
+  const engine = startEngine();
+  const opened = vi.fn();
+  vi.stubGlobal("open", opened);
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x" }));
+  const seen: unknown[] = [];
+  render(<Opener id="d1" seen={seen} />);
+  await act(async () => screen.getByText("open").click());
+  await vi.waitFor(() => expect(seen).toHaveLength(1));
+  expect(seen[0]).toEqual({ kind: "opened" });
+  expect(engine.contents).toEqual(["d1"]);
+  expect(opened).toHaveBeenCalledWith("blob:x", "_blank", "noopener");
+  engine.contentAnswers.push(404, "down");
+  await act(async () => screen.getByText("open").click());
+  await act(async () => screen.getByText("open").click());
+  await vi.waitFor(() => expect(seen).toHaveLength(3));
+  expect(seen.slice(1)).toEqual([
+    { kind: "failed", code: "test.404" },
+    { kind: "failed", code: UNREACHABLE },
+  ]);
+  expect(engine.created).toHaveLength(0);
 });

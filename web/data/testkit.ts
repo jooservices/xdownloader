@@ -92,6 +92,8 @@ export function startEngine() {
   const created: { key: string | null; body: Body }[] = [];
   const openings: { id: string; body: Body }[] = [];
   const openingAnswers: Answer[] = [];
+  const contents: string[] = [];
+  const contentAnswers: Answer[] = [];
   const operations: Body[] = [];
   const reversals: string[] = [];
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
@@ -140,7 +142,20 @@ export function startEngine() {
     return json(next);
   }
 
+  function content(id: string): Response {
+    contents.push(id);
+    const answer = contentAnswers.shift();
+    if (answer === "down") {
+      throw new TypeError("no answer");
+    }
+    return typeof answer === "number" ? problem(answer) : new Response("bytes", { status: 200, headers: { "content-type": "application/octet-stream" } });
+  }
+
   function read(url: URL, one: string | undefined): Response {
+    const file = /^\/api\/v1\/downloads\/(.+)\/content$/.exec(url.pathname)?.[1];
+    if (file !== undefined) {
+      return content(file);
+    }
     const named = /^\/api\/v1\/(lanes|credentials|queues|storage\/roots)$/.exec(url.pathname)?.[1]?.replace("storage/", "");
     if (url.pathname === "/api/v1/events") {
       return events();
@@ -215,6 +230,8 @@ export function startEngine() {
     created,
     openings,
     openingAnswers,
+    contents,
+    contentAnswers,
     operations,
     reversals,
     operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
