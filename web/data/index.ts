@@ -17,3 +17,5 @@ export { useDownloadLog } from "./log.ts";
 export type { LogEntry } from "./log.ts";
 export { expand } from "./pattern.ts";
 export type { Expanded, Words } from "./pattern.ts";
+export { moduleTarget, queueTarget, useSetting } from "./engine-settings.ts";
+export type { Setting, SettingsTarget } from "./engine-settings.ts";

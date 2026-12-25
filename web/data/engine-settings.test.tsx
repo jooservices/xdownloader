@@ -1,0 +1,120 @@
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { forgetSettings, moduleTarget, queueTarget, useSetting } from "./engine-settings.ts";
+import { store } from "./store.ts";
+import { replyJson, replyProblem, stubRequest } from "./testkit.ts";
+
+vi.mock("./events.ts", () => ({ getClient: () => ({ start: () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
+stubRequest();
+let routes: Record<string, (request: Request) => Response | Promise<Response>>;
+let reads: number;
+
+function settings(value: object, etag = '"1"'): Response {
+  const reply = replyJson({ schema: {}, value });
+  reply.headers.set("ETag", etag);
+  return reply;
+}
+
+beforeEach(() => {
+  forgetSettings();
+  routes = {};
+  reads = 0;
+  store.setConnection("open");
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const route = routes[`${request.method} ${new URL(request.url).pathname}`];
+    if (route === undefined) {
+      throw new TypeError("no answer");
+    }
+    return route(request);
+  });
+});
+
+afterEach(cleanup);
+
+test("a target is the same object each time", () => {
+  expect(moduleTarget("core")).toBe(moduleTarget("core"));
+  expect(queueTarget("main")).toBe(queueTarget("main"));
+  expect(moduleTarget("core")).not.toBe(moduleTarget("library"));
+});
+
+test("controls that mount together share one read of the module", async () => {
+  routes["GET /api/v1/modules/core/settings"] = () => (reads += 1, settings({ tries: 10, http2: true }));
+  const both = renderHook(() => [useSetting<number>(moduleTarget("core"), "tries"), useSetting<boolean>(moduleTarget("core"), "http2")] as const);
+  await waitFor(() => expect(both.result.current[0].ready).toBe(true));
+  expect(both.result.current.map((s) => s.value)).toEqual([10, true]);
+  expect(reads).toBe(1);
+});
+
+test("a value is saved with the ETag and read again", async () => {
+  let value = { tries: 10 };
+  let seen: { etag: string | null; type: string | null; body: unknown } | undefined;
+  routes["GET /api/v1/modules/core/settings"] = () => settings(value, `"${value.tries}"`);
+  routes["PATCH /api/v1/modules/core/settings"] = async (request) => {
+    seen = { etag: request.headers.get("If-Match"), type: request.headers.get("Content-Type"), body: await request.json() };
+    value = { tries: 11 };
+    return replyJson({ value });
+  };
+  const { result } = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  let saved: unknown;
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "saved" });
+  expect(seen).toEqual({ etag: '"10"', type: "application/merge-patch+json", body: { tries: 11 } });
+  expect(result.current.value).toBe(11);
+});
+
+test("a module without an ETag is saved with an empty one", async () => {
+  routes["GET /api/v1/modules/core/settings"] = () => replyJson({ schema: {}, value: { tries: 1 } });
+  let etag: string | null = null;
+  routes["PATCH /api/v1/modules/core/settings"] = (request) => ((etag = request.headers.get("If-Match")), replyJson({ value: {} }));
+  const { result } = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  await act(async () => void (await result.current.save(2)));
+  expect(etag).toBe("");
+});
+
+test("an old revision is a conflict and the value is read again; other refusals carry their code", async () => {
+  let value = { tries: 10 };
+  routes["GET /api/v1/modules/core/settings"] = () => settings(value);
+  routes["PATCH /api/v1/modules/core/settings"] = () => replyProblem(412, "revision.old");
+  const { result } = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  value = { tries: 12 };
+  let saved: unknown;
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "conflict" });
+  expect(result.current.value).toBe(12);
+  routes["PATCH /api/v1/modules/core/settings"] = () => replyProblem(422, "setting.invalid");
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "failed", code: "setting.invalid" });
+  routes["PATCH /api/v1/modules/core/settings"] = () => Promise.reject(new TypeError("down"));
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "failed", code: "engine.unreachable" });
+});
+
+test("a queue is read from the list and saved with its revision", async () => {
+  const queue = { id: "main", name: "main", files_at_once: 3, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 4 };
+  routes["GET /api/v1/queues"] = () => replyJson([queue]);
+  let seen: { etag: string | null; body: unknown } | undefined;
+  routes["PATCH /api/v1/queues/main"] = async (request) => {
+    seen = { etag: request.headers.get("If-Match"), body: await request.json() };
+    return replyJson(queue);
+  };
+  const { result } = renderHook(() => useSetting<number>(queueTarget("main"), "files_at_once"));
+  await waitFor(() => expect(result.current.value).toBe(3));
+  await act(async () => void (await result.current.save(5)));
+  expect(seen).toEqual({ etag: "4", body: { files_at_once: 5 } });
+});
+
+test("nothing is ready while the engine is closed, or has no such module, queue or answer", async () => {
+  routes["GET /api/v1/modules/core/settings"] = () => new Response(null, { status: 204 });
+  routes["GET /api/v1/queues"] = () => new Response(null, { status: 204 });
+  routes["GET /api/v1/modules/library/settings"] = () => replyProblem(500);
+  const core = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  const queue = renderHook(() => useSetting<number>(queueTarget("main"), "files_at_once"));
+  const library = renderHook(() => useSetting<number>(moduleTarget("library"), "checksum"));
+  await new Promise((done) => setTimeout(done, 50));
+  expect([core, queue, library].map((hook) => hook.result.current.ready)).toEqual([false, false, false]);
+  act(() => store.setConnection("engine_stopped"));
+  expect(core.result.current.ready).toBe(false);
+});
