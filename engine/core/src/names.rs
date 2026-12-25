@@ -82,11 +82,16 @@ fn is_reserved(name: &str) -> bool {
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || is_port(&stem)
 }
 
+// Windows also reserves the superscript digits:
+// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
 fn is_port(stem: &str) -> bool {
     let number = stem
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"));
-    matches!(number.map(str::as_bytes), Some([b'1'..=b'9']))
+    matches!(
+        number,
+        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
 }
 
 /// Cuts the name before its ending. An ending over half the room is cut like the rest.
@@ -198,6 +203,15 @@ mod tests {
                 format!("{name}.tar.gz"),
                 format!("{name} .txt"),
             ] {
+                assert_eq!(legal(&form, System::Windows), format!("_{form}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_port_with_a_superscript_digit_is_reserved() {
+        for name in ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"] {
+            for form in [name.to_owned(), format!("{name}.txt"), name.to_lowercase()] {
                 assert_eq!(legal(&form, System::Windows), format!("_{form}"));
             }
         }
