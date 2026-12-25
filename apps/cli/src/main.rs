@@ -3,6 +3,7 @@
 mod client;
 mod commands;
 mod completion;
+mod output;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -124,7 +125,7 @@ fn work(name: &str, words: &ArgMatches, out: &mut dyn Write, err: &mut dyn Write
         return 0;
     };
     let _ = writeln!(err, "{error}");
-    error.exit_code()
+    output::code_of(&error)
 }
 
 /// Runs the words; returns the exit code.

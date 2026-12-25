@@ -39,18 +39,6 @@ pub enum CliError {
     Interrupted,
 }
 
-impl CliError {
-    /// 1 failed or interrupted, 2 wrong use, 3 the engine cannot be reached.
-    #[must_use]
-    pub const fn exit_code(&self) -> u8 {
-        match self {
-            Self::Usage(_) => 2,
-            Self::NoEngine(_) => 3,
-            Self::Api { .. } | Self::Interrupted => 1,
-        }
-    }
-}
-
 /// One sentence for each code that a command can meet; the catalogue of XDWL-224 replaces it.
 const SENTENCES: [(&str, &str); 12] = [
     (
@@ -373,21 +361,6 @@ mod tests {
     use super::*;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn exit_codes() {
-        assert_eq!(CliError::Usage(String::new()).exit_code(), 2);
-        assert_eq!(CliError::NoEngine(String::new()).exit_code(), 3);
-        assert_eq!(
-            CliError::Api {
-                status: 404,
-                code: "x".into()
-            }
-            .exit_code(),
-            1
-        );
-        assert_eq!(CliError::Interrupted.exit_code(), 1);
-    }
 
     #[test]
     fn a_failure_shows_the_code_and_one_sentence() {

@@ -233,7 +233,7 @@ fn it_says_when_a_download_does_not_exist() {
     let home = Home::new();
     for words in [["pause", "x9"], ["resume", "x9"], ["remove", "x9"]] {
         let output = home.xdl(&words);
-        assert_eq!(code(&output), 1);
+        assert_eq!(code(&output), 4);
         assert_eq!(
             err(&output),
             "download.missing: There is no download with this id.\n"
@@ -415,7 +415,7 @@ fn interrupt(child: &std::process::Child) {
 
 #[cfg(unix)]
 #[test]
-fn ctrl_c_ends_the_wait_with_code_1_and_leaves_the_download_to_the_engine() {
+fn ctrl_c_ends_the_wait_with_code_130_and_leaves_the_download_to_the_engine() {
     let home = Home::new();
     let mut child = home
         .command(&["add", "http://files.test/slow.bin", "--wait"])
@@ -432,7 +432,7 @@ fn ctrl_c_ends_the_wait_with_code_1_and_leaves_the_download_to_the_engine() {
         .unwrap();
     interrupt(&child);
     let output = child.wait_with_output().unwrap();
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 130);
     assert!(err(&output).contains("Interrupted"), "{}", err(&output));
     assert_eq!(home.fetch("/api/v1/downloads")["total"], 1);
 }
@@ -611,7 +611,7 @@ fn it_shows_a_download_and_its_parts() {
     let part = echoed(&home.xdl(&["show", "d1", "--part", "diagnosis"]));
     assert_eq!(part["route"], "/downloads/d1/diagnosis");
     let output = home.xdl(&["show", "x9"]);
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 4);
 }
 
 #[test]
@@ -660,4 +660,51 @@ fn it_exits_with_3_when_a_verb_cannot_reach_the_engine() {
         let output = home.xdl(words);
         assert_eq!(code(&output), 3, "{words:?}: {}", err(&output));
     }
+}
+
+#[test]
+fn test_ac1_each_failure_class_ends_with_its_code() {
+    let home = Home::new();
+    let engine_less = Home::new();
+    let cases: [(&Home, &[&str], i32); 5] = [
+        (
+            &home,
+            &["add", "http://files.test/missing.bin", "--wait"],
+            1,
+        ),
+        (&home, &["add", "http://a/b", "--connections", "0"], 2),
+        (&home, &["pause", "x9"], 4),
+        (&home, &["add", "http://files.test/forbidden.bin"], 5),
+        (&engine_less, &["list"], 3),
+    ];
+    for (place, words, expected) in cases {
+        let mut command = place.command(words);
+        if expected == 3 {
+            command.env("XDL_ENGINE", "no-such-engine-program");
+        }
+        let output = capture(&mut command);
+        assert_eq!(code(&output), expected, "{words:?}: {}", err(&output));
+        assert!(!out(&output).contains("{"), "{words:?}");
+    }
+}
+
+#[test]
+fn test_ac2_list_json_is_one_document_of_a_download_page_on_stdout_only() {
+    let home = Home::new();
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    let output = home.xdl(&["list", "--json"]);
+    assert_eq!((code(&output), err(&output).as_str()), (0, ""));
+    let text = out(&output);
+    assert_eq!(text.trim_end().lines().count(), 1, "{text}");
+    let page: Value = serde_json::from_str(&text).unwrap();
+    let mut keys: Vec<&str> = page
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["items", "next", "total"]);
+    assert!(page["total"].is_u64() && page["next"].is_null());
+    assert_eq!(page["items"][0]["name"], "a.bin");
 }

@@ -2,7 +2,7 @@
 //!
 //! The real engine does not run downloads yet, so this one answers the Downloads API from memory:
 //! every file has 5 MB and grows by 2 MB each time it is read; a link with `missing` in it fails
-//! with `source.missing`; a link with `invalid` is refused with `link.invalid`. It ends when the
+//! with `source.missing`; a link with `invalid` is refused with `link.invalid`; a link with `forbidden` is refused with `access.denied` (403). It ends when the
 //! file `stop` appears in its home folder. `GET /__log` lists every request it has seen.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -52,6 +52,9 @@ fn add(state: &mut State, body: &Value) -> (u16, Vec<(&'static str, String)>, Va
     let url = body["url"].as_str().unwrap_or_default();
     if url.contains("invalid") {
         return problem(422, "link.invalid");
+    }
+    if url.contains("forbidden") {
+        return problem(403, "access.denied");
     }
     let id = format!("d{}", state.items.len() + 1);
     let item = json!({
