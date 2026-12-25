@@ -24,6 +24,10 @@ pub(super) fn filter(field: &str, name: &str) -> Problem {
         .with("name", name)
 }
 
+pub(super) fn queue_invalid(field: &str) -> Problem {
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "queue.invalid").with("field", field)
+}
+
 pub(super) fn unreachable() -> Problem {
     Problem::new(StatusCode::BAD_GATEWAY, "source.unreachable")
 }

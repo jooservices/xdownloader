@@ -22,6 +22,7 @@ mod operations;
 mod people;
 mod probes;
 mod problem;
+mod queues;
 mod start_code;
 mod status;
 mod summary;
@@ -55,6 +56,7 @@ pub use notifications::{Channel, Channels};
 pub use operations::{Action, Keep, Operation, OperationInput, OperationTarget, run};
 pub use people::mount as people;
 pub use probes::Draft;
+pub use queues::{Queue, QueueInput, QueueOrder};
 pub use status::{Status, routes as status_routes};
 pub use summary::{Counts, Summary, summary, try_summary};
 pub use wire::ProbeAnswer;
@@ -141,6 +143,7 @@ pub fn routes(app: Arc<App>) -> Routes {
         .routes(routes!(notifications::test))
         .merge(file_routes())
         .merge(operation_routes())
+        .merge(queue_routes())
         .layer(from_fn(local::mark))
         .layer(Extension(app));
     Routes {
@@ -163,4 +166,12 @@ fn operation_routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(operations::start))
         .routes(routes!(operations::read))
         .routes(routes!(operations::reverse))
+}
+
+/// The routes of the queues and of their order.
+fn queue_routes() -> OpenApiRouter<ApiState> {
+    OpenApiRouter::new()
+        .routes(routes!(queues::list, queues::create))
+        .routes(routes!(queues::change, queues::remove))
+        .routes(routes!(queues::order))
 }

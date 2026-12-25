@@ -10,6 +10,7 @@ mod openings;
 mod operations;
 mod people;
 mod probes;
+mod queues;
 mod settings;
 mod start_code;
 mod status;
