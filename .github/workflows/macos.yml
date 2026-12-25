@@ -1,0 +1,36 @@
+name: macOS
+# macOS runners are scarce: the macOS tests run after a merge to main, apart from the gate of a pull request.
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: test (macos-15)
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain of rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Test the Rust workspace
+        run: cargo test --workspace --locked
+      - name: Install Node from .nvmrc
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install the web packages
+        run: npm ci
+      - name: Install the Chromium that Playwright drives
+        run: npx playwright install --with-deps chromium
+      - name: Test the web packages
+        run: npm test
