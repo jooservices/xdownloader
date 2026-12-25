@@ -6,7 +6,7 @@
 //! carries the cookie by itself, an `EventSource` too.
 //!
 //! This route is not part of the API under `/api/v1`: it is the address a person's browser is sent to.
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -17,6 +17,7 @@ use axum::routing::get;
 use serde::Deserialize;
 use tokio::time::Instant;
 use xd_api_kit::Problem;
+use xd_feature_access::StartCodes;
 
 use super::local_auth::{Access, held, random_hex};
 
@@ -57,6 +58,16 @@ impl Access {
     }
 }
 
+/// The start codes that the engine makes are the ones that sign-in accepts. The engine holds the
+/// guard and the guard holds the accounts, so the accounts hold it only weakly.
+pub(super) struct Codes(pub(super) Weak<Access>);
+
+impl StartCodes for Codes {
+    fn redeem(&self, code: &str) -> bool {
+        self.0.upgrade().is_some_and(|access| access.redeem(code))
+    }
+}
+
 #[derive(Deserialize)]
 struct Asked {
     code: String,
@@ -69,8 +80,9 @@ async fn start(State(access): State<Arc<Access>>, uri: Uri) -> Response {
     if !spent {
         return Problem::new(StatusCode::UNAUTHORIZED, "session.refused").into_response();
     }
+    let secure = if access.is_https() { "; Secure" } else { "" };
     let cookie = format!(
-        "{SESSION}={}; HttpOnly; SameSite=Strict; Path=/",
+        "{SESSION}={}; HttpOnly; SameSite=Strict; Path=/{secure}",
         access.open_session()
     );
     (
@@ -83,4 +95,14 @@ async fn start(State(access): State<Arc<Access>>, uri: Uri) -> Response {
 /// The route of the start address.
 pub(super) fn route(access: Arc<Access>) -> Router {
     Router::new().route(PATH, get(start)).with_state(access)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_code_is_refused_when_the_engine_is_gone() {
+        assert!(!Codes(Weak::new()).redeem("anything"));
+    }
 }

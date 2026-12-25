@@ -8,6 +8,7 @@ mod local_auth;
 mod notifications;
 mod openings;
 mod operations;
+mod people;
 mod probes;
 mod settings;
 mod start_code;

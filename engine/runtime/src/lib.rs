@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
 use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::ApiState;
 pub use xd_core::control::Stop;
@@ -402,14 +403,14 @@ pub async fn serve(
         events,
     };
     let status = Arc::new(http::Status::new(registry.clone(), &options.home));
-    let extra = vec![
+    let mut extra = vec![
         xd_feature_library::saved_filter_routes(),
         http::status_routes(status),
         live,
     ];
+    let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
+    extra.push(people);
     let router = api(app, modules, &backups, extra, state);
-    let (listener, port) = http::bind(options.port, options.listen).await?;
-    let access = access_for(key, port, options.listen);
     let router = http::protect(router, access.clone());
     let router = with_web(router, options.web_dir.as_deref());
     let engine = EngineFile {
@@ -451,6 +452,21 @@ fn live_feed(
         routes,
         tokio::spawn(async move { live.run(pool, stop).await }),
     )
+}
+
+/// The port, the guard that stands in front of it, and the routes of the people who sign in; the
+/// guard learns their accounts.
+async fn open_port(
+    key: http::LocalKey,
+    options: &Options,
+    pool: &xd_store_kit::Pool,
+) -> Result<(TcpListener, u16, Arc<http::Access>, xd_api_kit::Routes), StartError> {
+    let (listener, port) = http::bind(options.port, options.listen).await?;
+    let access = access_for(key, port, options.listen);
+    let people = http::people(&access, pool)
+        .await
+        .map_err(StartError::Store)?;
+    Ok((listener, port, access, people))
 }
 
 /// The guard of the engine. On an address that the owner opened to other devices it accepts any
