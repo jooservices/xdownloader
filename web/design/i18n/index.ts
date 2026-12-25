@@ -7,19 +7,34 @@ export type Values = Record<string, string | number>;
 export type Language = "vi" | "en";
 export type SpeedUnit = "MB/s" | "Mbit/s";
 
-const TABLES: Record<Language, Record<Key, string>> = { vi, en };
+const TABLES: Record<Language, Record<string, string>> = { vi, en };
+const LOCALES: Record<Language, string> = { vi: "vi-VN", en: "en-US" };
 const LanguageContext = createContext<Language>("vi");
 
 export function LanguageProvider(props: { language: Language; children?: ReactNode }) {
   return createElement(LanguageContext.Provider, { value: props.language }, props.children);
 }
 
-export function translate<K extends string>(
-  table: Readonly<Record<K, string>>,
-  key: K,
-  values: Values = {},
+function pick(
+  table: Readonly<Record<string, string>>,
+  key: string,
+  values: Values,
+  language: Language,
 ): string {
-  return table[key].replace(/\{(\w+)\}/g, (hole, name: string) =>
+  const rule =
+    typeof values.count === "number"
+      ? new Intl.PluralRules(LOCALES[language]).select(values.count)
+      : "";
+  return table[`${key}.${rule}`] ?? table[`${key}.other`] ?? table[key] ?? key;
+}
+
+export function translate(
+  table: Readonly<Record<string, string>>,
+  key: string,
+  values: Values = {},
+  language: Language = "vi",
+): string {
+  return pick(table, key, values, language).replace(/\{(\w+)\}/g, (hole, name: string) =>
     name in values ? String(values[name]) : hole,
   );
 }
@@ -29,11 +44,9 @@ export function useLanguage(): Language {
 }
 
 export function useText(): (key: Key, values?: Values) => string {
-  const table = TABLES[useContext(LanguageContext)];
-  return (key, values) => translate(table, key, values);
+  const language = useContext(LanguageContext);
+  return (key, values) => translate(TABLES[language], key, values, language);
 }
-
-const LOCALES: Record<Language, string> = { vi: "vi-VN", en: "en-US" };
 
 function megabytes(value: number, lang: Language, digits: number): string {
   return new Intl.NumberFormat(LOCALES[lang], {

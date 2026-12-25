@@ -7,7 +7,7 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { expect, test } from "vitest";
 import { LanguageProvider, bytes, speed, translate, useLanguage, useText } from "./index.ts";
-import { checkKeys, missingKeys } from "./check.ts";
+import { baseKey, checkKeys, missingKeys } from "./check.ts";
 import en from "./en.json" with { type: "json" };
 import vi from "./vi.json" with { type: "json" };
 
@@ -93,4 +93,55 @@ test("useLanguage gives the language of the provider, Vietnamese without one", (
     );
   expect(html()).toContain("vi");
   expect(html("en")).toContain("en");
+});
+
+const COUNT_KEYS = Object.keys(en).filter((key) => en[key as keyof typeof en].includes("{count}"));
+
+function Count(props: { language: "vi" | "en"; count: number }) {
+  const t = useText();
+  return createElement("p", null, t("list.files", { count: props.count }));
+}
+
+function files(language: "vi" | "en", count: number): string {
+  const node = createElement(Count, { language, count });
+  return renderToString(createElement(LanguageProvider, { language }, node)).replace(/<[^>]+>/g, "");
+}
+
+test("AC1: English, count 1 uses the singular", () => {
+  expect(files("en", 1)).toBe("1 file");
+});
+
+test("AC2: English, counts 0 and 2 use the plural", () => {
+  expect(files("en", 0)).toBe("0 files");
+  expect(files("en", 2)).toBe("2 files");
+});
+
+test("AC3: Vietnamese keeps one form for every count", () => {
+  expect(files("vi", 1)).toBe("1 file");
+  expect(files("vi", 2)).toBe("2 file");
+});
+
+test("regression: English with count 1 shows no plural noun in any count text", () => {
+  expect(COUNT_KEYS.length).toBeGreaterThanOrEqual(7);
+  const keys = [...new Set(COUNT_KEYS.map(baseKey))];
+  const lines = keys.map((key) => translate(en, key, { count: 1 }, "en"));
+  lines.forEach((line) => expect(line).not.toMatch(/\bfiles\b|\bresults\b/));
+});
+
+test("translate falls back from a missing form to .other, then to the plain key", () => {
+  const forms = { "k.other": "{count} many", "p": "{count} plain" };
+  expect(translate(forms, "k", { count: 1 }, "en")).toBe("1 many");
+  expect(translate(forms, "p", { count: 1 }, "en")).toBe("1 plain");
+  expect(translate(forms, "p", { count: "1" }, "en")).toBe("1 plain");
+});
+
+test("plural forms count as their base key in the key check", () => {
+  expect(baseKey("list.files.one")).toBe("list.files");
+  expect(baseKey("list.files")).toBe("list.files");
+  expect(missingKeys({ "a.one": "x" }, { a: "y" })).toEqual([]);
+  expect(missingKeys({ a: "x" }, { "a.other": "y" })).toEqual([]);
+});
+
+test("a key with no text is shown as the key", () => {
+  expect(translate({}, "x.y", { count: 2 }, "en")).toBe("x.y");
 });

@@ -1,8 +1,16 @@
+const PLURAL_FORM = /\.(zero|one|two|few|many|other)$/;
+
+// A plural form `list.files.one` stands for the key `list.files`.
+export function baseKey(key: string): string {
+  return key.replace(PLURAL_FORM, "");
+}
+
 export function missingKeys(
   source: Readonly<Record<string, string>>,
   target: Readonly<Record<string, string>>,
 ): string[] {
-  return Object.keys(source).filter((key) => !(key in target));
+  const have = new Set(Object.keys(target).map(baseKey));
+  return Object.keys(source).filter((key) => !have.has(baseKey(key)));
 }
 
 export function checkKeys(
