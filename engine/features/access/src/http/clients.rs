@@ -112,7 +112,7 @@ pub(super) async fn create(
     let new: NewClient = serde_json::from_slice(&body).map_err(|_| Refused::Invalid)?;
     let scope = new.scope.unwrap_or(Scope::All);
     let (client, key) = accounts
-        .add_client(&new.name, new.kind, new.role, scope)
+        .add_client(&new.name, new.kind, new.role, scope, &actor.user)
         .await?;
     let client = shown(&client);
     Ok((StatusCode::CREATED, Json(Created { client, key })))

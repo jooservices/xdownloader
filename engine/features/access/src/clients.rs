@@ -10,6 +10,21 @@ use crate::domain::client::{self, Kind, RoleName, Scope};
 use crate::sessions::{Accounts, Refused};
 use crate::store::{self, Client};
 
+/// The key that a request came with: the id of its client. The activity log shows which key did
+/// what; the actor of the request is the user who made the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyId(pub String);
+
+/// A client that a key belongs to.
+pub struct Found {
+    /// Who the request is for: the user who made the key, with the role and way of the key.
+    pub actor: Actor,
+    /// The id of the client.
+    pub id: String,
+    /// What the key may do besides its role.
+    pub scope: Scope,
+}
+
 /// The longest name of a client, in characters.
 const NAME: usize = 128;
 
@@ -25,6 +40,7 @@ impl Accounts {
         kind: Kind,
         role: RoleName,
         scope: Scope,
+        owner: &str,
     ) -> Result<(Client, String), Refused> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > NAME {
@@ -37,6 +53,7 @@ impl Accounts {
             kind: kind.text().to_string(),
             role: role.text().to_string(),
             scope: scope.text().to_string(),
+            owner: owner.to_string(),
             created_at: self.now(),
             last_used_at: None,
         };
@@ -60,18 +77,19 @@ impl Accounts {
     }
 
     /// Who a key is, when it is the key of a client; the time of its last use moves forward.
-    pub async fn by_key(&self, key: &str) -> Result<Option<(Actor, String)>, StoreError> {
+    pub async fn by_key(&self, key: &str) -> Result<Option<Found>, StoreError> {
         if !client::is_key(key) {
             return Ok(None);
         }
         let found = store::find_client(&self.pool, hash(key), self.now()).await?;
-        Ok(found.map(|client| {
-            let actor = Actor {
-                user: client.id.clone(),
+        Ok(found.map(|client| Found {
+            actor: Actor {
+                user: client.owner,
                 role: RoleName::read(&client.role).role(),
                 via: Kind::read(&client.kind).via(),
-            };
-            (actor, client.id)
+            },
+            scope: Scope::read(&client.scope),
+            id: client.id,
         }))
     }
 

@@ -15,7 +15,7 @@ use tokio::sync::broadcast::Receiver;
 use xd_api_kit::Problem;
 
 use super::COOKIE as NAME;
-use crate::clients::gone;
+use crate::clients::{KeyId, gone};
 use crate::sessions::{Accounts, Refused};
 
 /// The only route that needs no session: it opens one.
@@ -93,9 +93,13 @@ async fn with_key(
         None => Ok(None),
     };
     match found {
-        Ok(Some((actor, id))) => {
-            request.extensions_mut().insert(actor);
-            ends_with(next.run(request).await, id, revoked)
+        Ok(Some(found)) if !found.scope.allows(request.method(), request.uri().path()) => {
+            Refused::Denied.into_response()
+        }
+        Ok(Some(found)) => {
+            request.extensions_mut().insert(found.actor);
+            request.extensions_mut().insert(KeyId(found.id.clone()));
+            ends_with(next.run(request).await, found.id, revoked)
         }
         Ok(None) => Refused::NoKey.into_response(),
         Err(error) => Refused::Store(error).into_response(),

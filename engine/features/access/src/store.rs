@@ -152,11 +152,13 @@ pub struct Client {
     pub kind: String,
     pub role: String,
     pub scope: String,
+    /// The user who made the key; downloads added with the key are theirs.
+    pub owner: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
 }
 
-const CLIENT: &str = "id, name, kind, role, scope, created_at, last_used_at";
+const CLIENT: &str = "id, name, kind, role, scope, owner, created_at, last_used_at";
 
 fn client_of(row: &Row<'_>) -> rusqlite::Result<Client> {
     Ok(Client {
@@ -165,8 +167,9 @@ fn client_of(row: &Row<'_>) -> rusqlite::Result<Client> {
         kind: row.get(2)?,
         role: row.get(3)?,
         scope: row.get(4)?,
-        created_at: row.get(5)?,
-        last_used_at: row.get(6)?,
+        owner: row.get(5)?,
+        created_at: row.get(6)?,
+        last_used_at: row.get(7)?,
     })
 }
 
@@ -174,14 +177,15 @@ fn client_of(row: &Row<'_>) -> rusqlite::Result<Client> {
 pub async fn add_client(pool: &Pool, client: Client, hash: [u8; 32]) -> Result<(), StoreError> {
     pool.write(move |tx| {
         tx.execute(
-            "INSERT INTO access_client(id, name, kind, role, scope, hash, created_at, last_used_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+            "INSERT INTO access_client(id, name, kind, role, scope, owner, hash, created_at, last_used_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
             params![
                 client.id,
                 client.name,
                 client.kind,
                 client.role,
                 client.scope,
+                client.owner,
                 hash.to_vec(),
                 client.created_at
             ],

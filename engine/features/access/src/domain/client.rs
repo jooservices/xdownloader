@@ -1,5 +1,6 @@
 //! A key for a program or a device: what it is, its form, and how it is made.
 
+use axum::http::Method;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use xd_api_kit::{Role, Via};
@@ -95,6 +96,23 @@ impl Scope {
             "all" => Self::All,
             "add_only" => Self::AddOnly,
             _ => Self::ReadOnly,
+        }
+    }
+}
+
+/// The routes that add a download: the download itself and its probe.
+const ADDING: [&str; 2] = ["/api/v1/downloads", "/api/v1/probes"];
+
+impl Scope {
+    /// May a key of this scope send this request? Read only is GET and HEAD; add only is that and
+    /// the POST that adds a download or probes a link; all is everything the role allows.
+    #[must_use]
+    pub fn allows(self, method: &Method, path: &str) -> bool {
+        let reads = matches!(*method, Method::GET | Method::HEAD);
+        match self {
+            Self::All => true,
+            Self::ReadOnly => reads,
+            Self::AddOnly => reads || (*method == Method::POST && ADDING.contains(&path)),
         }
     }
 }
@@ -229,6 +247,22 @@ mod tests {
         assert_eq!(RoleName::Admin.role(), Role::Admin);
         assert_eq!(RoleName::Member.role(), Role::Member);
         assert_eq!(RoleName::Viewer.role(), Role::Viewer);
+    }
+
+    #[test]
+    fn a_scope_allows_what_it_names() {
+        let (get, head, post) = (Method::GET, Method::HEAD, Method::POST);
+        let (put, delete) = (Method::PUT, Method::DELETE);
+        assert!(Scope::ReadOnly.allows(&get, "/api/v1/downloads"));
+        assert!(Scope::ReadOnly.allows(&head, "/api/v1/downloads"));
+        assert!(!Scope::ReadOnly.allows(&post, "/api/v1/downloads"));
+        assert!(Scope::AddOnly.allows(&get, "/api/v1/clients"));
+        assert!(Scope::AddOnly.allows(&post, "/api/v1/downloads"));
+        assert!(Scope::AddOnly.allows(&post, "/api/v1/probes"));
+        assert!(!Scope::AddOnly.allows(&post, "/api/v1/downloads/dl_1/moves"));
+        assert!(!Scope::AddOnly.allows(&put, "/api/v1/downloads"));
+        assert!(!Scope::AddOnly.allows(&delete, "/api/v1/downloads/dl_1"));
+        assert!(Scope::All.allows(&delete, "/api/v1/downloads/dl_1"));
     }
 
     #[test]

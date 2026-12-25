@@ -18,6 +18,7 @@ mod store;
 
 use xd_store_kit::{Migration, Pool, StoreError};
 
+pub use clients::KeyId;
 pub use domain::password::{hash, verify};
 pub use http::{guard, routes};
 pub use sessions::{Accounts, Clock, StartCodes};
@@ -36,7 +37,7 @@ const MIGRATIONS: [Migration; 2] = [
         module: MODULE,
         version: 2,
         sql: "CREATE TABLE access_client(id TEXT PRIMARY KEY, name TEXT, kind TEXT, role TEXT, scope TEXT, \
-              hash BLOB UNIQUE, created_at INTEGER, last_used_at INTEGER)",
+              owner TEXT, hash BLOB UNIQUE, created_at INTEGER, last_used_at INTEGER)",
     },
 ];
 

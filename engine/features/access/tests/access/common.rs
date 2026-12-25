@@ -95,6 +95,21 @@ async fn list() -> Json {
     axum::Json(json!({ "items": [] }))
 }
 
+#[utoipa::path(post, path = "/downloads", responses((status = 201, description = "Created")))]
+async fn add() -> StatusCode {
+    StatusCode::CREATED
+}
+
+/// Who the guard says is asking, and by which key.
+#[utoipa::path(get, path = "/whoami", responses((status = 200, description = "Done")))]
+async fn whoami(
+    actor: xd_api_kit::Actor,
+    key: Option<axum::Extension<xd_feature_access::KeyId>>,
+) -> Json {
+    let key = key.map(|axum::Extension(key)| key.0);
+    axum::Json(json!({ "user": actor.user, "via": format!("{:?}", actor.via), "key": key }))
+}
+
 type Json = axum::Json<Value>;
 
 pub struct App {
@@ -146,7 +161,9 @@ pub async fn build(more: impl FnOnce(Accounts) -> Accounts) -> App {
     };
     let downloads = Routes {
         module: "downloads",
-        router: OpenApiRouter::new().routes(routes!(list)),
+        router: OpenApiRouter::new()
+            .routes(routes!(list, add))
+            .routes(routes!(whoami)),
     };
     let live = Live::new(Arc::new(ProgressHub::new()));
     let all = vec![access_routes(accounts.clone()), downloads, live.routes()];

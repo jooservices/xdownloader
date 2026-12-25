@@ -383,3 +383,97 @@ async fn a_store_that_fails_is_an_error_of_the_store_also_for_a_key() {
         (StatusCode::INTERNAL_SERVER_ERROR, "store.failed")
     );
 }
+
+async fn key_with(app: &App, scope: &str) -> String {
+    if app.sessions().await == 0 {
+        admin_cookie(app).await;
+    }
+    let cookie = app.sign_in("root", PASSWORD).await.cookie();
+    let body = json!({ "name": "k", "kind": "app", "role": "admin", "scope": scope });
+    let reply = make(app, &cookie, body).await;
+    reply.body["key"].as_str().unwrap().to_string()
+}
+
+async fn status(app: &App, method: Method, path: &str, key: &str) -> (StatusCode, String) {
+    let reply = app.with_key(method, path, key, None).await;
+    let code = reply.body["code"].as_str().unwrap_or_default().to_string();
+    (reply.status, code)
+}
+
+const OK: (StatusCode, &str) = (StatusCode::OK, "");
+const REFUSED: (StatusCode, &str) = (StatusCode::FORBIDDEN, "access.denied");
+
+#[tokio::test]
+async fn a_read_only_key_reads_and_nothing_else() {
+    let app = app().await;
+    let key = key_with(&app, "read_only").await;
+    let get = status(&app, Method::GET, "/api/v1/downloads", &key).await;
+    assert_eq!((get.0, get.1.as_str()), OK);
+    for (method, path) in [
+        (Method::POST, "/api/v1/downloads"),
+        (Method::POST, "/api/v1/probes"),
+        (Method::POST, "/api/v1/clients"),
+        (Method::DELETE, "/api/v1/downloads/dl_1"),
+    ] {
+        let reply = status(&app, method, path, &key).await;
+        assert_eq!((reply.0, reply.1.as_str()), REFUSED, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_add_only_key_reads_and_adds_and_nothing_else() {
+    let app = app().await;
+    let key = key_with(&app, "add_only").await;
+    let get = status(&app, Method::GET, "/api/v1/downloads", &key).await;
+    assert_eq!((get.0, get.1.as_str()), OK);
+    let added = status(&app, Method::POST, "/api/v1/downloads", &key).await;
+    assert_eq!(added.0, StatusCode::CREATED);
+    for (method, path) in [
+        (Method::POST, "/api/v1/clients"),
+        (Method::PUT, "/api/v1/downloads"),
+        (Method::DELETE, "/api/v1/downloads/dl_1"),
+        (Method::POST, "/api/v1/downloads/dl_1/moves"),
+    ] {
+        let reply = status(&app, method, path, &key).await;
+        assert_eq!((reply.0, reply.1.as_str()), REFUSED, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_with_all_does_what_its_role_allows() {
+    let app = app().await;
+    let key = key_with(&app, "all").await;
+    let added = status(&app, Method::POST, "/api/v1/downloads", &key).await;
+    assert_eq!(added.0, StatusCode::CREATED);
+    let list = status(&app, Method::GET, CLIENTS, &key).await;
+    assert_eq!(list.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn what_a_key_does_belongs_to_the_user_who_made_it() {
+    let app = app().await;
+    let (id, key) = key_of(&app, "member").await;
+    let reply = app
+        .with_key(Method::GET, "/api/v1/whoami", &key, None)
+        .await;
+    assert_eq!(reply.body["user"], "root");
+    assert_eq!(reply.body["via"], "Cli");
+    assert_eq!(reply.body["key"], id);
+    let cookie = app.sign_in("root", PASSWORD).await.cookie();
+    let own = app.read_path("/api/v1/whoami", &cookie).await;
+    assert_eq!(own.body["key"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_key_made_with_a_key_belongs_to_the_same_user() {
+    let app = app().await;
+    let (_, admin) = key_of(&app, "admin").await;
+    let made = app
+        .with_key(Method::POST, CLIENTS, &admin, Some(&description("viewer")))
+        .await;
+    let child = made.body["key"].as_str().unwrap();
+    let reply = app
+        .with_key(Method::GET, "/api/v1/whoami", child, None)
+        .await;
+    assert_eq!(reply.body["user"], "root");
+}
