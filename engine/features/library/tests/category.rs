@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -154,6 +154,21 @@ impl Log {
     }
 }
 
+/// One subscriber for the whole test binary, installed before any test can log: the interest of a
+/// call site is cached for the process, so a subscriber of one thread would miss lines.
+fn log() -> &'static Log {
+    static LOG: OnceLock<Log> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("the only subscriber");
+        log
+    })
+}
+
 struct Setup {
     dir: TempDir,
     pool: Pool,
@@ -163,6 +178,7 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
+    log();
     let dir = TempDir::new().unwrap();
     let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
     prepare(&pool).await.unwrap();
@@ -279,32 +295,28 @@ async fn a_folder_the_user_chose_is_not_changed_ac2() {
     assert_eq!(there, None);
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test]
 async fn a_missing_folder_gives_the_default_and_tells_the_user_ac3() {
     let mut app = setup().await;
-    let log = Log::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(log.clone())
-        .with_ansi(false)
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
-    fs::remove_dir(app.dir.path().join("downloads")).unwrap();
+    let mut gone = row("c_ac3", "Gone", &["ac3x"], &[], 0);
+    gone.root = "other".to_owned();
+    put(&app.pool, &gone, "[\"ac3x\"]").await;
     let there = app
         .categories
-        .place(&new("https://a.org/", ""), &item("a.mp4"))
+        .place(&new("https://a.org/", ""), &item("a.ac3x"))
         .await;
-    drop(guard);
     assert_eq!(there, None);
+    let text = log().text();
     assert!(
-        log.text().contains("category.folder_missing"),
-        "{}",
-        log.text()
+        text.lines()
+            .any(|line| line.contains("category.folder_missing") && line.contains("c_ac3")),
+        "{text}"
     );
     match app.events.try_recv().expect("an event") {
         Event::Module { name, subject, .. } => {
             assert_eq!(
                 (name.as_str(), subject.as_str()),
-                ("category.folder_missing", "c_video")
+                ("category.folder_missing", "c_ac3")
             );
         }
         other => panic!("{other:?}"),
