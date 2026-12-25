@@ -4866,10 +4866,27 @@ dependencies = [
 name = "xd-feature-automation"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
  "feed-rs",
+ "http-body-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
+ "time",
  "tokio",
+ "tower",
+ "url",
+ "utoipa",
+ "utoipa-axum",
+ "xd-api-kit",
+ "xd-core",
+ "xd-net-kit",
  "xd-store-kit",
+ "xd-test-kit",
 ]
 
 [[package]]

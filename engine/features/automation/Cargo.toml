@@ -8,12 +8,30 @@ repository.workspace = true
 description = "Automation: new entries of feeds and podcasts are loaded by themselves"
 
 [dependencies]
+axum = "0.8"
+bytes = "1"
 feed-rs = "3.1.0"
+rusqlite = "0.44"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", default-features = false, features = ["formatting", "std"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+url = "2"
+utoipa = "6"
+utoipa-axum = "0.3"
+xd-api-kit = { path = "../../kits/api-kit" }
+xd-core = { path = "../../core" }
+xd-net-kit = { path = "../../kits/net-kit" }
 xd-store-kit = { path = "../../kits/store-kit" }
 
 [dev-dependencies]
+async-trait = "0.1"
+http-body-util = "0.1"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+xd-test-kit = { path = "../../kits/test-kit" }
 
 [lints]
 workspace = true
