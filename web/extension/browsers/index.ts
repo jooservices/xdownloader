@@ -14,7 +14,7 @@ type BrowserApi = Pick<typeof chrome, "downloads" | "contextMenus"> & {
 
 type DownloadItem = Parameters<Parameters<typeof chrome.downloads.onCreated.addListener>[0]>[0];
 
-const HOST_NAME = "com.jooservices.xdownloader";
+export const HOST_NAME = "com.jooservices.xdownloader";
 
 export function createBrowser(name: BrowserName, api: BrowserApi): Browser {
   return {

@@ -285,10 +285,19 @@ actions = ["resume"]
 status = 404
 actions = ["close"]
 
+["host.bad_message"]
+actions = ["report"]
+
 ["host.missing"]
 actions = ["open_settings"]
 
 ["host.sandbox"]
+actions = ["open_settings"]
+
+["host.too_big"]
+actions = ["close"]
+
+["host.version"]
 actions = ["open_settings"]
 
 ["idempotency.mismatch"]
