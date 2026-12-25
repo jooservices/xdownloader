@@ -194,7 +194,8 @@ pub async fn set_all(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::State;
+    use crate::control::{Page, State};
+    use std::sync::Mutex;
 
     fn dl(id: &str, queue: Option<&str>, link: &str) -> Snapshot {
         let mut s = Snapshot {
@@ -391,9 +392,6 @@ mod tests {
         );
     }
 
-    use crate::control::Page;
-    use std::sync::Mutex;
-
     /// Ten-like list with pages of three; `gone` ids are removed after the list was read.
     struct Fake {
         items: Vec<Snapshot>,
@@ -472,22 +470,33 @@ mod tests {
     }
 
     #[test]
-    fn ac1_a_marked_file_that_finishes_stops_the_queue_and_nothing_new_starts() {
-        let waiting = [
+    fn ac1_queue_1_2_3_with_the_mark_on_2_stops_after_2_and_3_stays_queued() {
+        let limits = limits(10, 3, 3);
+        let queue = "main";
+        let files = [
+            dl("1", None, "https://a.com/1"),
             dl("2", None, "https://a.com/2"),
             dl("3", None, "https://a.com/3"),
         ];
-        let mut stopped = BTreeSet::new();
-        let finished = After::from(true);
-        assert_eq!(finished, After::StopQueue);
-        let paused = queue_paused(false, finished);
+        let paused_queues = |paused: bool| -> BTreeSet<String> {
+            [queue.to_owned()].into_iter().filter(|_| paused).collect()
+        };
+
+        // File 1 has no mark: the queue stays open and the next file may start.
+        let paused = queue_paused(false, After::from(false));
+        assert!(!paused);
+        assert_eq!(
+            start_unless_paused(&files[1..], &[], &limits, &paused_queues(paused)),
+            ["2", "3"]
+        );
+
+        // File 2 has the mark: when it completes the queue is paused.
+        let paused = queue_paused(paused, After::from(true));
         assert!(paused);
-        if paused {
-            stopped.insert(queue_of(&waiting[0]).to_owned());
-        }
-        let limits = limits(10, 3, 3);
-        assert_eq!(start(&waiting, &[], &limits), ["2", "3"]);
-        assert!(start_unless_paused(&waiting, &[], &limits, &stopped).is_empty());
+
+        // File 3 stays queued and nothing starts from the paused queue.
+        assert_eq!(files[2].state, State::Queued);
+        assert!(start_unless_paused(&files[2..], &[], &limits, &paused_queues(paused)).is_empty());
     }
     #[test]
     fn ac1_an_unmarked_file_leaves_the_queue_as_it_was() {
