@@ -137,15 +137,69 @@ test("an answer that is not a success and not a Problem is a failure", async () 
 
 test("when the value cannot be read again after a save, the old value and ETag are dropped", async () => {
   let readable = true;
+  let etag: string | null = null;
   routes["GET /api/v1/modules/core/settings"] = () => (readable ? settings({ tries: 10 }) : replyProblem(500));
-  routes["PATCH /api/v1/modules/core/settings"] = () => ((readable = false), replyJson({ value: {} }));
+  routes["PATCH /api/v1/modules/core/settings"] = (request) => ((etag = request.headers.get("If-Match")), (readable = false), replyJson({ value: {} }));
   const { result } = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
   await waitFor(() => expect(result.current.ready).toBe(true));
   let saved: unknown;
   await act(async () => void (saved = await result.current.save(11)));
   expect(saved).toEqual({ kind: "saved" });
+  expect(etag).toBe('"1"');
   expect(result.current.ready).toBe(false);
   expect(result.current.value).toBeUndefined();
+  await act(async () => void (saved = await result.current.save(12)));
+  expect(saved).toEqual({ kind: "saved" });
+  expect(etag).toBe("");
+});
+
+test("a read is held until the caller asks for it", async () => {
+  let reads = 0;
+  routes["GET /api/v1/modules/core/settings"] = () => (reads += 1, settings({ tries: 10 }));
+  const view = renderHook(({ ask }) => useSetting<number>(moduleTarget("core"), "tries", ask), { initialProps: { ask: false } });
+  await act(() => Promise.resolve());
+  expect(reads).toBe(0);
+  expect(view.result.current.ready).toBe(false);
+  view.rerender({ ask: true });
+  await waitFor(() => expect(view.result.current.value).toBe(10));
+  expect(reads).toBe(1);
+});
+
+test("a read that is still open cannot replace the value a save has stored", async () => {
+  let release: (response: Response) => void = () => undefined;
+  let reads = 0;
+  routes["GET /api/v1/modules/core/settings"] = () => {
+    reads += 1;
+    return reads === 1 ? settings({ tries: 1 }, '"1"') : new Promise<Response>((resolve) => void (release = resolve));
+  };
+  routes["PATCH /api/v1/modules/core/settings"] = () => {
+    routes["GET /api/v1/modules/core/settings"] = () => settings({ tries: 9 }, '"2"');
+    return replyJson({ value: {} });
+  };
+  const view = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(view.result.current.value).toBe(1));
+  const later = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(reads).toBe(2));
+  let saved: unknown;
+  await act(async () => void (saved = await view.result.current.save(9)));
+  expect(saved).toEqual({ kind: "saved" });
+  expect(view.result.current.value).toBe(9);
+  await act(async () => release(settings({ tries: 1 }, '"1"')));
+  expect(view.result.current.value).toBe(9);
+  expect(later.result.current.value).toBe(9);
+});
+
+test("a read that ends after the store was forgotten is dropped", async () => {
+  let release: ((response: Response) => void) | undefined;
+  routes["GET /api/v1/modules/core/settings"] = () => new Promise<Response>((resolve) => void (release = resolve));
+  const pending = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
+  await waitFor(() => expect(release).toBeTypeOf("function"));
+  pending.unmount();
+  forgetSettings();
+  const held = renderHook(() => useSetting<number>(moduleTarget("core"), "tries", false));
+  await act(async () => release?.(settings({ tries: 4 }, '"1"')));
+  expect(held.result.current.ready).toBe(false);
+  expect(held.result.current.value).toBeUndefined();
 });
 
 test("saves of one target go in turn, each with the ETag that the one before has left; other targets are free", async () => {

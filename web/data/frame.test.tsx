@@ -1,5 +1,6 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { forgetSettings } from "./engine-settings.ts";
 import { ACCENTS, pauseAll, throttle, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
 import { store } from "./store.ts";
 import { replyJson, replyProblem } from "./testkit.ts";
@@ -22,6 +23,7 @@ let seen: Seen[] = [];
 let routes: Record<string, (request: Seen) => Response>;
 
 beforeEach(() => {
+  forgetSettings();
   seen = [];
   handlers.clear();
   store.setConnection("open");
