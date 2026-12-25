@@ -169,6 +169,9 @@ actions = ["open_settings"]
 status = 409
 actions = ["resume"]
 
+["download.failed"]
+actions = ["resume"]
+
 ["download.missing"]
 status = 404
 actions = ["resume"]

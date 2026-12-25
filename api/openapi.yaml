@@ -3166,6 +3166,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '422':
+          description: link.invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
       description: 'Key: SHA-256 of method, link and body.'
       requestBody:
         required: true
@@ -3230,6 +3236,12 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '403':
           description: access.denied
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: capture.missing
           content:
             application/problem+json:
               schema:

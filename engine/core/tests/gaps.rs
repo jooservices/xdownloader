@@ -455,3 +455,12 @@ async fn the_registry_lists_the_manifests_of_the_modules_that_run() {
     r.stop("beta").await;
     assert_eq!(ids(&r), ["alpha"]);
 }
+
+#[test]
+fn every_error_of_the_core_has_a_stable_code() {
+    use xd_core::control::ControlError;
+    assert_eq!(ControlError::NotFound.code(), "download.missing");
+    assert_eq!(ControlError::NotResumable.code(), "download.not_resumable");
+    assert_eq!(ControlError::Conflict { current: 3 }.code(), "revision.old");
+    assert_eq!(ControlError::Denied { code: "x.y".into() }.code(), "x.y");
+}

@@ -69,3 +69,16 @@ test("AC2 integration: a browser without proxy catches a ZIP and explains the mi
     await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
   });
 });
+
+test("XDWL-258 AC2 integration: without engine and host the browser downloads the file and opens nothing", async () => {
+  await withExtension(async (context, _extensionHost, port) => {
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${String(port)}`);
+    const pages = context.pages().length;
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "ZIP" }).click();
+    const file = await download;
+    expect(await file.failure()).toBeNull();
+    expect(context.pages()).toHaveLength(pages);
+  });
+});

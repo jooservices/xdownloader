@@ -7,12 +7,13 @@ use axum::http::{Method, StatusCode};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Schema, Type};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Guarded, Problem, Role, Routes};
 use xd_core::source::Request;
 
 use crate::app::alive::{Alive, Checker};
+use crate::domain::link::well_formed;
+use crate::schema::{flag, number, text};
 
 /// The most links in one request.
 const MOST: usize = 200;
@@ -41,27 +42,6 @@ pub struct LinkCheck {
     pub code: Option<String>,
 }
 
-/// The file of the API says `oneOf` a type and null, so the code says it the same way.
-fn or_null(kind: Type) -> Schema {
-    OneOfBuilder::new()
-        .item(ObjectBuilder::new().schema_type(kind))
-        .item(ObjectBuilder::new().schema_type(Type::Null))
-        .build()
-        .into()
-}
-
-fn flag() -> Schema {
-    or_null(Type::Boolean)
-}
-
-fn number() -> Schema {
-    or_null(Type::Integer)
-}
-
-fn text() -> Schema {
-    or_null(Type::String)
-}
-
 impl LinkCheck {
     fn of(link: String, alive: Alive) -> Self {
         let (alive, size, code) = match alive {
@@ -80,19 +60,6 @@ impl LinkCheck {
 
 fn invalid() -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid")
-}
-
-/// `scheme://host...` without spaces or control characters.
-fn well_formed(link: &str) -> bool {
-    let Some((scheme, rest)) = link.split_once("://") else {
-        return false;
-    };
-    let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-    let host_ok = !rest.starts_with(['/', '?', '#']) && !rest.is_empty();
-    scheme_ok && host_ok && !link.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 fn parse(body: &[u8]) -> Result<Vec<String>, Problem> {

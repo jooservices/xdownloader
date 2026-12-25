@@ -305,6 +305,8 @@
   "error.dns.unreachable.text": "Không phân giải được tên máy chủ. Kiểm tra mạng hoặc máy chủ tên miền trong thiết lập.",
   "error.download.completed.title": "Tệp đã tải xong",
   "error.download.completed.text": "Tệp này đã tải xong nên không thể thay đổi như vậy nữa.",
+  "error.download.failed.title": "Lượt tải không thành công",
+  "error.download.failed.text": "Lượt tải này dừng lại mà không có lý do cụ thể. Thử tiếp tục để tải lại.",
   "error.download.missing.title": "Không tìm thấy lượt tải",
   "error.download.missing.text": "Lượt tải này không còn trong danh sách nữa.",
   "error.download.not_resumable.title": "Không tải tiếp được",

@@ -77,6 +77,7 @@ async fn a_link_that_is_not_an_address_is_refused_with_its_place() {
         "http://",
         "http:///x",
         "http://a b",
+        "ht_tp://a.test",
     ] {
         let problem = refused(json!({ "links": ["https://a.test/ok", bad] })).await;
         assert_eq!(problem.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
