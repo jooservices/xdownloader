@@ -445,7 +445,7 @@ async fn the_routes_say_what_the_approved_file_says() {
     let report = compare(&code, &approved);
     assert!(report.is_empty(), "{}", report.join("\n"));
     let paths = code["paths"].as_object().unwrap();
-    assert_eq!(paths.len(), 2);
+    assert_eq!(paths.len(), 3);
 }
 
 #[tokio::test]
