@@ -38,7 +38,7 @@ interface Pending {
 
 export interface Bridge {
   /** One call of the API; the path is below /api/v1. Rejects with the code of the failure. */
-  call<T>(method: string, path: string, body?: unknown): Promise<T>;
+  call<T>(method: string, path: string, body?: unknown, headers?: [string, string][]): Promise<T>;
   /** Passes the events of these kinds (all when empty) on to `onEvent`. */
   listen(kinds: string[], onEvent: (event: unknown) => void): void;
 }
@@ -100,11 +100,11 @@ export function createBridge(connect: () => HostPort): Bridge {
   }
 
   return {
-    call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    call<T>(method: string, path: string, body?: unknown, headers: [string, string][] = []): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         const id = nextId++;
         pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
-        open().postMessage({ type: "call", id, method, path, headers: [], body: body ?? null });
+        open().postMessage({ type: "call", id, method, path, headers, body: body ?? null });
       });
     },
     listen(kinds: string[], onEvent: (event: unknown) => void): void {
@@ -122,8 +122,8 @@ function sharedBridge(): Bridge {
 }
 
 /** One call of the API through the browser host; the host starts the engine when it does not run. */
-export function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-  return sharedBridge().call<T>(method, path, body);
+export function call<T>(method: string, path: string, body?: unknown, headers?: [string, string][]): Promise<T> {
+  return sharedBridge().call<T>(method, path, body, headers);
 }
 
 /** Passes the events of the engine on; see `Bridge.listen`. */

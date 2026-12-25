@@ -43,6 +43,19 @@ describe("the bridge to the host", () => {
     ]);
   });
 
+  it("sends the headers of a call", () => {
+    const { bridge, ports } = setup();
+    void bridge.call("POST", "/captures", { a: 1 }, [["Idempotency-Key", "k"]]);
+    expect(ports[0]?.sent[1]).toEqual({
+      type: "call",
+      id: 1,
+      method: "POST",
+      path: "/captures",
+      headers: [["Idempotency-Key", "k"]],
+      body: { a: 1 },
+    });
+  });
+
   it("resolves a call with the body of a 2xx reply and answers each call by its id", async () => {
     const { bridge, ports } = setup();
     const first = bridge.call<{ n: number }>("GET", "/a");
