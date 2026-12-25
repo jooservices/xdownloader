@@ -75,7 +75,10 @@ pub(crate) async fn post(
         .and_then(|value| value.to_str().ok())
         .map_or_else(|| key_of(&new.request), str::to_owned);
     let made = offer(&api.pool, api.downloads.as_ref(), &key, new, now()).await?;
-    Ok((StatusCode::CREATED, Json(made)))
+    let shown = look(&api.pool, api.downloads.as_ref(), &api.events, &made.id)
+        .await?
+        .unwrap_or(made);
+    Ok((StatusCode::CREATED, Json(shown)))
 }
 
 /// One capture and how far it is.
@@ -92,7 +95,7 @@ pub(crate) async fn get(
     State(api): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Capture>, Problem> {
-    let found = look(&api.pool, api.downloads.as_ref(), &id).await?;
+    let found = look(&api.pool, api.downloads.as_ref(), &api.events, &id).await?;
     found.map(Json).ok_or_else(missing)
 }
 

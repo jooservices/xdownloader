@@ -1,19 +1,40 @@
-//! The table `capture_item`.
+//! The tables `capture_item` and `capture_fallback`.
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use rusqlite::{OptionalExtension, params};
-use xd_store_kit::{Migration, Pool, StoreError};
+use serde::{Deserialize, Serialize};
+use xd_core::control::{Desired, Event, New, Plan, Target};
+use xd_core::source::Request;
+use xd_store_kit::{Migration, Pool, StoreError, append};
 
 use crate::domain::capture::{Capture, State};
+use crate::domain::fallback::{Try, full_request};
 
 /// The name of the module and the prefix of its tables.
 pub const MODULE: &str = "capture";
 
-pub(crate) const MIGRATIONS: [Migration; 1] = [Migration {
-    module: MODULE,
-    version: 1,
-    sql: "CREATE TABLE capture_item(id TEXT PRIMARY KEY, key TEXT, state TEXT, \
-          download_id TEXT, reason TEXT, at INTEGER); \
-          CREATE INDEX capture_item_key ON capture_item(key, at)",
-}];
+pub(crate) const MIGRATIONS: [Migration; 2] = [
+    Migration {
+        module: MODULE,
+        version: 1,
+        sql: "CREATE TABLE capture_item(id TEXT PRIMARY KEY, key TEXT, state TEXT, \
+              download_id TEXT, reason TEXT, at INTEGER); \
+              CREATE INDEX capture_item_key ON capture_item(key, at)",
+    },
+    Migration {
+        module: MODULE,
+        version: 2,
+        sql: "CREATE TABLE capture_fallback(\
+              capture_id TEXT PRIMARY KEY REFERENCES capture_item(id) ON DELETE CASCADE, \
+              tried TEXT NOT NULL DEFAULT '', \
+              pending TEXT, \
+              retry_json TEXT); \
+              CREATE INDEX capture_item_download ON capture_item(download_id)",
+    },
+];
 
 /// What the table says about a key.
 pub(crate) enum Claim {
@@ -21,6 +42,99 @@ pub(crate) enum Claim {
     Fresh,
     /// The same click is known.
     Again(Capture),
+}
+
+/// Everything needed to retry a capture with all browser headers or return its link.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct RetryData {
+    pub(crate) link: String,
+    method: String,
+    page: Option<String>,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    options: BTreeMap<String, serde_json::Value>,
+    target: Target,
+    owner: String,
+    by: String,
+}
+
+impl RetryData {
+    pub(crate) fn from_new(new: &New) -> Self {
+        Self {
+            link: new.request.link.clone(),
+            method: new.request.method.clone(),
+            page: new.request.page.clone(),
+            headers: new.request.headers.clone(),
+            body: new.request.body.as_ref().map(|b| STANDARD.encode(b)),
+            options: new.request.options.clone(),
+            target: new.target.clone(),
+            owner: new.owner.clone(),
+            by: new.by.clone(),
+        }
+    }
+
+    pub(crate) fn into_full_new(self) -> Result<New, StoreError> {
+        let body = self
+            .body
+            .map(|text| {
+                STANDARD
+                    .decode(text)
+                    .map(Bytes::from)
+                    .map_err(|error| StoreError::Damaged(error.to_string()))
+            })
+            .transpose()?;
+        let request = full_request(
+            Request {
+                link: self.link,
+                method: self.method,
+                page: self.page,
+                headers: Vec::new(),
+                body,
+                options: self.options,
+                ..Request::default()
+            },
+            &self.headers,
+        );
+        Ok(New {
+            request,
+            target: self.target,
+            desired: Desired::Running,
+            owner: self.owner,
+            by: self.by,
+            group: None,
+            plan: Plan::default(),
+        })
+    }
+}
+
+/// Recorded fallback attempts, any in-flight retry claim, and original browser request data.
+pub(crate) struct FallbackState {
+    pub(crate) tried: Vec<Try>,
+    pub(crate) pending: Option<Try>,
+    pub(crate) retry: Option<RetryData>,
+}
+
+fn encode_json<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    serde_json::to_string(value).map_err(|error| StoreError::Sql(error.to_string()))
+}
+
+fn format_tried(tried: &[Try]) -> String {
+    tried
+        .iter()
+        .map(|way| way.name())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn parse_try(name: &str) -> Result<Try, StoreError> {
+    Try::of(name).ok_or_else(|| StoreError::Damaged(format!("capture_fallback has try {name}")))
+}
+
+fn parse_tried(text: &str) -> Result<Vec<Try>, StoreError> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',').map(parse_try).collect()
 }
 
 fn row(
@@ -90,7 +204,112 @@ pub(crate) async fn find(pool: &Pool, id: &str) -> Result<Option<Capture>, Store
     .await
 }
 
-/// Writes the answer of a capture.
+/// The waiting capture currently pointing at `download_id`.
+pub(crate) async fn find_by_download(
+    pool: &Pool,
+    download_id: &str,
+) -> Result<Option<Capture>, StoreError> {
+    let download_id = download_id.to_owned();
+    pool.read(move |db| {
+        db.query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM capture_item WHERE download_id = ?1 AND state = 'waiting'"
+            ),
+            params![download_id],
+            row,
+        )
+        .optional()?
+        .map(capture)
+        .transpose()
+    })
+    .await
+}
+
+/// Ids of every waiting capture that currently has a download attached.
+pub(crate) async fn waiting_ids(pool: &Pool) -> Result<Vec<String>, StoreError> {
+    pool.read(|db| {
+        let mut stmt = db.prepare(
+            "SELECT id FROM capture_item WHERE state = 'waiting' AND download_id IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    })
+    .await
+}
+
+/// Fallback attempts, pending retry marker, and retry data stored for `capture_id`.
+pub(crate) async fn fallback_state(
+    pool: &Pool,
+    capture_id: &str,
+) -> Result<Option<FallbackState>, StoreError> {
+    let id = capture_id.to_owned();
+    let raw = pool
+        .read(move |db| {
+            db.query_row(
+                "SELECT tried, pending, retry_json FROM capture_fallback WHERE capture_id = ?1",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+        .await?;
+    raw.map(|(tried, pending, retry_json)| {
+        let tried = parse_tried(&tried)?;
+        let pending = pending.as_deref().map(parse_try).transpose()?;
+        let retry = retry_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str::<RetryData>(text)
+                    .map_err(|error| StoreError::Damaged(error.to_string()))
+            })
+            .transpose()?;
+        Ok(FallbackState {
+            tried,
+            pending,
+            retry,
+        })
+    })
+    .transpose()
+}
+
+/// Writes the initial answer of a capture and stores its fallback data when it is waiting.
+pub(crate) async fn save_started(
+    pool: &Pool,
+    now: &Capture,
+    retry: Option<&RetryData>,
+) -> Result<(), StoreError> {
+    let (id, state, download, reason) = (
+        now.id.clone(),
+        now.state.name(),
+        now.download_id.clone(),
+        now.reason.clone(),
+    );
+    let retry_json = retry.map(encode_json).transpose()?;
+    pool.write(move |tx| {
+        tx.execute(
+            "UPDATE capture_item SET state = ?2, download_id = ?3, reason = ?4 WHERE id = ?1",
+            params![id, state, download, reason],
+        )?;
+        if let Some(json) = retry_json {
+            tx.execute(
+                "INSERT OR REPLACE INTO capture_fallback(capture_id, tried, pending, retry_json) \
+                 VALUES (?1, '', NULL, ?2)",
+                params![id, json],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Writes the confirmed answer of a capture and forgets its stored browser headers.
 pub(crate) async fn save(pool: &Pool, now: &Capture) -> Result<(), StoreError> {
     let (id, state, download, reason) = (
         now.id.clone(),
@@ -103,17 +322,202 @@ pub(crate) async fn save(pool: &Pool, now: &Capture) -> Result<(), StoreError> {
             "UPDATE capture_item SET state = ?2, download_id = ?3, reason = ?4 WHERE id = ?1",
             params![id, state, download, reason],
         )?;
+        tx.execute(
+            "UPDATE capture_fallback SET pending = NULL, retry_json = NULL WHERE capture_id = ?1",
+            params![id],
+        )?;
         Ok(())
     })
     .await
 }
 
-/// Forgets a capture.
-pub(crate) async fn remove(pool: &Pool, id: &str) -> Result<(), StoreError> {
-    let id = id.to_owned();
+/// Forgets stored browser headers for a capture that will not retry.
+pub(crate) async fn clear_retry(pool: &Pool, capture_id: &str) -> Result<(), StoreError> {
+    let id = capture_id.to_owned();
     pool.write(move |tx| {
-        tx.execute("DELETE FROM capture_item WHERE id = ?1", params![id])?;
+        tx.execute(
+            "UPDATE capture_fallback SET pending = NULL, retry_json = NULL WHERE capture_id = ?1",
+            params![id],
+        )?;
         Ok(())
     })
     .await
+}
+
+/// Clears any stale in-flight retry claims left behind by a previous process crash so startup
+/// reconciliation can recover them.
+pub(crate) async fn clear_pending(pool: &Pool) -> Result<(), StoreError> {
+    pool.write(|tx| {
+        tx.execute(
+            "UPDATE capture_fallback SET pending = NULL WHERE pending IS NOT NULL",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Atomically claims an in-flight fallback retry on `(download_id, tried)` without clearing
+/// `download_id`, so concurrent callers cannot double-retry and a crash remains recoverable.
+pub(crate) async fn begin_retry(
+    pool: &Pool,
+    capture_id: &str,
+    old_download_id: &str,
+    prev_tried: &[Try],
+    way: Try,
+) -> Result<bool, StoreError> {
+    let (id, old, prev, next_way) = (
+        capture_id.to_owned(),
+        old_download_id.to_owned(),
+        format_tried(prev_tried),
+        way.name(),
+    );
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "UPDATE capture_fallback SET pending = ?4 \
+             WHERE capture_id = ?1 AND tried = ?3 AND pending IS NULL \
+             AND EXISTS (SELECT 1 FROM capture_item \
+                         WHERE id = ?1 AND state = 'waiting' AND download_id = ?2)",
+            params![id, old, prev, next_way],
+        )?;
+        Ok(changed == 1)
+    })
+    .await
+}
+
+/// Atomically attaches the newly created retry download and records `tried`, conditioned on the
+/// capture still waiting on `old_download_id`.
+pub(crate) async fn attach_download(
+    pool: &Pool,
+    capture_id: &str,
+    old_download_id: &str,
+    new_download_id: &str,
+    tried: &[Try],
+) -> Result<bool, StoreError> {
+    let (id, old, new_dl, tried_text) = (
+        capture_id.to_owned(),
+        old_download_id.to_owned(),
+        new_download_id.to_owned(),
+        format_tried(tried),
+    );
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "UPDATE capture_item SET download_id = ?3 \
+             WHERE id = ?1 AND state = 'waiting' AND download_id = ?2",
+            params![id, old, new_dl],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE capture_fallback SET tried = ?2, pending = NULL WHERE capture_id = ?1",
+            params![id, tried_text],
+        )?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Marks a capture waiting on `old_download_id` as refused and clears pending/retry data when
+/// creating or attaching a retry download failed.
+pub(crate) async fn refuse_pending(
+    pool: &Pool,
+    capture_id: &str,
+    old_download_id: &str,
+    reason: &str,
+) -> Result<(), StoreError> {
+    let (id, old, reason) = (
+        capture_id.to_owned(),
+        old_download_id.to_owned(),
+        reason.to_owned(),
+    );
+    pool.write(move |tx| {
+        tx.execute(
+            "UPDATE capture_item SET state = 'refused', download_id = NULL, reason = ?3 \
+             WHERE id = ?1 AND state = 'waiting' AND download_id = ?2",
+            params![id, old, reason],
+        )?;
+        tx.execute(
+            "UPDATE capture_fallback SET pending = NULL, retry_json = NULL WHERE capture_id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Atomically marks the capture refused with `reason`, records `tried`, forgets retry headers, and
+/// appends `event` (`capture.return`) to the outbox in the same transaction.
+pub(crate) async fn finish_return(
+    pool: &Pool,
+    capture_id: &str,
+    old_download_id: &str,
+    reason: &str,
+    tried: &[Try],
+    event: &Event,
+) -> Result<bool, StoreError> {
+    let (id, old, reason, tried_text, event) = (
+        capture_id.to_owned(),
+        old_download_id.to_owned(),
+        reason.to_owned(),
+        format_tried(tried),
+        event.clone(),
+    );
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "UPDATE capture_item SET state = 'refused', reason = ?3 \
+             WHERE id = ?1 AND state = 'waiting' AND download_id = ?2",
+            params![id, old, reason],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE capture_fallback SET tried = ?2, pending = NULL, retry_json = NULL \
+             WHERE capture_id = ?1",
+            params![id, tried_text],
+        )?;
+        append(tx, &event)?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Deletes a non-receiving capture only if its `download_id` still matches `expected_download`.
+/// Returns `false` when the row is gone, became `receiving`, or moved to another download.
+pub(crate) async fn remove_if(
+    pool: &Pool,
+    id: &str,
+    expected_download: Option<&str>,
+) -> Result<bool, StoreError> {
+    let (id, expected) = (id.to_owned(), expected_download.map(str::to_owned));
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "DELETE FROM capture_item \
+             WHERE id = ?1 AND state != 'receiving' \
+             AND ((?2 IS NULL AND download_id IS NULL) OR download_id = ?2)",
+            params![id, expected],
+        )?;
+        Ok(changed == 1)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct BadSerialize;
+
+    impl Serialize for BadSerialize {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("cannot encode"))
+        }
+    }
+
+    #[test]
+    fn encode_json_propagates_serialization_error() {
+        let error = encode_json(&BadSerialize).unwrap_err();
+        assert_eq!(error.code(), "store.failed");
+    }
 }
