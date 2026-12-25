@@ -5,6 +5,7 @@
 //! trait [`xd_net_kit::Listing`]; the module that knows the kind gives it to [`Remotes`].
 
 mod app;
+mod category_store;
 pub mod domain;
 mod http;
 mod remote;
@@ -15,17 +16,18 @@ use xd_store_kit::{Migration, Pool, StoreError};
 
 pub use app::duplicates::{Record, groups};
 pub use app::remove::{Removed, TrashedFile, remove_files, restore};
+pub use domain::category::{Categories, CategoryRow, Clock, choose};
 pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
 pub use http::{
-    Local, Preferences, Remotes, Storage, preferences_routes, routes, saved_filter_routes,
-    storage_routes,
+    Local, Preferences, Remotes, Storage, categories_routes, preferences_routes, routes,
+    saved_filter_routes, storage_routes,
 };
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 6] = [
+const MIGRATIONS: [Migration; 7] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -55,6 +57,18 @@ const MIGRATIONS: [Migration; 6] = [
         module: MODULE,
         version: 6,
         sql: "CREATE TABLE library_preference(owner TEXT PRIMARY KEY, json TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 7,
+        sql: "CREATE TABLE library_category(id TEXT PRIMARY KEY, name TEXT, extensions TEXT, sites TEXT, root TEXT, pattern TEXT, position INTEGER);
+INSERT INTO library_category VALUES
+('c_video', 'Video', '[\"mp4\",\"mkv\",\"avi\",\"mov\",\"webm\"]', '[]', 'downloads', 'Video', 0),
+('c_music', 'Nhạc', '[\"mp3\",\"flac\",\"m4a\",\"ogg\",\"wav\"]', '[]', 'downloads', 'Nhạc', 1),
+('c_docs', 'Tài liệu', '[\"pdf\",\"doc\",\"docx\",\"xls\",\"xlsx\",\"ppt\",\"pptx\",\"txt\",\"epub\"]', '[]', 'downloads', 'Tài liệu', 2),
+('c_software', 'Phần mềm', '[\"exe\",\"msi\",\"dmg\",\"pkg\",\"deb\",\"rpm\",\"appimage\",\"apk\"]', '[]', 'downloads', 'Phần mềm', 3),
+('c_archive', 'File nén', '[\"zip\",\"rar\",\"7z\",\"tar\",\"gz\",\"bz2\",\"xz\",\"iso\"]', '[]', 'downloads', 'File nén', 4),
+('c_other', 'Khác', '[]', '[]', 'downloads', 'Khác', 5)",
     },
 ];
 

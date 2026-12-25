@@ -1,5 +1,6 @@
 //! The routes of the module `library`.
 
+mod categories;
 mod preferences;
 mod remotes;
 mod search;
@@ -50,5 +51,6 @@ pub fn saved_filter_routes() -> Routes {
     search::routes()
 }
 
+pub use categories::categories_routes;
 pub use preferences::{Preferences, preferences_routes};
 pub use storage::{Local, Storage, storage_routes};
