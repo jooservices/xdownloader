@@ -170,7 +170,7 @@ status = 409
 actions = ["resume"]
 
 ["download.failed"]
-actions = ["close"]
+actions = ["resume"]
 
 ["download.missing"]
 status = 404
