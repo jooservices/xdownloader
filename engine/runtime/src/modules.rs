@@ -379,14 +379,14 @@ pub(crate) mod tests {
                 }
             })
         }
-        async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
+        async fn patch(&self, _id: &str, _p: Patch, _r: Option<u64>) -> Result<(), ControlError> {
             Err(ControlError::NotFound)
         }
         async fn remove(
             &self,
-            _: &str,
-            _: Option<Removal>,
-            _: Option<u64>,
+            _id: &str,
+            _files: Option<Removal>,
+            _read: Option<u64>,
         ) -> Result<(), ControlError> {
             Err(ControlError::NotFound)
         }
