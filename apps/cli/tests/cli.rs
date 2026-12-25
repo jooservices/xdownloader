@@ -483,3 +483,181 @@ fn it_exits_with_3_when_the_engine_hangs_up() {
         err(&output)
     );
 }
+
+/// The answer of a verb that the stand-in echoes, as JSON.
+fn echoed(output: &Output) -> Value {
+    assert_eq!(code(output), 0, "{}", err(output));
+    serde_json::from_str(out(output).trim()).unwrap()
+}
+
+#[test]
+fn test_ac2_a_near_command_is_named_and_the_code_is_2() {
+    let home = Home::new();
+    let output = home.xdl(&["ad", "https://a.com/x"]);
+    assert_eq!(code(&output), 2);
+    assert!(err(&output).contains("add?"), "{}", err(&output));
+    assert!(
+        home.port().is_none(),
+        "the engine was started for a wrong word"
+    );
+}
+
+#[test]
+fn test_ac2_a_near_verb_and_a_near_value_are_named_and_the_code_is_2() {
+    let home = Home::new();
+    for (words, near) in [
+        (&["queue", "crate"][..], "create?"),
+        (&["show", "d1", "--part", "logs"], "log?"),
+        (&["open", "d1", "--folde"], "--folder"),
+    ] {
+        let output = home.xdl(words);
+        assert_eq!(code(&output), 2, "{words:?}");
+        assert!(err(&output).contains(near), "{words:?}: {}", err(&output));
+    }
+}
+
+#[test]
+fn it_sends_the_words_of_a_verb_as_path_query_and_body() {
+    let home = Home::new();
+    let found = echoed(&home.xdl(&["queue", "create", "--set", "name=Night", "--set", "limit=3"]));
+    assert_eq!(found["method"], "POST");
+    assert_eq!(found["route"], "/queues");
+    assert_eq!(
+        found["body"],
+        serde_json::json!({"name": "Night", "limit": 3})
+    );
+    let found = echoed(&home.xdl(&["category", "list", "--query", "limit=5", "--query", "q=a b"]));
+    assert_eq!(found["query"], "limit=5&q=a%20b");
+    let found = echoed(&home.xdl(&[
+        "lane",
+        "set-rules",
+        "--json",
+        r#"{"rules": []}"#,
+        "--set",
+        "x=1",
+    ]));
+    assert_eq!(found["body"], serde_json::json!({"rules": [], "x": 1}));
+    assert_eq!(found["method"], "PUT");
+}
+
+#[test]
+fn it_sends_the_revision_that_the_user_gives_or_the_engine_reads_out() {
+    let home = Home::new();
+    let given = echoed(&home.xdl(&[
+        "queue",
+        "change",
+        "q1",
+        "--if-match",
+        "\"3\"",
+        "--set",
+        "name=x",
+    ]));
+    assert_eq!(given["if_match"], "\"3\"");
+    assert_eq!(given["route"], "/queues/q1");
+    let read = echoed(&home.xdl(&["settings", "set", "core", "--set", "tries=5"]));
+    assert_eq!(read["if_match"], "\"7\"");
+    assert_eq!(read["body"], serde_json::json!({"tries": 5}));
+    let none = echoed(&home.xdl(&["queue", "order", "q1", "--json", r#"{"ids": []}"#]));
+    assert_eq!(none["if_match"], "");
+}
+
+#[test]
+fn it_says_nothing_for_an_answer_without_a_body() {
+    let home = Home::new();
+    let output = home.xdl(&["queue", "remove", "q1"]);
+    assert_eq!((code(&output), out(&output).as_str()), (0, ""));
+    let output = home.xdl(&["category", "untag", "a/b"]);
+    assert_eq!((code(&output), out(&output).as_str()), (0, ""));
+    let seen = home.seen();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("DELETE /api/v1/queues/q1? ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("DELETE /api/v1/tags/a%2Fb? ")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn it_refuses_a_pair_or_a_document_that_is_wrong_with_code_2() {
+    let home = Home::new();
+    for (words, part) in [
+        (
+            &["queue", "create", "--set", "name"][..],
+            "name is not KEY=VALUE",
+        ),
+        (&["queue", "list", "--query", "a"], "a is not KEY=VALUE"),
+        (&["queue", "create", "--json", "{"], "--json is not JSON"),
+        (
+            &["queue", "create", "--json", "[1]", "--set", "a=1"],
+            "--set needs --json to be an object",
+        ),
+    ] {
+        let output = home.xdl(words);
+        assert_eq!(code(&output), 2, "{words:?}");
+        assert_eq!(err(&output).trim(), part, "{words:?}");
+    }
+}
+
+#[test]
+fn it_shows_a_download_and_its_parts() {
+    let home = Home::new();
+    home.xdl(&["add", "http://files.test/a.bin"]);
+    let whole = echoed(&home.xdl(&["show", "d1"]));
+    assert_eq!(whole["id"], "d1");
+    let part = echoed(&home.xdl(&["show", "d1", "--part", "diagnosis"]));
+    assert_eq!(part["route"], "/downloads/d1/diagnosis");
+    let output = home.xdl(&["show", "x9"]);
+    assert_eq!(code(&output), 1);
+}
+
+#[test]
+fn it_opens_the_file_or_the_folder() {
+    let home = Home::new();
+    for (words, seen) in [
+        (
+            &["open", "d1"][..],
+            r#"POST /api/v1/downloads/d1/openings? "#,
+        ),
+        (
+            &["open", "d1", "--folder", "--accept-risk"],
+            r#"POST /api/v1/downloads/d1/openings? "#,
+        ),
+    ] {
+        let output = home.xdl(words);
+        assert_eq!(
+            (code(&output), out(&output).as_str()),
+            (0, ""),
+            "{}",
+            err(&output)
+        );
+        assert!(home.seen().iter().any(|l| l.starts_with(seen)));
+    }
+}
+
+#[test]
+fn it_prints_the_events_until_the_stream_ends() {
+    let home = Home::new();
+    let output = home.xdl(&["watch", "--kinds", "a,b", "--after", "7"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let text = out(&output);
+    assert!(
+        text.starts_with("id: 1\nevent: event\ndata: kinds=a%2Cb\n\nid: 2\n"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\n"));
+}
+
+#[test]
+fn it_exits_with_3_when_a_verb_cannot_reach_the_engine() {
+    let home = Home::new();
+    home.xdl(&["list"]);
+    std::fs::write(home.path().join("cut"), "").unwrap();
+    for words in [&["queue", "list"][..], &["watch"]] {
+        let output = home.xdl(words);
+        assert_eq!(code(&output), 3, "{words:?}: {}", err(&output));
+    }
+}

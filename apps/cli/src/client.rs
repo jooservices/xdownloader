@@ -7,8 +7,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Collected, Full};
+use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, HOST};
+use hyper::http::response::Parts;
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
@@ -176,6 +178,26 @@ pub struct Client {
 }
 
 impl Client {
+    fn request(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Request<Full<Bytes>> {
+        let payload = body.map_or_else(Bytes::new, |value| Bytes::from(value.to_string()));
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{API}{path}"))
+            .header(HOST, self.base.trim_start_matches("http://"))
+            .header(CONTENT_TYPE, "application/json")
+            .header(AUTHORIZATION, format!("Bearer {}", self.key.0));
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        request.body(Full::new(payload)).expect("a valid request")
+    }
+
     /// Sends one request below `/api/v1`; a status that is not 2xx is `CliError::Api`.
     ///
     /// # Errors
@@ -187,17 +209,7 @@ impl Client {
         headers: &[(&str, String)],
         body: Option<&Value>,
     ) -> Result<Reply, CliError> {
-        let payload = body.map_or_else(Bytes::new, |value| Bytes::from(value.to_string()));
-        let mut request = Request::builder()
-            .method(method)
-            .uri(format!("{API}{path}"))
-            .header(HOST, self.base.trim_start_matches("http://"))
-            .header(CONTENT_TYPE, "application/json")
-            .header(AUTHORIZATION, format!("Bearer {}", self.key.0));
-        for (name, value) in headers {
-            request = request.header(*name, value);
-        }
-        let request = request.body(Full::new(payload)).expect("a valid request");
+        let request = self.request(method, path, headers, body);
         let (status, etag, bytes) = self
             .exchange(request)
             .await
@@ -209,15 +221,48 @@ impl Client {
         Err(refusal(status, &body))
     }
 
-    async fn exchange(
+    /// Opens a `GET` whose answer does not end, such as the stream of events. The body is read
+    /// by the caller, frame by frame.
+    ///
+    /// # Errors
+    /// `CliError::NoEngine` when the engine does not answer, `CliError::Api` for its error answers.
+    pub async fn stream(
+        &self,
+        path: &str,
+        headers: &[(&str, String)],
+    ) -> Result<Incoming, CliError> {
+        let request = self.request(Method::GET, path, headers, None);
+        let (head, body) = self
+            .open(request)
+            .await
+            .map_err(|why| CliError::NoEngine(why.to_string()))?;
+        if head.status.is_success() {
+            return Ok(body);
+        }
+        let bytes = body.collect().await.map(Collected::to_bytes);
+        let bytes = bytes.unwrap_or_default();
+        Err(refusal(
+            head.status.as_u16(),
+            &serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    async fn open(
         &self,
         request: Request<Full<Bytes>>,
-    ) -> Result<(u16, Option<String>, Bytes), Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<(Parts, Incoming), Box<dyn std::error::Error + Send + Sync>> {
         let stream = TcpStream::connect(self.base.trim_start_matches("http://")).await?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(connection);
-        let (head, body) = sender.send_request(request).await?.into_parts();
+        Ok(sender.send_request(request).await?.into_parts())
+    }
+
+    async fn exchange(
+        &self,
+        request: Request<Full<Bytes>>,
+    ) -> Result<(u16, Option<String>, Bytes), Box<dyn std::error::Error + Send + Sync>> {
+        let (head, body) = self.open(request).await?;
         let etag = head.headers.get(ETAG).and_then(|v| v.to_str().ok());
         let etag = etag.map(str::to_owned);
         Ok((head.status.as_u16(), etag, body.collect().await?.to_bytes()))
@@ -490,5 +535,54 @@ mod tests {
         let error = ensure_with(home.path(), &program, START_LIMIT).await;
         let text = error.err().unwrap().to_string();
         assert!(text.contains("did not start"), "{text}");
+    }
+
+    /// An engine that answers every request with `reply` and hangs up.
+    fn answering(reply: &'static str) -> Client {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut asked = [0_u8; 1024];
+                let _ = stream.read(&mut asked);
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        Client {
+            base,
+            key: LocalKey(KEY.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_is_opened_or_refused_with_the_code_of_the_problem() {
+        let open = answering("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi");
+        let body = open.stream("/events", &[]).await.unwrap();
+        assert_eq!(body.collect().await.unwrap().to_bytes(), "hi");
+        let problem = r#"{"code":"events.expired"}"#;
+        let refused = format!(
+            "HTTP/1.1 410 Gone\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{problem}",
+            problem.len()
+        );
+        let refused = answering(Box::leak(refused.into_boxed_str()));
+        let error = refused.stream("/events", &[]).await.unwrap_err();
+        assert_eq!(
+            format!("{error:?}"),
+            r#"Api { status: 410, code: "events.expired" }"#
+        );
+        let cut = answering("");
+        assert!(matches!(
+            cut.stream("/events", &[]).await,
+            Err(CliError::NoEngine(_))
+        ));
+        let gone = Client {
+            base: "http://127.0.0.1:1".to_owned(),
+            key: LocalKey(KEY.to_owned()),
+        };
+        assert!(matches!(
+            gone.stream("/events", &[]).await,
+            Err(CliError::NoEngine(_))
+        ));
     }
 }
