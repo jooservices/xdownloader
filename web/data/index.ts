@@ -13,3 +13,5 @@ export { ACCENTS, pauseAll, useCapabilities, usePreferences, useSavedFilters, us
 export type { Capabilities, Preferences, SavedFilter, SpeedLimit, Summary } from "./frame.ts";
 export { readModuleSettings, readModules, useModuleSettings, useModules } from "./modules.ts";
 export type { Module, ModuleSettings } from "./modules.ts";
+export { useDownloadLog } from "./log.ts";
+export type { LogEntry } from "./log.ts";

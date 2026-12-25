@@ -96,6 +96,8 @@ export function startEngine() {
   const contentAnswers: Answer[] = [];
   const operations: Body[] = [];
   const reversals: string[] = [];
+  // The log of a download, page by page; a download without one answers 404.
+  const logs = new Map<string, unknown[][]>();
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let onOperate: (body: Body) => Reply = (body) => replyJson(operation(body), 202);
@@ -151,7 +153,20 @@ export function startEngine() {
     return typeof answer === "number" ? problem(answer) : new Response("bytes", { status: 200, headers: { "content-type": "application/octet-stream" } });
   }
 
+  function log(url: URL, id: string): Response {
+    const held = logs.get(id);
+    if (held === undefined) {
+      return problem(404);
+    }
+    const at = Number(url.searchParams.get("cursor") ?? 0);
+    return json({ items: held[at] ?? [], next: at + 1 < held.length ? String(at + 1) : null });
+  }
+
   function meta(url: URL): Response | undefined {
+    const logged = /^\/api\/v1\/downloads\/(.+)\/log$/.exec(url.pathname)?.[1];
+    if (logged !== undefined) {
+      return log(url, logged);
+    }
     const file = /^\/api\/v1\/downloads\/(.+)\/content$/.exec(url.pathname)?.[1];
     if (file !== undefined) {
       return content(file);
@@ -238,6 +253,7 @@ export function startEngine() {
     contentAnswers,
     operations,
     reversals,
+    logs,
     operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
     reversing: (fn: (id: string) => Reply) => void (onReverse = fn),
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),

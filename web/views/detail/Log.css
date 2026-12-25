@@ -1,0 +1,9 @@
+.log-view { display: grid; gap: 14px; max-width: 932px; padding: 0 24px 48px; }
+.log-view > * { min-width: 0; }
+.log-why { margin: 0; color: var(--ink-2); line-height: 1.55; }
+.log-view .tag { white-space: normal; }
+.log-view .tag-bad { background: var(--bad-soft); color: var(--bad); }
+.log-ghost { display: block; height: 96px; border-radius: 6px; background: var(--track); }
+@media (max-width: 760px) {
+  .log-view { padding: 0 16px 40px; }
+}

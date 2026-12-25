@@ -1,5 +1,6 @@
 import { NavLink } from "react-router";
 import { useText, type Key } from "@xdownloader/design/i18n";
+import { Log } from "./Log.tsx";
 
 export const TABS = ["overview", "connections", "log", "preview", "torrent"] as const;
 export type Tab = (typeof TABS)[number];
@@ -7,7 +8,7 @@ export type Tab = (typeof TABS)[number];
 const LABELS: Record<Tab, Key> = {
   overview: "detail.tab.overview",
   connections: "detail.tab.connections",
-  log: "detail.tab.log",
+  log: "log.tab",
   preview: "detail.tab.preview",
   torrent: "detail.tab.torrent",
 };
@@ -29,7 +30,9 @@ export function Detail(p: { id: string; tab: string }) {
           </NavLink>
         ))}
       </nav>
-      <section role="tabpanel" data-tab={p.tab} />
+      <section role="tabpanel" data-tab={p.tab}>
+        {p.tab === "log" && <Log key={p.id} id={p.id} />}
+      </section>
     </main>
   );
 }

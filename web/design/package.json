@@ -8,6 +8,7 @@
     "./i18n": "./i18n/index.ts",
     "./kit": "./kit.tsx",
     "./Message": "./Message.tsx",
+    "./errors": "./errors/catalogue.ts",
     "./tokens.css": "./tokens.css"
   },
   "scripts": {
