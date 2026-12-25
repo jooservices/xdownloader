@@ -197,11 +197,11 @@ async fn a_high_priority_starts_before_the_place_and_never_pauses_a_running_down
     let low = add_with_priority(&engine, &queue, "fake://host/2.bin", -1).await;
     let high = add_with_priority(&engine, &queue, "fake://host/3.bin", 1).await;
     let ids = [first.clone(), normal.clone(), low, high.clone()];
-    assert_eq!(runs(&engine, &ids, 1).await, [first.clone()]);
+    assert_eq!(runs(&engine, &ids, 1).await, std::slice::from_ref(&first));
 
     assert_eq!(engine.wish(&first, "paused").await.0, 200);
     engine.until(&first, "paused").await;
-    assert_eq!(runs(&engine, &ids, 1).await, [high.clone()]);
+    assert_eq!(runs(&engine, &ids, 1).await, std::slice::from_ref(&high));
     assert_eq!(engine.wish(&high, "paused").await.0, 200);
     engine.until(&high, "paused").await;
     assert_eq!(runs(&engine, &ids, 1).await, [normal]);
