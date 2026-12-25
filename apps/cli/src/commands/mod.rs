@@ -42,10 +42,14 @@ static NOUNS: [&Noun; 10] = [
 
 /// The commands of this module for the command line, besides the words of XDWL-129.
 pub fn tree() -> Vec<Command> {
-    let nouns = NOUNS.iter().map(|noun| table::noun_command(noun));
+    let nouns = NOUNS
+        .iter()
+        .filter(|noun| noun.name != "queue")
+        .map(|noun| table::noun_command(noun));
     [show::command(), open::command(), watch::command()]
         .into_iter()
         .chain(nouns)
+        .chain(std::iter::once(queue::command()))
         .collect()
 }
 
@@ -56,17 +60,33 @@ pub enum Job {
     Add {
         link: String,
         to: Option<String>,
+        name: Option<String>,
         connections: Option<u16>,
+        no_questions: bool,
+        paused: bool,
+        when_done: Option<String>,
         wait: bool,
     },
+    Noun(NounJob),
     /// `xdl list [--json]`
-    List { json: bool },
+    List {
+        json: bool,
+    },
     /// `xdl pause <id>` (the wish is `paused`) and `xdl resume <id>` (`running`)
-    Change { id: String, wish: &'static str },
+    Change {
+        id: String,
+        wish: &'static str,
+    },
     /// `xdl remove <id> [--files=trash|delete]`
-    Remove { id: String, files: Option<String> },
+    Remove {
+        id: String,
+        files: Option<String>,
+    },
     /// `xdl show <id> [--part PART]`
-    Show { id: String, part: Option<String> },
+    Show {
+        id: String,
+        part: Option<String>,
+    },
     /// `xdl open <id> [--folder] [--accept-risk]`
     Open {
         id: String,
@@ -78,6 +98,12 @@ pub enum Job {
         kinds: Option<String>,
         after: Option<String>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NounJob {
+    /// `xdl queue start` unpauses the main queue.
+    StartQueue,
     /// `xdl <noun> <verb> ...`
     Verb { verb: &'static Verb, words: Words },
 }
@@ -99,7 +125,11 @@ impl Job {
             "add" => Self::Add {
                 link: text("link").expect("the link is required"),
                 to: text("to"),
+                name: text("name"),
                 connections: words.get_one::<u16>("connections").copied(),
+                no_questions: words.get_flag("no_questions"),
+                paused: words.get_flag("paused"),
+                when_done: text("when_done"),
                 wait: words.get_flag("wait"),
             },
             "list" => Self::List {
@@ -141,15 +171,18 @@ impl Job {
             .find(|noun| noun.name == name)
             .expect("a noun of the tree");
         let (word, rest) = words.subcommand().expect("a verb is required");
+        if noun.name == "queue" && word == "start" {
+            return Self::Noun(NounJob::StartQueue);
+        }
         let verb = noun
             .verbs
             .iter()
             .find(|verb| verb.name == word)
             .expect("a verb of the noun");
-        Self::Verb {
+        Self::Noun(NounJob::Verb {
             verb,
             words: table::read(rest),
-        }
+        })
     }
 }
 
@@ -167,9 +200,30 @@ pub async fn run(
         Job::Add {
             link,
             to,
+            name,
             connections,
+            no_questions,
+            paused,
+            when_done,
             wait,
-        } => downloads::add(client, (link, to, connections, wait), out, err).await,
+        } => {
+            downloads::add(
+                client,
+                downloads::Options {
+                    link,
+                    to,
+                    name,
+                    connections,
+                    no_questions,
+                    paused,
+                    when_done,
+                    wait,
+                },
+                out,
+                err,
+            )
+            .await
+        }
         Job::List { json } => downloads::list(client, json, out).await,
         Job::Change { id, wish } => downloads::change(client, &id, wish).await,
         Job::Remove { id, files } => downloads::remove(client, &id, files).await,
@@ -180,7 +234,14 @@ pub async fn run(
             accept_risk,
         } => open::run(client, &id, (folder, accept_risk)).await,
         Job::Watch { kinds, after } => watch::run(client, (kinds, after), out).await,
-        Job::Verb { verb, words } => table::run(client, verb, &words, out).await,
+        Job::Noun(job) => run_noun(client, job, out).await,
+    }
+}
+
+async fn run_noun(client: &Client, job: NounJob, out: &mut dyn Write) -> Result<(), CliError> {
+    match job {
+        NounJob::StartQueue => queue::start(client).await,
+        NounJob::Verb { verb, words } => table::run(client, verb, &words, out).await,
     }
 }
 
@@ -207,6 +268,18 @@ mod tests {
             Command::new("add")
                 .arg(Arg::new("link").required(true))
                 .arg(Arg::new("to").long("to"))
+                .arg(Arg::new("name").long("name"))
+                .arg(
+                    Arg::new("no_questions")
+                        .long("no-questions")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(Arg::new("paused").long("paused").action(ArgAction::SetTrue))
+                .arg(
+                    Arg::new("when_done")
+                        .long("when-done")
+                        .value_parser(["quit"]),
+                )
                 .arg(
                     Arg::new("connections")
                         .long("connections")
@@ -226,6 +299,10 @@ mod tests {
     #[test]
     fn the_words_of_xdwl_129_are_read() {
         assert_eq!(
+            job(&["xdl", "queue", "start"]),
+            Job::Noun(NounJob::StartQueue)
+        );
+        assert_eq!(
             job(&[
                 "xdl",
                 "add",
@@ -239,7 +316,11 @@ mod tests {
             Job::Add {
                 link: "http://a/b".into(),
                 to: Some("d".into()),
+                name: None,
                 connections: Some(4),
+                no_questions: false,
+                paused: false,
+                when_done: None,
                 wait: true
             }
         );
@@ -312,7 +393,7 @@ mod tests {
             ..Words::default()
         };
         let verb = &queue::NOUN.verbs[2];
-        assert_eq!(job(&line), Job::Verb { verb, words });
+        assert_eq!(job(&line), Job::Noun(NounJob::Verb { verb, words }));
         assert_eq!(
             (verb.name, verb.method, verb.path),
             ("change", "PATCH", "/queues/{id}")

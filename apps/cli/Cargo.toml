@@ -7,6 +7,14 @@ rust-version.workspace = true
 repository.workspace = true
 description = "The command line"
 
+[[bin]]
+name = "xdl"
+path = "src/main.rs"
+
+[[bin]]
+name = "idman"
+path = "src/main.rs"
+
 [dependencies]
 bytes = "1"
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
