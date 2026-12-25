@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use xd_core::control::Failure;
 use xd_core::files::{OnExisting, Place};
 
+use crate::trash::{Disk, move_to_bin};
 use crate::{DiskFiles, io_failure, os};
 
 /// How long a rename keeps trying while another program holds the file.
@@ -38,7 +39,7 @@ pub(super) fn publish(
 
 /// Moves a file to the recycle bin of the system.
 pub(super) fn recycle(path: &Path) -> Result<(), Failure> {
-    trash::delete(path).map_err(|_| Failure::new("disk.denied"))
+    move_to_bin(&Disk::of(path), path).map(|_| ())
 }
 
 fn next_free(files: &DiskFiles, to: &Place) -> Result<(Place, std::path::PathBuf), Failure> {
