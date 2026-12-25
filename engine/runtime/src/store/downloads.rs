@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 use xd_core::admission::Limits;
-use xd_core::control::{Event, Failure, Page, Query, Snapshot};
+use xd_core::control::{Event, Failure, Page, Query, Snapshot, State};
 use xd_core::resume::Mark;
 use xd_core::supervisor::Keep;
 use xd_store_kit::{Migration, Pool, append, migrate, prepare, stored_events};
@@ -15,7 +15,7 @@ use xd_store_kit::{StoreError as Error, Tx};
 use xd_test_kit::store_suite::{DownloadStore, StoreError};
 
 use super::page::{Key, build, place_key, token};
-use super::row::{COLUMNS, Raw, mark_of, mark_text};
+use super::row::{COLUMNS, Raw, mark_of, mark_text, state_of};
 
 const MIGRATIONS: [Migration; 3] = [
     Migration {
@@ -105,6 +105,24 @@ impl SqliteDownloads {
         mark: Option<&Mark>,
         events: &[Event],
     ) -> Result<(), Error> {
+        self.put_with(s, mark, events, |_, _| {}).await
+    }
+
+    /// Like [`Self::put_all`], plus `after`, which runs in the same transaction with the previous
+    /// stored state of the download.
+    ///
+    /// # Errors
+    /// The same as [`Self::put`]: then nothing was written.
+    pub(crate) async fn put_with<F>(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        events: &[Event],
+        after: F,
+    ) -> Result<(), Error>
+    where
+        F: FnOnce(&Tx<'_>, Option<State>) + Send + 'static,
+    {
         let row = Raw::of(s);
         let id = s.id.clone();
         let folded = xd_feature_library::fold(&format!("{} {}", s.name, s.request.site()));
@@ -112,6 +130,17 @@ impl SqliteDownloads {
         let events = events.to_vec();
         self.0
             .write(move |tx| {
+                let previous = tx
+                    .query_row(
+                        "SELECT state FROM core_download WHERE id = ?1",
+                        params![&id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    .and_then(state_of);
                 tx.execute(
                     &format!(
                         "INSERT OR REPLACE INTO core_download({COLUMNS}) VALUES ({})",
@@ -126,7 +155,9 @@ impl SqliteDownloads {
                 put_mark(tx, &id, mark.as_deref())?;
                 events
                     .iter()
-                    .try_for_each(|event| append(tx, event).map(drop))
+                    .try_for_each(|event| append(tx, event).map(drop))?;
+                after(tx, previous);
+                Ok(())
             })
             .await
     }
@@ -361,7 +392,7 @@ fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {
 }
 
 /// The failure the supervisor gets when the store refuses a step.
-fn failure_of(error: Error) -> Failure {
+pub(crate) fn failure_of(error: Error) -> Failure {
     Failure::new(error.code())
 }
 

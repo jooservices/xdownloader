@@ -4,6 +4,7 @@ mod content;
 mod contract;
 mod downloads;
 mod guarded;
+mod insight;
 mod local_auth;
 mod notifications;
 mod openings;

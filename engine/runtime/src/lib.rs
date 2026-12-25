@@ -2,6 +2,7 @@
 mod commands;
 mod daily;
 mod damaged;
+mod diary;
 mod direct;
 mod home;
 pub mod http;
@@ -428,6 +429,10 @@ pub async fn serve(
         log: log.clone(),
         clock: Arc::new(daily::system_clock),
     };
+    let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+    let insight = http::insight(&pool, cx.downloads.clone(), module_ids)
+        .await
+        .map_err(StartError::Store)?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);
@@ -440,6 +445,7 @@ pub async fn serve(
     let mut extra = vec![
         xd_feature_library::saved_filter_routes(),
         http::status_routes(status),
+        insight,
         live,
     ];
     let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
@@ -454,9 +460,7 @@ pub async fn serve(
     };
     engine.write(&options.home).map_err(StartError::Key)?;
     log.write("info", "engine started", &[("port", &port.to_string())]);
-    if options.open_browser {
-        report(&log, open_start(&*os, &access));
-    }
+    maybe_open_browser(options.open_browser, &log, &*os, &access);
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, service).with_graceful_shutdown(async move {
         stop.wait().await;
@@ -520,6 +524,12 @@ fn with_web(router: axum::Router, web_dir: Option<&Path>) -> axum::Router {
     match web_dir {
         Some(dir) => router.merge(http::assets(dir)),
         None => router,
+    }
+}
+
+fn maybe_open_browser(open: bool, log: &Log, os: &dyn Os, access: &http::Access) {
+    if open {
+        report(log, open_start(os, access));
     }
 }
 

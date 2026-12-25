@@ -34,6 +34,11 @@ pub(super) fn state_text(state: State) -> &'static str {
     name_of(&STATES, state)
 }
 
+/// The state for a text stored in the column `state`.
+pub(super) fn state_of(text: &str) -> Option<State> {
+    value_of(&STATES, text).ok()
+}
+
 /// The SQL that turns the column `state` into its place in the order of [`State`].
 pub(super) fn state_rank() -> String {
     let arms: String = STATES

@@ -13,6 +13,7 @@ use xd_core::supervisor::{Supervisor, Work};
 use xd_core::transition::Signal;
 use xd_store_kit::StoreError;
 
+use crate::diary::Diary;
 use crate::http::DEFAULT_ROOT;
 use crate::recover::recover;
 use crate::schedule::Scheduler;
@@ -23,16 +24,19 @@ use crate::store::SqliteDownloads;
 pub(crate) struct Commands {
     supervisor: Arc<Supervisor>,
     store: Arc<SqliteDownloads>,
+    diary: Arc<Diary>,
     events: Events,
     settings: Option<Arc<Settings>>,
 }
 
 impl Commands {
     pub(crate) fn new(store: Arc<SqliteDownloads>, work: Arc<dyn Work>, events: Events) -> Self {
-        let supervisor = Arc::new(Supervisor::by_caller(store.clone(), work, events.clone()));
+        let diary = Arc::new(Diary::new(store.clone()));
+        let supervisor = Arc::new(Supervisor::by_caller(diary.clone(), work, events.clone()));
         Self {
             supervisor,
             store,
+            diary,
             events,
             settings: None,
         }
@@ -87,7 +91,7 @@ fn not_ready() -> ControlError {
     denied("engine.not_ready")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX))
 }
@@ -180,7 +184,7 @@ impl Downloads for Commands {
             id: id.clone(),
             revision: snapshot.revision,
         };
-        let stored = self.store.put(&snapshot, None, Some(&event)).await;
+        let stored = self.diary.add(&snapshot, &event).await;
         stored.map_err(kept)?;
         self.remember(&snapshot.target.folder).await;
         let _ = self.events.0.send(event);
@@ -257,7 +261,8 @@ mod tests {
     /// Commands over a store in a temporary folder, with no module: nothing can be loaded.
     async fn commands(dir: &std::path::Path) -> (Commands, Arc<SqliteDownloads>) {
         let pool = xd_store_kit::open(&dir.join("engine.db")).await.unwrap();
-        let store = Arc::new(SqliteDownloads::open(pool).await.unwrap());
+        let store = Arc::new(SqliteDownloads::open(pool.clone()).await.unwrap());
+        xd_insight::prepare(&pool).await.unwrap();
         let files = Arc::new(DiskFiles::new(BTreeMap::new()));
         let registry = Arc::new(RwLock::new(Registry::default()));
         let work = Arc::new(crate::transfer::Transfer::new(
