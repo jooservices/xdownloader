@@ -1,7 +1,7 @@
 //! Which waiting downloads start now: limits per queue and per site.
-use crate::control::{Snapshot, State};
+use crate::control::{ControlError, Desired, Downloads, Query, Snapshot, State};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Limits of the queues. A queue or site without an entry has no limit of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,6 +110,85 @@ pub fn start(waiting: &[Snapshot], running: &[Snapshot], limits: &Limits) -> Vec
         }
     }
     ids
+}
+
+/// What the end of a file does to its queue. It comes from `Extras.stop_queue_after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// The queue goes on with the next file.
+    Continue,
+    /// The queue is paused: nothing new starts from it until the user resumes it.
+    StopQueue,
+}
+
+impl From<bool> for After {
+    fn from(stop_queue_after: bool) -> Self {
+        if stop_queue_after {
+            After::StopQueue
+        } else {
+            After::Continue
+        }
+    }
+}
+
+/// `Queue.paused` of a queue after one of its files finished: a marked file pauses it, and a queue
+/// that was paused stays paused.
+pub fn queue_paused(paused: bool, after: After) -> bool {
+    paused || after == After::StopQueue
+}
+
+/// Like [`start`], but nothing starts from a queue in `paused_queues`. Its running files still
+/// count against the limits.
+pub fn start_unless_paused(
+    waiting: &[Snapshot],
+    running: &[Snapshot],
+    limits: &Limits,
+    paused_queues: &BTreeSet<String>,
+) -> Vec<String> {
+    let open: Vec<Snapshot> = waiting
+        .iter()
+        .filter(|s| !paused_queues.contains(queue_of(s)))
+        .cloned()
+        .collect();
+    start(&open, running, limits)
+}
+
+/// Every download that matches the query, from all pages. The cursor `next` replaces `skip`.
+async fn every(downloads: &dyn Downloads, mut query: Query) -> Vec<Snapshot> {
+    let mut all = Vec::new();
+    loop {
+        let page = downloads.list(query.clone()).await;
+        all.extend(page.items);
+        let Some(next) = page.next else {
+            return all;
+        };
+        query.skip = 0;
+        query.after = Some(next);
+    }
+}
+
+/// Gives the wish `desired` to every download that matches `query` and answers once per id, in the
+/// order of the list. One that is gone, or refuses, does not stop the others.
+///
+/// `Paused` pauses everything, also what an urgent download paused (it is then the wish of the
+/// user). `Running` leaves alone what an urgent download paused (`paused_by` set): the urgent
+/// logic wakes it when the urgent one ends. Its answer is `Ok` and nothing is sent.
+pub async fn set_all(
+    downloads: &dyn Downloads,
+    query: Query,
+    desired: Desired,
+) -> Vec<(String, Result<(), ControlError>)> {
+    let mut results = Vec::new();
+    for s in every(downloads, query).await {
+        let leave = desired == Desired::Running && s.paused_by.is_some();
+        let result = if leave {
+            Ok(())
+        } else {
+            downloads.set(&s.id, desired, None).await
+        };
+        results.push((s.id, result));
+    }
+    results
 }
 
 #[cfg(test)]
@@ -310,5 +389,200 @@ mod tests {
             queue_of(&dl("a", Some("night"), "https://a.com/1")),
             "night"
         );
+    }
+
+    use crate::control::Page;
+    use std::sync::Mutex;
+
+    /// Ten-like list with pages of three; `gone` ids are removed after the list was read.
+    struct Fake {
+        items: Vec<Snapshot>,
+        gone: Vec<String>,
+        set: Mutex<Vec<(String, Desired)>>,
+        pages: Mutex<Vec<(Option<String>, u32)>>,
+    }
+    impl Fake {
+        fn new(items: Vec<Snapshot>, gone: &[&str]) -> Self {
+            Fake {
+                items,
+                gone: gone.iter().map(|s| (*s).to_owned()).collect(),
+                set: Mutex::default(),
+                pages: Mutex::default(),
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl Downloads for Fake {
+        async fn add(&self, _: crate::control::New) -> Result<String, ControlError> {
+            unreachable!()
+        }
+        async fn set(&self, id: &str, d: Desired, rev: Option<u64>) -> Result<(), ControlError> {
+            assert_eq!(rev, None);
+            if self.gone.iter().any(|g| g == id) {
+                return Err(ControlError::NotFound);
+            }
+            self.set.lock().unwrap().push((id.to_owned(), d));
+            Ok(())
+        }
+        async fn hold(&self, _: &str, _: crate::control::Failure) -> Result<(), ControlError> {
+            unreachable!()
+        }
+        async fn clear(&self, _: &str, _: &str) -> Result<(), ControlError> {
+            unreachable!()
+        }
+        async fn patch(
+            &self,
+            _: &str,
+            _: crate::control::Patch,
+            _: Option<u64>,
+        ) -> Result<(), ControlError> {
+            unreachable!()
+        }
+        async fn remove(
+            &self,
+            _: &str,
+            _: Option<crate::files::Removal>,
+            _: Option<u64>,
+        ) -> Result<(), ControlError> {
+            unreachable!()
+        }
+        async fn get(&self, _: &str) -> Option<Snapshot> {
+            unreachable!()
+        }
+        async fn list(&self, q: Query) -> Page {
+            self.pages.lock().unwrap().push((q.after.clone(), q.skip));
+            let from: usize = q.after.as_deref().map_or(0, |a| a.parse().unwrap());
+            let to = (from + 3).min(self.items.len());
+            Page {
+                items: self.items[from..to].to_vec(),
+                next: (to < self.items.len()).then(|| to.to_string()),
+            }
+        }
+    }
+    fn many(n: usize) -> Vec<Snapshot> {
+        (0..n)
+            .map(|i| dl(&format!("dl_{i}"), None, "https://a.com/f"))
+            .collect()
+    }
+    fn query_with_skip() -> Query {
+        Query {
+            skip: 5,
+            ..Query::default()
+        }
+    }
+
+    #[test]
+    fn ac1_a_marked_file_that_finishes_stops_the_queue_and_nothing_new_starts() {
+        let waiting = [
+            dl("2", None, "https://a.com/2"),
+            dl("3", None, "https://a.com/3"),
+        ];
+        let mut stopped = BTreeSet::new();
+        let finished = After::from(true);
+        assert_eq!(finished, After::StopQueue);
+        let paused = queue_paused(false, finished);
+        assert!(paused);
+        if paused {
+            stopped.insert(queue_of(&waiting[0]).to_owned());
+        }
+        let limits = limits(10, 3, 3);
+        assert_eq!(start(&waiting, &[], &limits), ["2", "3"]);
+        assert!(start_unless_paused(&waiting, &[], &limits, &stopped).is_empty());
+    }
+    #[test]
+    fn ac1_an_unmarked_file_leaves_the_queue_as_it_was() {
+        assert_eq!(After::from(false), After::Continue);
+        assert!(!queue_paused(false, After::Continue));
+        assert!(queue_paused(true, After::Continue));
+        assert!(queue_paused(true, After::StopQueue));
+    }
+    #[test]
+    fn ac1_only_the_stopped_queue_stops_and_its_running_files_still_count() {
+        let waiting = [
+            dl("m", None, "https://a.com/1"),
+            dl("o", Some("other"), "https://b.com/1"),
+        ];
+        let running = [dl("r", Some("other"), "https://c.com/1")];
+        let stopped: BTreeSet<String> = ["main".to_owned()].into();
+        let l = Limits {
+            total: 1,
+            ..Limits::default()
+        };
+        assert!(start_unless_paused(&waiting, &running, &l, &stopped).is_empty());
+        let l = Limits {
+            total: 2,
+            ..Limits::default()
+        };
+        assert_eq!(start_unless_paused(&waiting, &running, &l, &stopped), ["o"]);
+    }
+    #[tokio::test]
+    async fn ac2_one_removed_download_is_named_and_the_nine_others_pause() {
+        let fake = Fake::new(many(10), &["dl_4"]);
+        let results = set_all(&fake, Query::default(), Desired::Paused).await;
+        assert_eq!(results.len(), 10);
+        let bad: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].0, "dl_4");
+        assert_eq!(bad[0].1, Err(ControlError::NotFound));
+        let set = fake.set.lock().unwrap();
+        assert_eq!(set.len(), 9);
+        assert!(
+            set.iter()
+                .all(|(id, d)| id != "dl_4" && *d == Desired::Paused)
+        );
+    }
+    #[tokio::test]
+    async fn set_all_walks_every_page_with_the_cursor_and_no_skip() {
+        let fake = Fake::new(many(7), &[]);
+        let results = set_all(&fake, query_with_skip(), Desired::Paused).await;
+        let ids: Vec<_> = results.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["dl_0", "dl_1", "dl_2", "dl_3", "dl_4", "dl_5", "dl_6"]
+        );
+        assert!(results.iter().all(|(_, r)| r.is_ok()));
+        let pages = fake.pages.lock().unwrap();
+        assert_eq!(
+            *pages,
+            [
+                (None, 5),
+                (Some("3".to_owned()), 0),
+                (Some("6".to_owned()), 0)
+            ]
+        );
+    }
+    #[tokio::test]
+    async fn set_all_on_an_empty_list_answers_nothing() {
+        let fake = Fake::new(vec![], &[]);
+        assert!(
+            set_all(&fake, Query::default(), Desired::Paused)
+                .await
+                .is_empty()
+        );
+    }
+    #[tokio::test]
+    async fn resume_all_does_not_wake_what_an_urgent_download_paused() {
+        let mut items = many(3);
+        items[1].paused_by = Some("dl_urgent".into());
+        let fake = Fake::new(items, &[]);
+        let results = set_all(&fake, Query::default(), Desired::Running).await;
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|(_, r)| r.is_ok()));
+        let sent: Vec<String> = fake
+            .set
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|x| x.0.clone())
+            .collect();
+        assert_eq!(sent, ["dl_0", "dl_2"]);
+    }
+    #[tokio::test]
+    async fn pause_all_pauses_the_user_paused_and_the_urgent_paused_alike() {
+        let mut items = many(2);
+        items[1].paused_by = Some("dl_urgent".into());
+        let fake = Fake::new(items, &[]);
+        set_all(&fake, Query::default(), Desired::Paused).await;
+        assert_eq!(fake.set.lock().unwrap().len(), 2);
     }
 }
