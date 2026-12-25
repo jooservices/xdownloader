@@ -5102,6 +5102,7 @@ dependencies = [
  "utoipa-axum",
  "xd-api-kit",
  "xd-core",
+ "xd-feature-access",
  "xd-feature-library",
  "xd-lane-direct",
  "xd-net-kit",

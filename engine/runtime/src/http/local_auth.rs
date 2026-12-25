@@ -2,24 +2,25 @@
 //!
 //! A web page in the browser can reach 127.0.0.1, so a request is answered only when it names a
 //! local host, comes from no page or from a known one, and carries the key of this computer (as
-//! `Bearer`) or the cookie that a start code bought. The three checks come in this order; the answer
+//! `Bearer`) or the cookie that a start code bought, or the cookie of a person who signed in. The three checks come in this order; the answer
 //! to the first that fails is the answer to the request, and no route has run.
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::uri::Authority;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use tokio::time::Instant;
 use xd_api_kit::Problem;
+use xd_feature_access::Accounts;
 
 use super::start_code::{self, SESSION};
 
@@ -30,6 +31,8 @@ const KEY_BYTES: usize = 32;
 /// The cookie of a session holds 32 random bytes as well.
 const SESSION_BYTES: usize = 32;
 /// Routes that need no key. The host and the origin are still checked.
+/// The route that signs a person in; the module of access judges it, not the key.
+const SIGN_IN: &str = "/api/v1/sessions";
 const OPEN: [&str; 2] = ["/api/v1/health", start_code::PATH];
 /// What the `Host` of a request may name, without the port.
 const LOCAL_HOSTS: [&str; 3] = ["127.0.0.1", "[::1]", "localhost"];
@@ -63,6 +66,18 @@ pub struct Access {
     /// The owner opened the engine to other devices: any single `Host` is accepted, and an `Origin` must
     /// be the address that the request was sent to. The key or a session is still needed.
     others: bool,
+    /// The people who sign in with a name and a password; set once by [`Access::use_accounts`].
+    accounts: OnceLock<Arc<Accounts>>,
+    /// The engine is served over HTTPS: the cookies get `Secure`.
+    https: bool,
+}
+
+/// What the guard decided about a request that passed the host and the origin.
+enum Verdict {
+    /// The key, an open route or a start-code session: the route may run.
+    Open,
+    /// A name and a password, or the cookie of a signed-in person: the module of access judges.
+    Person(Arc<Accounts>),
 }
 
 // The key and the codes are secrets: only the port is shown.
@@ -85,7 +100,28 @@ impl Access {
             sessions: Mutex::new(Vec::new()),
             extensions: Vec::new(),
             others: false,
+            accounts: OnceLock::new(),
+            https: false,
         }
+    }
+
+    /// For an engine that is served over HTTPS: every cookie it sets gets `Secure`.
+    #[must_use]
+    pub const fn over_https(mut self) -> Self {
+        self.https = true;
+        self
+    }
+
+    /// Whether the cookies get `Secure`.
+    #[must_use]
+    pub const fn is_https(&self) -> bool {
+        self.https
+    }
+
+    /// Lets people sign in with a name and a password and opens the routes to their cookie. The
+    /// first call counts; it is true when this one did.
+    pub fn use_accounts(&self, accounts: Arc<Accounts>) -> bool {
+        self.accounts.set(accounts).is_ok()
     }
 
     /// For a staging run on an address that other devices can reach, which the owner allowed: the
@@ -113,7 +149,7 @@ impl Access {
     }
 
     /// The first failed check, as the answer to the request.
-    fn judge(&self, request: &Request) -> Result<(), Problem> {
+    fn judge(&self, request: &Request) -> Result<Verdict, Problem> {
         if !(self.known_host(request) && self.known_origin(request)) {
             return Err(Problem::new(StatusCode::FORBIDDEN, "access.origin"));
         }
@@ -122,7 +158,13 @@ impl Access {
             || self.has_key(headers)
             || self.has_session(headers)
         {
-            return Ok(());
+            return Ok(Verdict::Open);
+        }
+        let signing_in = request.method() == Method::POST && request.uri().path() == SIGN_IN;
+        if let Some(accounts) = self.accounts.get()
+            && (signing_in || cookies(headers).next().is_some())
+        {
+            return Ok(Verdict::Person(accounts.clone()));
         }
         Err(Problem::new(StatusCode::UNAUTHORIZED, "access.no_key"))
     }
@@ -337,7 +379,12 @@ fn is_local(host: &str) -> bool {
 /// before the route runs. `/api/v1/health` and the start route need no key.
 pub async fn guard(State(access): State<Arc<Access>>, request: Request, next: Next) -> Response {
     match access.judge(&request) {
-        Ok(()) => next.run(request).await,
+        Ok(Verdict::Open) => next.run(request).await,
+        Ok(Verdict::Person(accounts)) => {
+            // The module of access judges the cookie, or the sign-in, and puts the user and the role
+            // of the session into the request.
+            xd_feature_access::guard(State(accounts), request, next).await
+        }
         Err(problem) => problem.into_response(),
     }
 }
