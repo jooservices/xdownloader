@@ -19,7 +19,7 @@ function fileOf(probing: Probing): Probe | undefined {
   return probing.state === "ready" && stepOf(probing.probe) === "none" ? probing.probe : undefined;
 }
 
-function Lost() {
+export function Lost() {
   const t = useText();
   return (
     <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("connection.lost")}>
@@ -73,7 +73,7 @@ function LinkField(p: { link: string; ok: boolean; off: boolean; focus: boolean;
   );
 }
 
-function Failed(p: { code: string | undefined }) {
+export function Failed(p: { code: string | undefined }) {
   const t = useText();
   if (p.code === undefined) {
     return null;

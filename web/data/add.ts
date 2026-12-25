@@ -11,6 +11,7 @@ export type Probing =
   | { state: "loading" }
   | { state: "ready"; probe: Probe }
   | { state: "failed"; code: string };
+export type Opened = { kind: "opened" } | { kind: "failed"; code: string };
 export type Added = { kind: "added"; download: Download } | { kind: "failed"; code: string };
 
 export const WAIT_MS = 400;
@@ -89,3 +90,16 @@ async function tag(download: Download, tags: string[]): Promise<void> {
 
 export const useRoots = (): Root[] => useList(readRoots);
 export const useQueues = (): Queue[] => useList(readQueues);
+
+// Opens the file of an earlier download in a new tab: GET /downloads/{id}/content, no new download.
+export function useOpenExisting(): (id: string) => Promise<Opened> {
+  return useCallback(async (id) => {
+    try {
+      const reply = await api.GET("/downloads/{id}/content", { params: { path: { id } }, parseAs: "blob", fetch: viaGlobal });
+      globalThis.open(URL.createObjectURL(reply.data as Blob), "_blank", "noopener");
+      return { kind: "opened" };
+    } catch (error) {
+      return { kind: "failed", code: codeOf(error) };
+    }
+  }, []);
+}
