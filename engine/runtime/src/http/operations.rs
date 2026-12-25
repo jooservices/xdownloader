@@ -182,8 +182,8 @@ fn now_ms() -> i64 {
     START.0 + passed
 }
 
-/// `op_` and 26 characters.
-fn new_id() -> String {
+/// The prefix and 26 characters.
+pub(super) fn new_id(prefix: &str) -> String {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     let mut random = [0_u8; 26];
     getrandom::fill(&mut random).expect("the system gives random bytes");
@@ -191,7 +191,7 @@ fn new_id() -> String {
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(byte & 31)]))
         .collect();
-    format!("op_{letters}")
+    format!("{prefix}{letters}")
 }
 
 fn problem_json(problem: &Problem, request_id: &str) -> Value {
@@ -373,7 +373,7 @@ fn outcome(id: String, done: Result<(), Problem>, request: &str) -> Outcome {
 }
 
 async fn execute(input: OperationInput, downloads: &dyn Downloads) -> Ended {
-    let id = new_id();
+    let id = new_id("op_");
     let (mut results, mut undo) = (Vec::new(), Vec::new());
     for (place, item) in work_of(input.target, downloads)
         .await
@@ -417,7 +417,7 @@ async fn take_back(undo: Undo, place: usize, downloads: &dyn Downloads) -> Done 
 
 /// The operation that undoes another; it cannot be undone itself.
 async fn reversed(undone: Undone, downloads: &dyn Downloads) -> Ended {
-    let id = new_id();
+    let id = new_id("op_");
     let mut results = Vec::new();
     for (place, undo) in undone.items.into_iter().enumerate() {
         let (item_id, done) = take_back(undo, place, downloads).await;

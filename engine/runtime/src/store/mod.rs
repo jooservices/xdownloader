@@ -4,3 +4,4 @@ mod page;
 mod row;
 
 pub use downloads::SqliteDownloads;
+pub(crate) use page::{MAIN, UNPLACED};

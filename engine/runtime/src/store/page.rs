@@ -13,6 +13,10 @@ use super::row::{COLUMNS, damaged, state_rank, state_text};
 
 const FIRST_PAGE: u16 = 100;
 const MOST: u16 = 500;
+/// The id of the main queue; a download without a queue is in it.
+pub(crate) const MAIN: &str = "main";
+/// Added to the priority of a download that has no place yet, so it comes after the placed ones.
+pub(crate) const UNPLACED: i64 = 1_000_000;
 
 /// The value an entry is ordered by; a name is text, everything else a number.
 #[derive(Serialize, Deserialize)]
@@ -62,8 +66,17 @@ fn key_sql(sort: Sort) -> String {
             format!("COALESCE(size, {unknown})")
         }
         SortBy::State => state_rank(),
-        SortBy::Place => "priority".into(),
+        SortBy::Place => place_key(),
     }
+}
+
+/// The place a user gave in the queue of the download; a download without one comes after every
+/// placed one, in the order of its priority.
+fn place_key() -> String {
+    format!(
+        "COALESCE((SELECT place FROM core_queue_place WHERE download_id = core_download.id \
+         AND queue = COALESCE(core_download.queue, '{MAIN}')), {UNPLACED} + priority)"
+    )
 }
 
 fn like(text: &str) -> String {
@@ -142,7 +155,7 @@ impl Conditions {
     fn of(query: &Query) -> Self {
         let mut found = Self::default();
         found.equal("owner", query.owner.as_ref());
-        found.equal("queue", query.queue.as_ref());
+        found.equal(&format!("COALESCE(queue, '{MAIN}')"), query.queue.as_ref());
         found.equal("group_id", query.group.as_ref());
         if !query.states.is_empty() {
             let marks = vec!["?"; query.states.len()].join(", ");
