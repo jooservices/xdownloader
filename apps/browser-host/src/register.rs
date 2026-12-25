@@ -1,7 +1,8 @@
 //! Tells the browsers where the host is. Windows: a registry key below
 //! `HKCU\Software\<browser>\NativeMessagingHosts` that names a manifest in the home folder of the
-//! engine; macOS and Linux: a manifest in the folder of each browser. Chrome, Chromium and Edge
-//! allow only the ids that are given; Firefox allows only the id of our extension.
+//! engine; macOS and Linux: a manifest in the folder of each browser. On Linux that includes the
+//! folders Snap and Flatpak can read. Chrome, Chromium and Edge allow only the ids that are given;
+//! Firefox allows only the id of our extension.
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,8 +18,7 @@ pub const FIREFOX_ID: &str = "xdownloader@joos.vn";
 
 struct Browser {
     name: &'static str,
-    /// The folder of the manifest below the folder of the user.
-    linux: &'static str,
+    /// The folder of the manifest below the folder of the user, on macOS.
     mac: &'static str,
     /// The registry key below `HKCU`.
     windows: &'static str,
@@ -28,28 +28,24 @@ struct Browser {
 const BROWSERS: [Browser; 4] = [
     Browser {
         name: "chrome",
-        linux: ".config/google-chrome/NativeMessagingHosts",
         mac: "Library/Application Support/Google/Chrome/NativeMessagingHosts",
         windows: "Software\\Google\\Chrome\\NativeMessagingHosts",
         chromium: true,
     },
     Browser {
         name: "chromium",
-        linux: ".config/chromium/NativeMessagingHosts",
         mac: "Library/Application Support/Chromium/NativeMessagingHosts",
         windows: "Software\\Chromium\\NativeMessagingHosts",
         chromium: true,
     },
     Browser {
         name: "edge",
-        linux: ".config/microsoft-edge/NativeMessagingHosts",
         mac: "Library/Application Support/Microsoft Edge/NativeMessagingHosts",
         windows: "Software\\Microsoft\\Edge\\NativeMessagingHosts",
         chromium: true,
     },
     Browser {
         name: "firefox",
-        linux: ".mozilla/native-messaging-hosts",
         mac: "Library/Application Support/Mozilla/NativeMessagingHosts",
         windows: "Software\\Mozilla\\NativeMessagingHosts",
         chromium: false,
@@ -84,46 +80,65 @@ fn manifest(exe: &Path, browser: &Browser, ids: &[String]) -> Value {
     value
 }
 
-fn entry(
-    host: Host,
-    user: &Path,
-    home: &Path,
-    exe: &Path,
-    browser: &Browser,
-    ids: &[String],
-) -> Entry {
-    let value = manifest(exe, browser, ids);
-    match host {
-        Host::Linux => Entry {
-            manifest: user.join(browser.linux).join(format!("{NAME}.json")),
-            value,
-            registry: None,
-        },
-        Host::Mac => Entry {
-            manifest: user.join(browser.mac).join(format!("{NAME}.json")),
-            value,
-            registry: None,
-        },
-        Host::Windows => Entry {
-            manifest: home
-                .join("native-messaging")
-                .join(format!("{}.json", browser.name)),
-            value,
-            registry: Some(format!("HKCU\\{}\\{NAME}", browser.windows)),
-        },
+fn wanted(browser: &Browser, ids: &[String]) -> bool {
+    !browser.chromium || !ids.is_empty()
+}
+
+fn file_entry(folder: &Path, exe: &Path, browser: &Browser, ids: &[String]) -> Entry {
+    Entry {
+        manifest: folder.join(format!("{NAME}.json")),
+        value: manifest(exe, browser, ids),
+        registry: None,
+    }
+}
+
+/// One manifest per folder. A name that is not a browser we know is skipped.
+fn listed(dirs: Vec<(String, PathBuf)>, exe: &Path, ids: &[String]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for (name, folder) in dirs {
+        let Some(browser) = BROWSERS.iter().find(|browser| browser.name == name) else {
+            continue;
+        };
+        if !wanted(browser, ids) {
+            continue;
+        }
+        entries.push(file_entry(&folder, exe, browser, ids));
+    }
+    entries
+}
+
+fn mac_dirs(user: &Path) -> Vec<(String, PathBuf)> {
+    BROWSERS
+        .iter()
+        .map(|browser| (browser.name.to_owned(), user.join(browser.mac)))
+        .collect()
+}
+
+fn windows_entry(home: &Path, exe: &Path, browser: &Browser, ids: &[String]) -> Entry {
+    Entry {
+        manifest: home
+            .join("native-messaging")
+            .join(format!("{}.json", browser.name)),
+        value: manifest(exe, browser, ids),
+        registry: Some(format!("HKCU\\{}\\{NAME}", browser.windows)),
     }
 }
 
 /// Every registration to make. A browser of the Chrome family without an id is left out: nobody
-/// would be allowed.
+/// would be allowed. On Linux the ordinary folders are always written. A Snap or Flatpak folder
+/// is written only when that sandbox is already installed.
 #[must_use]
 pub fn plan(host: Host, env: Env<'_>, home: &Path, exe: &Path, ids: &[String]) -> Vec<Entry> {
     let user = user_home(host, env);
-    BROWSERS
-        .iter()
-        .filter(|browser| !browser.chromium || !ids.is_empty())
-        .map(|browser| entry(host, &user, home, exe, browser, ids))
-        .collect()
+    match host {
+        Host::Linux => listed(crate::install::writable_dirs(&user), exe, ids),
+        Host::Mac => listed(mac_dirs(&user), exe, ids),
+        Host::Windows => BROWSERS
+            .iter()
+            .filter(|browser| wanted(browser, ids))
+            .map(|browser| windows_entry(home, exe, browser, ids))
+            .collect(),
+    }
 }
 
 /// An id of an extension of the Chrome family: 32 letters from `a` to `p`.
@@ -220,6 +235,80 @@ mod tests {
         );
     }
 
+    fn home_of(place: &Path) -> impl Fn(&str) -> Option<String> {
+        let text = place.to_string_lossy().into_owned();
+        move |name| (name == "HOME" || name == "USERPROFILE").then(|| text.clone())
+    }
+
+    #[test]
+    fn a_home_without_a_sandbox_gets_only_ordinary_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = home_of(dir.path());
+        let linux = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert_eq!(linux.len(), 4);
+        apply(&linux).unwrap();
+        assert!(!dir.path().join("snap").exists());
+        assert!(!dir.path().join(".var").exists());
+    }
+
+    #[test]
+    fn linux_also_registers_snap_and_flatpak() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("snap/firefox")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".var/app/org.mozilla.firefox")).unwrap();
+        let at = home_of(dir.path());
+        let linux = plan(
+            Host::Linux,
+            &at,
+            Path::new("/h"),
+            Path::new("/bin/xdownloader-host"),
+            &ids(),
+        );
+        assert_eq!(linux.len(), 6);
+        assert!(linux.iter().any(|item| {
+            show(&item.manifest).ends_with(
+                "snap/firefox/common/.mozilla/native-messaging-hosts/com.jooservices.xdownloader.json",
+            )
+        }));
+        assert!(
+            linux
+                .iter()
+                .any(|item| show(&item.manifest).contains("/.var/app/org.mozilla.firefox/"))
+        );
+        assert!(
+            linux
+                .iter()
+                .all(|item| !show(&item.manifest).contains("snap/chromium"))
+        );
+        apply(&linux).unwrap();
+        assert!(
+            dir.path()
+                .join("snap/firefox/common/.mozilla/native-messaging-hosts")
+                .join("com.jooservices.xdownloader.json")
+                .is_file()
+        );
+        assert!(!dir.path().join("snap/chromium").exists());
+    }
+
+    #[test]
+    fn chromium_snap_is_written_only_when_current_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("snap/chromium")).unwrap();
+        let at = home_of(dir.path());
+        let without = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert!(
+            without
+                .iter()
+                .all(|item| !show(&item.manifest).contains("snap/chromium"))
+        );
+        std::fs::create_dir_all(dir.path().join("snap/chromium/current")).unwrap();
+        let with = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert!(
+            with.iter()
+                .any(|item| show(&item.manifest).contains("snap/chromium/current/"))
+        );
+    }
+
     #[test]
     fn windows_gets_keys_that_name_manifests_in_the_home_folder() {
         let exe = Path::new("C:\\p\\xdownloader-host.exe");
@@ -238,6 +327,10 @@ mod tests {
     fn without_an_id_only_firefox_is_registered() {
         let only = plan(Host::Linux, &env, Path::new("/h"), Path::new("/x"), &[]);
         assert_eq!(only.len(), 1);
+        assert!(
+            only.iter()
+                .all(|item| show(&item.manifest).contains("mozilla"))
+        );
         assert!(show(&only[0].manifest).contains(".mozilla"));
     }
 
@@ -301,6 +394,18 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert!(dir.path().join(".mozilla/native-messaging-hosts").is_dir());
+        assert!(!dir.path().join("snap").exists());
+        assert!(!dir.path().join(".var").exists());
+    }
+
+    #[test]
+    fn an_unknown_browser_is_skipped() {
+        let entries = listed(
+            vec![("no-such".into(), PathBuf::from("/x"))],
+            Path::new("/bin/host"),
+            &ids(),
+        );
+        assert!(entries.is_empty());
     }
 
     #[cfg(not(windows))]
