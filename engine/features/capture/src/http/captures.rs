@@ -1,0 +1,135 @@
+//! `/captures`: the clicks of the browser that the engine is asked to take.
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes};
+
+use crate::app::captures::{Dropped, Offer, drop_capture, look, offer};
+use crate::domain::capture::Capture;
+use crate::domain::input::{CaptureInput, key_of};
+
+fn missing() -> Problem {
+    Problem::new(StatusCode::NOT_FOUND, "capture.missing")
+}
+
+/// The API file knows one refusal for a click that is not taken: 403 with the reason.
+fn invalid(field: &str) -> Problem {
+    Problem::new(StatusCode::FORBIDDEN, "capture.refused")
+        .with("reason", "link.invalid")
+        .with("field", field)
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+impl From<Offer> for Problem {
+    fn from(error: Offer) -> Self {
+        match error {
+            Offer::Refused(reason) => {
+                Self::new(StatusCode::FORBIDDEN, "capture.refused").with("reason", reason)
+            }
+            Offer::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<Dropped> for Problem {
+    fn from(error: Dropped) -> Self {
+        match error {
+            Dropped::Confirmed => Self::new(StatusCode::CONFLICT, "capture.confirmed"),
+            Dropped::Store(error) => error.into(),
+        }
+    }
+}
+
+/// Takes the click and makes a download of it. The same `Idempotency-Key` within 3 seconds is the
+/// same capture; without a key the engine makes it from method, link and body.
+#[utoipa::path(
+    post,
+    path = "/captures",
+    params(("Idempotency-Key" = Option<String>, Header)),
+    request_body = CaptureInput,
+    responses(
+        (status = 201, description = "Created", body = Capture),
+        (status = 403, description = "capture.refused {reason}", body = Problem),
+    )
+)]
+pub(crate) async fn post(
+    State(api): State<ApiState>,
+    actor: Actor,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Capture>), Problem> {
+    let input: CaptureInput = serde_json::from_slice(&body).map_err(|_| invalid("body"))?;
+    let new = input.into_new(&actor.user).map_err(invalid)?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map_or_else(|| key_of(&new.request), str::to_owned);
+    let made = offer(&api.pool, api.downloads.as_ref(), &key, new, now()).await?;
+    Ok((StatusCode::CREATED, Json(made)))
+}
+
+/// One capture and how far it is.
+#[utoipa::path(
+    get,
+    path = "/captures/{id}",
+    params(("id" = String, Path)),
+    responses(
+        (status = 200, description = "Done", body = Capture),
+        (status = 404, description = "capture.missing", body = Problem),
+    )
+)]
+pub(crate) async fn get(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Capture>, Problem> {
+    let found = look(&api.pool, api.downloads.as_ref(), &id).await?;
+    found.map(Json).ok_or_else(missing)
+}
+
+/// Drops a capture before its data is on the disk: the engine forgets it and the browser goes on.
+/// An unknown capture is dropped already.
+#[utoipa::path(
+    delete,
+    path = "/captures/{id}",
+    params(("id" = String, Path)),
+    responses(
+        (status = 204, description = "Done"),
+        (status = 409, description = "capture.confirmed", body = Problem),
+    )
+)]
+pub(crate) async fn delete(
+    State(api): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Problem> {
+    drop_capture(&api.pool, api.downloads.as_ref(), &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The routes of this part: a viewer reads, a member offers and drops.
+pub fn routes() -> Guarded {
+    let router = OpenApiRouter::new()
+        .routes(routes!(post))
+        .routes(routes!(get, delete));
+    Guarded {
+        routes: Routes {
+            module: "capture",
+            router,
+        },
+        needs: BTreeMap::from([
+            ((Method::POST, "/captures"), Role::Member),
+            ((Method::GET, "/captures/{id}"), Role::Viewer),
+            ((Method::DELETE, "/captures/{id}"), Role::Member),
+        ]),
+    }
+}
