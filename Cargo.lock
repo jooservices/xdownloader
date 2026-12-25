@@ -4950,6 +4950,7 @@ dependencies = [
  "xd-net-kit",
  "xd-platform-files",
  "xd-store-kit",
+ "xd-test-kit",
 ]
 
 [[package]]
