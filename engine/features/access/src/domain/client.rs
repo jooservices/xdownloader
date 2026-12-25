@@ -205,22 +205,30 @@ mod tests {
     }
 
     #[test]
-    fn stored_texts_are_read_and_an_unknown_one_is_the_weakest() {
+    fn stored_kinds_are_read_and_an_unknown_one_is_an_app() {
         for kind in [Kind::Extension, Kind::Cli, Kind::App, Kind::Mcp] {
             assert_eq!(Kind::read(kind.text()), kind);
         }
+        assert_eq!(Kind::read("x"), Kind::App);
+    }
+
+    #[test]
+    fn stored_scopes_are_read_and_an_unknown_one_is_the_narrowest() {
         for scope in [Scope::All, Scope::AddOnly, Scope::ReadOnly] {
             assert_eq!(Scope::read(scope.text()), scope);
         }
+        assert_eq!(Scope::read("x"), Scope::ReadOnly);
+    }
+
+    #[test]
+    fn stored_roles_are_read_and_an_unknown_one_is_the_weakest() {
         for role in [RoleName::Admin, RoleName::Member, RoleName::Viewer] {
             assert_eq!(RoleName::read(role.text()), role);
         }
+        assert_eq!(RoleName::read("x"), RoleName::Viewer);
         assert_eq!(RoleName::Admin.role(), Role::Admin);
         assert_eq!(RoleName::Member.role(), Role::Member);
         assert_eq!(RoleName::Viewer.role(), Role::Viewer);
-        assert_eq!(Kind::read("x"), Kind::App);
-        assert_eq!(Scope::read("x"), Scope::ReadOnly);
-        assert_eq!(RoleName::read("x"), RoleName::Viewer);
     }
 
     #[test]
