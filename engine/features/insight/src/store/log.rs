@@ -68,6 +68,25 @@ pub async fn note(
     note_at(pool, download, code, values, now()).await
 }
 
+fn hidden_json(values: &[(&str, String)]) -> String {
+    let hidden: BTreeMap<&str, String> = values.iter().map(|(k, v)| (*k, hide::text(v))).collect();
+    serde_json::json!(hidden).to_string()
+}
+
+/// Writes one entry of the diary inside an open transaction. Links in `values` are hidden.
+///
+/// # Errors
+/// The error of the store.
+pub fn note_in(
+    tx: &Connection,
+    download: &str,
+    code: &str,
+    values: &[(&str, String)],
+) -> Result<(), StoreError> {
+    let json = hidden_json(values);
+    write(tx, download, (code, &json), now())
+}
+
 /// Like [`note`] with the time of the entry in milliseconds.
 ///
 /// # Errors
@@ -79,8 +98,7 @@ pub async fn note_at(
     values: &[(&str, String)],
     at: i64,
 ) -> Result<(), StoreError> {
-    let hidden: BTreeMap<&str, String> = values.iter().map(|(k, v)| (*k, hide::text(v))).collect();
-    let json = serde_json::json!(hidden).to_string();
+    let json = hidden_json(values);
     let (download, code) = (download.to_owned(), code.to_owned());
     pool.write(move |tx| write(tx, &download, (&code, &json), at))
         .await

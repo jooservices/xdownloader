@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Schema, Type};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes, may};
@@ -14,8 +15,15 @@ use crate::store::log::{Entry, read};
 
 /// The query of the route.
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 struct Cursor {
     cursor: Option<String>,
+}
+
+fn nullable_string() -> Schema {
+    let value = ObjectBuilder::new().schema_type(Type::String);
+    let null = ObjectBuilder::new().schema_type(Type::Null);
+    Schema::OneOf(OneOfBuilder::new().item(value).item(null).build())
 }
 
 /// One line of the diary.
@@ -37,6 +45,7 @@ pub struct LogBody {
     /// The entries, oldest first.
     pub items: Vec<LogEntry>,
     /// The cursor of the next page, `null` at the end.
+    #[schema(schema_with = nullable_string)]
     pub next: Option<String>,
 }
 

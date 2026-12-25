@@ -169,7 +169,7 @@ async fn check(
 ///
 /// # Panics
 /// With `<METHOD> <path> has no role` when a route has no entry in `needs`.
-pub(crate) fn guard(all: Vec<Guarded>) -> Vec<Routes> {
+pub fn guard(all: Vec<Guarded>) -> Vec<Routes> {
     all.into_iter()
         .map(|Guarded { routes, needs }| {
             let mut table = BTreeMap::new();
