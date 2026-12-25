@@ -37,7 +37,7 @@ describe('job', () => {
   it('starts the app with the sample data on the given port', () => {
     assert.equal(
       appCommand(4321),
-      'npm run dev -w @xdownloader/app-web -- --sample --host 127.0.0.1 --port 4321 --strictPort',
+      'npm run dev -w @xdownloader/app-web -- --mode sample --host 127.0.0.1 --port 4321 --strictPort',
     );
   });
 

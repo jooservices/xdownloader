@@ -1,0 +1,217 @@
+import { ACCENTS, type Download, type Module, type Preferences, type Progress, type Queue } from "@xdownloader/data";
+
+type State = "running" | "queued" | "paused" | "done" | "failed" | "held";
+type Problem = "link_expired" | "refused" | "disk_full";
+type QueueName = "Chính" | "Ban đêm";
+type Row = [string, string, string, Download["kind"], number, State, number, number, number, QueueName, Problem?];
+
+const MB = 1024 ** 2;
+const GB = 1024 ** 3;
+const ROOT_ID = "root-sample";
+const QUEUE_IDS: Record<QueueName, string> = { "Chính": "main", "Ban đêm": "night" };
+const rows: Row[] = [
+  ["ubuntu-24.04.3-desktop-amd64.iso", "releases.ubuntu.com", "Phần mềm", "program", 5.9 * GB, "running", 0.62, 41.8, 3, "Chính"],
+  ["Big Buck Bunny 2160p 60fps.mp4", "download.blender.org", "Video", "video", 642 * MB, "running", 0.34, 18.2, 2, "Chính"],
+  ["blender-5.0.1-windows-x64.msi", "mirror.clarkson.edu", "Phần mềm", "program", 378 * MB, "running", 0.88, 16.4, 1, "Chính"],
+  ["Ảnh cưới Đà Lạt – bản gốc (phần 2).zip", "drive.google.com", "Nén", "archive", 3.1 * GB, "failed", 0.71, 0, 1, "Chính", "link_expired"],
+  ["vlc-3.0.21-win64.exe", "get.videolan.org", "Phần mềm", "program", 44 * MB, "held", 0, 0, 1, "Chính"],
+  ["Bài giảng Giải tích 1 – Tuần 07.mp4", "lms.hust.edu.vn", "Video", "video", 812 * MB, "queued", 0, 0, 1, "Ban đêm"],
+  ["debian-13.2.0-amd64-DVD-1.iso", "cdimage.debian.org", "Phần mềm", "program", 3.9 * GB, "queued", 0, 0, 1, "Ban đêm"],
+  ["Dữ liệu dân số Việt Nam 2019.xlsx", "gso.gov.vn", "Tài liệu", "document", 12.4 * MB, "paused", 0.45, 0, 4, "Chính"],
+  ["Nocturne in E-flat major, Op. 9 No. 2.flac", "musopen.org", "Nhạc", "audio", 38 * MB, "done", 1, 0, 4, "Chính"],
+  ["libreoffice-25.8.3-huong-dan-su-dung.pdf", "documentation.libreoffice.org", "Tài liệu", "document", 21 * MB, "done", 1, 0, 4, "Chính"],
+  ["sintel-4k-master-frames-00001-21312.tar", "media.xiph.org", "Nén", "archive", 81 * GB, "failed", 0.12, 0, 3, "Ban đêm", "disk_full"],
+  ["OBS-Studio-32.0.2-Windows-x64-Installer.exe", "github.com", "Phần mềm", "program", 151 * MB, "done", 1, 0, 1, "Chính"],
+  ["node-v24.11.0-x64.msi", "nodejs.org", "Phần mềm", "program", 31 * MB, "done", 1, 0, 1, "Chính"],
+  ["Tears of Steel 1080p.mkv", "media.xiph.org", "Video", "video", 738 * MB, "done", 1, 0, 2, "Chính"],
+  ["bao-cao-thuong-nien-2025.pdf", "intranet.congty.vn", "Tài liệu", "document", 8.7 * MB, "failed", 0, 0, 1, "Chính", "refused"],
+];
+
+function random(seed: number): () => number {
+  let state = seed;
+  return () => ((state = (state * 16807) % 2147483647) - 1) / 2147483646;
+}
+
+function received(size: number, share: number, count: number, seed: number): number {
+  const draw = random(seed);
+  let total = 0;
+  for (let i = 0; i < count; i += 1) {
+    const start = Math.round((size / count) * i);
+    const end = Math.round((size / count) * (i + 1));
+    const fraction = Math.min(1, Math.max(0, share + (draw() - 0.5) * 0.7));
+    total += Math.round((end - start) * fraction);
+  }
+  return total;
+}
+
+function failure(problem: Problem | undefined): Download["failure"] {
+  if (problem === undefined) return null;
+  return problem === "disk_full"
+    ? { code: "disk.full", values: { missing_bytes: "71300000000" } }
+    : { code: "source.refused", values: {} };
+}
+
+function stateOf(state: State): Download["state"] {
+  return state === "done" ? "completed" : state;
+}
+
+function makeDownload(row: Row, index: number): Download {
+  const [name, site, folder, kind, rawSize, sourceState, share, , connections, queue, problem] = row;
+  const size = Math.round(rawSize);
+  const state = stateOf(sourceState);
+  const added = Date.UTC(2026, 11, 22, 20 - index);
+  return {
+    id: "dl_" + String(index),
+    name,
+    site,
+    url: "https://" + site + "/" + encodeURIComponent(name),
+    target: { root: ROOT_ID, folder, name: null },
+    kind,
+    state,
+    desired_state: state === "paused" ? "paused" : "running",
+    hold: state === "held" ? { code: "gate.denied", values: {} } : null,
+    paused_by: state === "paused" ? "user" : null,
+    done: share >= 1 ? size : received(size, share, connections, index + 11),
+    size,
+    plan: { connections, bytes_per_sec: null, queue: QUEUE_IDS[queue], priority: 0 },
+    failure: failure(problem),
+    extras: { lane: null, proxy: null, credential: null, headers: [], checksum: null, in_order: false, browser_like: true, start_at: null, stop_queue_after: false, node: null, when_done: "nothing" },
+    resumable: true,
+    verified: state === "completed" && index % 2 === 0 ? "matched" : "unchecked",
+    scan: "unchecked",
+    presence: "here",
+    tags: [],
+    note: "",
+    page_url: null,
+    group: null,
+    owner: "local-user",
+    by: "sample",
+    added_at: new Date(added).toISOString(),
+    finished_at: state === "completed" ? new Date(added + 60_000).toISOString() : null,
+    revision: 1,
+  };
+}
+
+const sampleEntries = rows.map((row, index) => ({ row, download: makeDownload(row, index) }));
+export const sampleDownloads: Download[] = sampleEntries.map((entry) => entry.download);
+
+export const sampleProgress: Progress[] = sampleEntries.flatMap(({ row, download }) => {
+  const [, , , , rawSize, sourceState, , speedMb] = row;
+  const speed = speedMb * MB;
+  const size = Math.round(rawSize);
+  return sourceState === "done" ? [] : [{ id: download.id, done: download.done, size, bytes_per_sec: speed, left_seconds: speed === 0 ? null : Math.round((size - download.done) / speed) }];
+});
+
+const preferences: Preferences = {
+  language: "vi",
+  theme: "system",
+  accent: ACCENTS[0] as Preferences["accent"],
+  text_size: "normal",
+  speed_unit: "MB/s",
+  mode: "full",
+  columns: ["name", "progress", "size", "speed", "left", "added", "site"],
+  toolbar: ["add", "pause_all", "resume_all", "stop_after", "schedule"],
+  sound: false,
+  ask_before_adding: true,
+  notify_when_done: true,
+  ask_before_removing: true,
+};
+
+const settings: Record<string, Record<string, unknown>> = {
+  core: { connections_per_file: null, bytes_per_sec: null, speed_presets: [1_000_000, 5_000_000, null], tries: 10, longest_pause_seconds: 30, replace_slow: true, slow_file_yields: true, check_joint: true, default_root: ROOT_ID, on_existing: "ask", keep_server_date: true, partial_suffix: ".dang-tai", http2: true, http3: false, browser_like: true },
+  library: { checksum: true, scan: "off", signature: true, extract: false },
+  torrent: { open_port: true },
+};
+
+function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set("Content-Type", responseHeaders.get("Content-Type") ?? "application/json");
+  return new Response(JSON.stringify(body), { status, headers: responseHeaders });
+}
+
+function settingsReply(id: string): Response {
+  const value = settings[id];
+  if (value === undefined) return apiProblem("module.missing", 404);
+  return json({ schema: {}, value }, 200, { ETag: '"sample-1"' });
+}
+
+function detailReply(id: string): Response {
+  const item = sampleDownloads.find((download) => download.id === id);
+  return item === undefined ? apiProblem("download.missing", 404) : json(item);
+}
+
+function logReply(id: string): Response {
+  const item = sampleDownloads.find((download) => download.id === id);
+  const items = item?.failure ? [{ at: item.added_at, count: 1, code: item.failure.code, values: item.failure.values }] : [];
+  return json({ items, next: null });
+}
+
+function streamReply(): Response {
+  const content = "event: progress\ndata: " + JSON.stringify(sampleProgress) + "\n\n";
+  const stream = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode(content)) });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+function countState(state: Download["state"]): number {
+  return sampleDownloads.filter((download) => download.state === state).length;
+}
+
+function summaryReply(): Response {
+  const bytesPerSec = sampleProgress.reduce((sum, item) => sum + item.bytes_per_sec, 0);
+  return json({ bytes_per_sec: bytesPerSec, counts: { all: sampleDownloads.length, running: countState("running"), queued: countState("queued"), paused: countState("paused"), completed: countState("completed"), attention: countState("held") + countState("failed") } });
+}
+
+function sampleQueues(): Queue[] {
+  return [
+    { id: "main", name: "Chính", files_at_once: 3, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 },
+    { id: "night", name: "Ban đêm", files_at_once: 2, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 },
+  ];
+}
+
+function sampleModules(): Module[] {
+  return Object.keys(settings).map((id) => ({ id, name: id, enabled: true, state: "running", needs: [], failure: null }));
+}
+
+function capabilitiesReply(): Response {
+  return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
+}
+
+function listReply(): Response {
+  return json({ items: sampleDownloads, next: null, total: sampleDownloads.length });
+}
+
+function apiProblem(code: string, status: number): Response {
+  return json({ type: "about:blank", status, code, values: {}, request_id: "sample" }, status, { "Content-Type": "application/problem+json" });
+}
+
+const fixedRoutes: Record<string, () => Response> = {
+  "/api/v1/capabilities": capabilitiesReply,
+  "/api/v1/events": streamReply,
+  "/api/v1/downloads": listReply,
+  "/api/v1/summary": summaryReply,
+  "/api/v1/me/preferences": () => json(preferences),
+  "/api/v1/modules": () => json(sampleModules()),
+  "/api/v1/queues": () => json(sampleQueues()),
+  "/api/v1/storage/roots": () => json([{ id: ROOT_ID, path: "/downloads", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: true }]),
+  "/api/v1/lanes": () => json([]),
+  "/api/v1/credentials": () => json([]),
+  "/api/v1/saved-filters": () => json([]),
+};
+
+/** Answers API reads locally with the sample values from the design file. */
+export function sampleResponse(request: Request): Response {
+  const path = new URL(request.url).pathname;
+  if (request.method !== "GET") return new Response(null, { status: 405 });
+  const fixed = fixedRoutes[path];
+  if (fixed !== undefined) return fixed();
+  const module = /^\/api\/v1\/modules\/([^/]+)\/settings$/.exec(path);
+  const moduleId = module?.[1];
+  if (moduleId !== undefined) return settingsReply(moduleId);
+  const log = /^\/api\/v1\/downloads\/([^/]+)\/log$/.exec(path);
+  const logId = log?.[1];
+  if (logId !== undefined) return logReply(logId);
+  const download = /^\/api\/v1\/downloads\/([^/]+)$/.exec(path);
+  const downloadId = download?.[1];
+  if (downloadId !== undefined) return detailReply(downloadId);
+  return new Response(null, { status: 404 });
+}

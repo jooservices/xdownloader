@@ -7,6 +7,11 @@ import { routes } from "./routes.tsx";
 
 const root = document.getElementById("root");
 
+if (import.meta.env.MODE === "sample") {
+  const { installSampleData } = await import("./sample-mode.ts");
+  installSampleData(globalThis);
+}
+
 void registerShell();
 
 if (root !== null) {
