@@ -16,6 +16,7 @@ use xd_store_kit::StoreError;
 use crate::http::DEFAULT_ROOT;
 use crate::recover::recover;
 use crate::schedule::Scheduler;
+use crate::settings::Settings;
 use crate::store::SqliteDownloads;
 
 /// The commands of the core.
@@ -23,6 +24,7 @@ pub(crate) struct Commands {
     supervisor: Arc<Supervisor>,
     store: Arc<SqliteDownloads>,
     events: Events,
+    settings: Option<Arc<Settings>>,
 }
 
 impl Commands {
@@ -32,7 +34,14 @@ impl Commands {
             supervisor,
             store,
             events,
+            settings: None,
         }
+    }
+
+    /// Records a Save to folder in the library settings when a download is added.
+    pub(crate) fn with_settings(mut self, settings: Arc<Settings>) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     /// The task that starts the queued downloads by the limits of their queues.
@@ -49,6 +58,13 @@ impl Commands {
             .await
             .map(drop)
             .map_err(inward)
+    }
+
+    /// The folder of a download that was stored. Nothing is recorded without the settings store.
+    async fn remember(&self, folder: &str) {
+        if let Some(settings) = &self.settings {
+            settings.note_recent_folder(folder).await;
+        }
     }
 
     /// The download, when it exists and still has the revision the caller read.
@@ -166,6 +182,7 @@ impl Downloads for Commands {
         };
         let stored = self.store.put(&snapshot, None, Some(&event)).await;
         stored.map_err(kept)?;
+        self.remember(&snapshot.target.folder).await;
         let _ = self.events.0.send(event);
         self.supervisor.adopt(snapshot, None).await;
         Ok(id)

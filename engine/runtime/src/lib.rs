@@ -5,6 +5,7 @@ mod damaged;
 mod direct;
 mod home;
 pub mod http;
+mod library;
 mod lock;
 mod log;
 pub mod modules;
@@ -211,7 +212,11 @@ pub fn preflight(home: &Path) -> Result<(), StartError> {
 
 /// The modules of the engine; a new module is one line here.
 fn modules() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(direct::DirectModule), Arc::new(web::HttpModule)]
+    vec![
+        Arc::new(direct::DirectModule),
+        Arc::new(web::HttpModule),
+        Arc::new(library::LibraryModule),
+    ]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.
@@ -267,10 +272,16 @@ type Core = (
     Arc<modules::Modules>,
 );
 
+/// The modules that run, and the settings store that records a folder when a download is added.
+struct Prepared {
+    modules: Vec<Arc<dyn Module>>,
+    settings: Arc<Settings>,
+}
+
 /// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
 /// were stored go on.
 async fn core(
-    all: Vec<Arc<dyn Module>>,
+    prepared: Prepared,
     pool: xd_store_kit::Pool,
     events: &Events,
     folder: &Path,
@@ -278,6 +289,10 @@ async fn core(
     os: Arc<dyn Os>,
     hub: Arc<xd_api_kit::ProgressHub>,
 ) -> Result<Core, StartError> {
+    let Prepared {
+        modules: all,
+        settings,
+    } = prepared;
     let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
     let files = disk(folder)?;
@@ -289,7 +304,9 @@ async fn core(
         files.clone(),
         hub.clone(),
     ));
-    let commands = Arc::new(commands::Commands::new(store.clone(), work, events.clone()));
+    let commands = Arc::new(
+        commands::Commands::new(store.clone(), work, events.clone()).with_settings(settings),
+    );
     let (cx, _settings) = context(events, commands.clone(), files.clone(), secrets);
     *registry.write().await = Registry::start(all.clone(), cx.clone()).await;
     let switch = modules::Modules::started(registry.clone(), all, cx.clone()).await;
@@ -385,7 +402,10 @@ pub async fn serve(
     let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
     let (registry, cx, desk, turns, switch) = core(
-        wired.clone(),
+        Prepared {
+            modules: wired,
+            settings: settings.clone(),
+        },
         pool.clone(),
         &events,
         &folder,

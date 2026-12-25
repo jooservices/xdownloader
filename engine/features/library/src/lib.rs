@@ -16,6 +16,7 @@ use xd_store_kit::{Migration, Pool, StoreError};
 pub use app::duplicates::{Record, groups};
 pub use app::remove::{Removed, TrashedFile, remove_files, restore};
 pub use domain::filter::{Clause, fold, parse};
+pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
 pub use http::{
     Local, Preferences, Remotes, Storage, preferences_routes, routes, saved_filter_routes,
     storage_routes,
