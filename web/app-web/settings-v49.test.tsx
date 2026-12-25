@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import axe from "axe-core";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ACCENTS } from "../data/index.ts";
 import { forgetSettings } from "../data/engine-settings.ts";
 import { store } from "../data/store.ts";
 import { replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
@@ -15,6 +16,7 @@ import { routes } from "./routes.tsx";
 vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
+const PREFERENCES = { language: "vi", accent: ACCENTS[0], text_size: "normal", speed_unit: "MB/s", mode: "simple", columns: [], toolbar: ["add", "pause_all"], sound: false, ask_before_adding: true, notify_when_done: true, ask_before_removing: true };
 type Values = Record<string, Record<string, unknown>>;
 type Sent = { method: string; path: string; ifMatch: string | null; type: string | null; body: unknown };
 const START: Values = {
@@ -27,6 +29,7 @@ let queue: { id: string; files_at_once: number; revision: number };
 let sent: Sent[];
 let refuse: Response | null;
 let readable: boolean;
+let theme: string;
 
 beforeEach(() => {
   forgetSettings();
@@ -35,6 +38,7 @@ beforeEach(() => {
   sent = [];
   refuse = null;
   readable = true;
+  theme = "light";
   startEngine().listing(() => replyJson({ items: [], next: null, total: 0 }));
   store.setConnection("open");
   const engine = globalThis.fetch;
@@ -44,7 +48,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const MODULE = /^\/modules\/(\w+)\/settings$/;
-const isOurs = (url: string): boolean => ["/queues", "/queues/main", "/storage/roots"].includes(url.replace("/api/v1", "")) || MODULE.test(url.replace("/api/v1", ""));
+const isOurs = (url: string): boolean => ["/queues", "/queues/main", "/storage/roots", "/me/preferences"].includes(url.replace("/api/v1", "")) || MODULE.test(url.replace("/api/v1", ""));
 
 async function answer(request: Request): Promise<Response> {
   const path = new URL(request.url).pathname.replace("/api/v1", "");
@@ -61,6 +65,9 @@ async function answer(request: Request): Promise<Response> {
 function answerRead(path: string, module: string | undefined): Response {
   if (!readable) {
     return replyProblem(500);
+  }
+  if (path === "/me/preferences") {
+    return replyJson({ ...PREFERENCES, theme });
   }
   if (path === "/queues") {
     return replyJson([{ ...queue, name: "main", per_site: null, bytes_per_sec: null, paused: false, waiting: 0 }]);
@@ -92,6 +99,32 @@ function open() {
   return router;
 }
 
+function expectStartValues(): void {
+  expect(count("File cùng lúc")).toHaveValue("3");
+  expect(count("Kết nối mỗi file")).toHaveValue("0");
+  expect(count("Tổng tốc độ")).toHaveValue("0 MB/s");
+  expect(count("Số lần thử lại")).toHaveValue("10");
+  expect(count("Chờ tối đa")).toHaveValue("30 s");
+  expect(screen.getByLabelText("Thư mục", { selector: "input" })).toHaveValue("/volume1/Tai ve");
+  expect(screen.getByLabelText("Trùng tên", { selector: "input" })).toHaveValue("Hỏi");
+  expect(screen.getByLabelText("Quét virus", { selector: "input" })).toHaveValue("Không");
+  expect(count("Đuôi file đang tải")).toHaveValue(".dang-tai");
+  const on = ["Tải sẵn khi hộp thoại còn mở", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Giữ ngày giờ của server", "Kiểm checksum nếu trang có công bố", "Kiểm chữ ký số", "HTTP/2", "Kết nối giống trình duyệt", "Mở port cho torrent"];
+  const off = ["Tự giải nén", "HTTP/3"];
+  on.forEach((name) => expect(screen.getByRole("switch", { name })).toBeChecked());
+  off.forEach((name) => expect(screen.getByRole("switch", { name })).not.toBeChecked());
+}
+
+function expectOrder(): void {
+  const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  expect(titles).toEqual(["Tải và kết nối", "Mặc định", "Khi có lỗi", "Lưu file", "Sau khi tải", "Giao thức"]);
+  const names = screen.getAllByText(/./, { selector: ".setting-name" }).map((n) => n.textContent);
+  expect(names).toEqual(["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn khi hộp thoại còn mở", "Số lần thử lại", "Chờ tối đa", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Thư mục", "Trùng tên", "Giữ ngày giờ của server", "Đuôi file đang tải", "Kiểm checksum nếu trang có công bố", "Quét virus", "Kiểm chữ ký số", "Tự giải nén", "HTTP/2", "HTTP/3", "Kết nối giống trình duyệt", "Mở port cho torrent"]);
+  const hints = screen.getAllByText(/./, { selector: ".setting-hint" }).map((n) => n.textContent);
+  expect(hints).toEqual(["0 là tự tìm mức tốt nhất cho từng server", "0 là không giới hạn", "Tránh ghép hai phiên bản khác nhau của file", "Dùng khi trang từ chối app tải"]);
+  expect(screen.getByLabelText("Nhóm cài đặt", { selector: "input" })).toHaveValue("Tải và kết nối");
+}
+
 const ready = () => waitFor(() => expect(screen.getByRole("switch", { name: "HTTP/2" })).toBeEnabled());
 const patches = () => sent.map((s) => s.body);
 const count = (name: string) => screen.getByRole("textbox", { name });
@@ -106,19 +139,7 @@ test("V49 replaces the static page and keeps its path, words and rows", () => {
 test("AC1 the controls show the start values of the design", async () => {
   open();
   await ready();
-  expect(count("File cùng lúc")).toHaveValue("3");
-  expect(count("Kết nối mỗi file")).toHaveValue("0");
-  expect(count("Tổng tốc độ")).toHaveValue("0 MB/s");
-  expect(count("Số lần thử lại")).toHaveValue("10");
-  expect(count("Chờ tối đa")).toHaveValue("30 s");
-  expect(screen.getByLabelText("Thư mục", { selector: "input" })).toHaveValue("/volume1/Tai ve");
-  expect(screen.getByLabelText("Trùng tên", { selector: "input" })).toHaveValue("Hỏi");
-  expect(screen.getByLabelText("Quét virus", { selector: "input" })).toHaveValue("Không");
-  expect(count("Đuôi file đang tải")).toHaveValue(".dang-tai");
-  const on = ["Tải sẵn khi hộp thoại còn mở", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Giữ ngày giờ của server", "Kiểm checksum nếu trang có công bố", "Kiểm chữ ký số", "HTTP/2", "Kết nối giống trình duyệt", "Mở port cho torrent"];
-  const off = ["Tự giải nén", "HTTP/3"];
-  on.forEach((name) => expect(screen.getByRole("switch", { name })).toBeChecked());
-  off.forEach((name) => expect(screen.getByRole("switch", { name })).not.toBeChecked());
+  expectStartValues();
 });
 
 test("AC2 files at once is one PATCH of the queue when the field is left, and is there after a reload", async () => {
@@ -291,11 +312,16 @@ test("AC4 axe reports nothing and the keyboard reaches every control in reading 
 test("AC1 the groups, the rows, the hints and the page choice for a phone are in the order of the picture", async () => {
   open();
   await ready();
-  const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-  expect(titles).toEqual(["Tải và kết nối", "Mặc định", "Khi có lỗi", "Lưu file", "Sau khi tải", "Giao thức"]);
-  const names = screen.getAllByText(/./, { selector: ".setting-name" }).map((n) => n.textContent);
-  expect(names).toEqual(["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn khi hộp thoại còn mở", "Số lần thử lại", "Chờ tối đa", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Thư mục", "Trùng tên", "Giữ ngày giờ của server", "Đuôi file đang tải", "Kiểm checksum nếu trang có công bố", "Quét virus", "Kiểm chữ ký số", "Tự giải nén", "HTTP/2", "HTTP/3", "Kết nối giống trình duyệt", "Mở port cho torrent"]);
-  const hints = screen.getAllByText(/./, { selector: ".setting-hint" }).map((n) => n.textContent);
-  expect(hints).toEqual(["0 là tự tìm mức tốt nhất cho từng server", "0 là không giới hạn", "Tránh ghép hai phiên bản khác nhau của file", "Dùng khi trang từ chối app tải"]);
-  expect(screen.getByLabelText("Nhóm cài đặt", { selector: "input" })).toHaveValue("Tải và kết nối");
+  expectOrder();
+});
+
+test("AC1 dark: the same groups, rows, hints and states, and axe reports nothing", async () => {
+  theme = "dark";
+  open();
+  await ready();
+  await waitFor(() => expect(document.documentElement.dataset.mantineColorScheme).toBe("dark"));
+  expectOrder();
+  expectStartValues();
+  const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
+  expect(result.violations.map((v) => v.id)).toEqual([]);
 });
