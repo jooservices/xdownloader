@@ -5,6 +5,7 @@ mod preferences;
 mod remotes;
 mod search;
 mod storage;
+mod tags;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -54,3 +55,4 @@ pub fn saved_filter_routes() -> Routes {
 pub use categories::categories_routes;
 pub use preferences::{Preferences, preferences_routes};
 pub use storage::{Local, Storage, storage_routes};
+pub use tags::tags_routes;

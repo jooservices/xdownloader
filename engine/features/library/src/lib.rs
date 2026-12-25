@@ -21,13 +21,14 @@ pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
 pub use http::{
     Local, Preferences, Remotes, Storage, categories_routes, preferences_routes, routes,
-    saved_filter_routes, storage_routes,
+    saved_filter_routes, storage_routes, tags_routes,
 };
+pub use store::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 7] = [
+const MIGRATIONS: [Migration; 9] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -69,6 +70,16 @@ INSERT INTO library_category VALUES
 ('c_software', 'Phần mềm', '[\"exe\",\"msi\",\"dmg\",\"pkg\",\"deb\",\"rpm\",\"appimage\",\"apk\"]', '[]', 'downloads', 'Phần mềm', 3),
 ('c_archive', 'File nén', '[\"zip\",\"rar\",\"7z\",\"tar\",\"gz\",\"bz2\",\"xz\",\"iso\"]', '[]', 'downloads', 'File nén', 4),
 ('c_other', 'Khác', '[]', '[]', 'downloads', 'Khác', 5)",
+    },
+    Migration {
+        module: MODULE,
+        version: 8,
+        sql: "CREATE TABLE library_tag(download_id TEXT, name TEXT, PRIMARY KEY(download_id, name))",
+    },
+    Migration {
+        module: MODULE,
+        version: 9,
+        sql: "CREATE TABLE library_note(download_id TEXT PRIMARY KEY, text TEXT, page_url TEXT)",
     },
 ];
 
