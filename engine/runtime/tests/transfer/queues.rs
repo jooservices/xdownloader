@@ -207,3 +207,110 @@ async fn a_high_priority_starts_before_the_place_and_never_pauses_a_running_down
     assert_eq!(runs(&engine, &ids, 1).await, [normal]);
     engine.end().await;
 }
+
+/// Sends a change of a download with the revision the client read.
+async fn change_download(engine: &Engine, id: &str, body: &Value) -> (u16, Value) {
+    let revision = engine.item(id).await["revision"].as_u64().unwrap();
+    let tag = format!("If-Match: \"{revision}\"\r\n");
+    let path = format!("/downloads/{id}");
+    engine.call_with("PATCH", &path, Some(body), &tag).await
+}
+
+/// Takes a download out of the list with the revision the client read.
+async fn delete_download(engine: &Engine, id: &str, query: &str) -> u16 {
+    let revision = engine.item(id).await["revision"].as_u64().unwrap();
+    let tag = format!("If-Match: \"{revision}\"\r\n");
+    let path = format!("/downloads/{id}{query}");
+    engine.call_with("DELETE", &path, None, &tag).await.0
+}
+
+/// A queue that runs one file at a time with two downloads in it: the first runs, the second waits.
+async fn one_runs_one_waits(engine: &Engine) -> (String, String) {
+    let (queue, _) = queue(engine, 1, None).await;
+    let first = add_to(engine, &queue, "fake://host/0.bin").await;
+    let second = add_to(engine, &queue, "fake://host/1.bin").await;
+    let ids = [first.clone(), second.clone()];
+    assert_eq!(runs(engine, &ids, 1).await, std::slice::from_ref(&first));
+    (first, second)
+}
+
+#[tokio::test]
+async fn ac1_patch_urgent_starts_the_download_and_pauses_the_other_by_it() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (first, second) = one_runs_one_waits(&engine).await;
+
+    let (status, item) = change_download(&engine, &second, &json!({"urgent": true})).await;
+    assert_eq!(status, 200, "{item}");
+    engine.until(&second, "running").await;
+    let paused = engine.until(&first, "paused").await;
+    assert_eq!(paused["paused_by"], second.as_str());
+    assert_eq!(engine.item(&second).await["paused_by"], Value::Null);
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn patch_urgent_false_changes_nothing() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (first, second) = one_runs_one_waits(&engine).await;
+
+    let (status, item) = change_download(&engine, &second, &json!({"urgent": false})).await;
+    assert_eq!(status, 200, "{item}");
+    let ids = [first.clone(), second.clone()];
+    assert_eq!(runs(&engine, &ids, 1).await, [first]);
+    assert_eq!(engine.item(&second).await["state"], "queued");
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn ac2_removing_the_urgent_download_wakes_exactly_the_downloads_it_paused() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (first, urgent) = one_runs_one_waits(&engine).await;
+    let queue = engine.item(&first).await["plan"]["queue"].clone();
+    let by_hand = add_to(&engine, queue.as_str().unwrap(), "fake://host/2.bin").await;
+    assert_eq!(engine.wish(&by_hand, "paused").await.0, 200);
+    engine.until(&by_hand, "paused").await;
+    change_download(&engine, &urgent, &json!({"urgent": true})).await;
+    engine.until(&first, "paused").await;
+
+    assert_eq!(delete_download(&engine, &urgent, "").await, 204);
+    assert_eq!(
+        engine
+            .call("GET", &format!("/downloads/{urgent}"), None)
+            .await
+            .0,
+        404
+    );
+    let ids = [first.clone(), by_hand.clone()];
+    assert_eq!(runs(&engine, &ids, 1).await, std::slice::from_ref(&first));
+    assert_eq!(engine.item(&first).await["paused_by"], Value::Null);
+    assert_eq!(engine.item(&by_hand).await["state"], "paused");
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn removing_a_running_download_stops_it_and_forgets_it() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (first, second) = one_runs_one_waits(&engine).await;
+
+    assert_eq!(delete_download(&engine, &first, "").await, 204);
+    let ids = [first.clone(), second.clone()];
+    assert_eq!(runs(&engine, &ids, 1).await, [second]);
+    assert_eq!(
+        engine
+            .call("GET", &format!("/downloads/{first}"), None)
+            .await
+            .0,
+        404
+    );
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn removing_with_files_is_not_ready_and_removes_nothing() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (first, _) = one_runs_one_waits(&engine).await;
+
+    assert_eq!(delete_download(&engine, &first, "?files=delete").await, 403);
+    assert_eq!(engine.item(&first).await["state"], "running");
+    engine.end().await;
+}

@@ -224,19 +224,56 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// Not wired yet: the choices of a download cannot be changed while the supervisor holds it.
-    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
-        Err(not_ready())
+    /// Only `urgent` is wired: `true` makes the download urgent, `false` and nothing change
+    /// nothing. The other choices cannot be changed while the supervisor holds the download, so
+    /// a change of them is refused with `engine.not_ready` and nothing is done.
+    async fn patch(
+        &self,
+        id: &str,
+        patch: Patch,
+        if_revision: Option<u64>,
+    ) -> Result<(), ControlError> {
+        self.current(id, if_revision).await?;
+        let others = patch.request.is_some()
+            || patch.plan.is_some()
+            || patch.group.is_some()
+            || patch.target.is_some();
+        if others {
+            return Err(not_ready());
+        }
+        match patch.urgent {
+            Some(true) => self.supervisor.urgent(id).await,
+            _ => Ok(()),
+        }
     }
 
-    /// Not wired yet: the supervisor cannot forget a download.
+    /// Takes the download out of the supervisor and the store; the downloads that it paused as an
+    /// urgent one start again. Only `files: None` is wired: the files stay on the disk, and a
+    /// removal that asks for more is refused with `engine.not_ready` before anything is done.
     async fn remove(
         &self,
-        _: &str,
-        _: Option<Removal>,
-        _: Option<u64>,
+        id: &str,
+        files: Option<Removal>,
+        if_revision: Option<u64>,
     ) -> Result<(), ControlError> {
-        Err(not_ready())
+        self.current(id, if_revision).await?;
+        if files.is_some() {
+            return Err(not_ready());
+        }
+        let (snapshot, mark) = self
+            .supervisor
+            .forget(id)
+            .await
+            .ok_or(ControlError::NotFound)?;
+        let event = Event::Removed { id: id.to_owned() };
+        if let Err(error) = self.store.delete(id, &event).await {
+            // Still stored, so it stays under control.
+            self.supervisor.adopt(snapshot, mark).await;
+            return Err(kept(error));
+        }
+        let _ = self.events.0.send(event);
+        self.supervisor.release(id).await;
+        Ok(())
     }
 
     async fn get(&self, id: &str) -> Option<Snapshot> {
@@ -392,12 +429,189 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_choices_of_a_download_and_its_removal_are_not_ready() {
+    async fn the_other_choices_of_a_download_are_not_ready_and_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (commands, _) = commands(dir.path()).await;
-        let patch = commands.patch("a", Patch::default(), None).await;
-        assert_eq!(patch, Err(not_ready()));
-        assert_eq!(commands.remove("a", None, None).await, Err(not_ready()));
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let patches = [
+            Patch {
+                request: Some(Request::default()),
+                ..Patch::default()
+            },
+            Patch {
+                plan: Some(Plan::default()),
+                ..Patch::default()
+            },
+            Patch {
+                group: Some(None),
+                ..Patch::default()
+            },
+            Patch {
+                target: Some(Target::default()),
+                urgent: Some(true),
+                ..Patch::default()
+            },
+        ];
+        for patch in patches {
+            assert_eq!(commands.patch(&id, patch, None).await, Err(not_ready()));
+        }
+        assert_eq!(commands.get(&id).await.unwrap().state, State::Paused);
+    }
+
+    #[tokio::test]
+    async fn a_change_of_an_unknown_download_or_with_an_old_revision_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let urgent = Patch {
+            urgent: Some(true),
+            ..Patch::default()
+        };
+        let none = commands.patch("dl_x", urgent.clone(), None).await;
+        assert_eq!(none, Err(ControlError::NotFound));
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let old = commands.patch(&id, urgent, Some(7)).await;
+        assert_eq!(old, Err(ControlError::Conflict { current: 1 }));
+        assert_eq!(commands.get(&id).await.unwrap().state, State::Paused);
+    }
+
+    #[tokio::test]
+    async fn urgent_false_and_no_urgent_change_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        for urgent in [Some(false), None] {
+            let patch = Patch {
+                urgent,
+                ..Patch::default()
+            };
+            assert_eq!(commands.patch(&id, patch, Some(1)).await, Ok(()));
+        }
+        let now = commands.get(&id).await.unwrap();
+        assert_eq!((now.state, now.revision), (State::Paused, 1));
+    }
+
+    #[tokio::test]
+    async fn urgent_true_goes_to_the_supervisor_which_refuses_a_completed_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let mut done = store.one(&id).await.unwrap().unwrap();
+        done.state = State::Completed;
+        store.put(&done, None, None).await.unwrap();
+        commands
+            .adopt_stored(&DiskFiles::new(BTreeMap::new()))
+            .await
+            .unwrap();
+        let urgent = Patch {
+            urgent: Some(true),
+            ..Patch::default()
+        };
+        let refused = commands.patch(&id, urgent, None).await;
+        assert_eq!(refused, Err(denied("download.completed")));
+    }
+
+    #[tokio::test]
+    async fn a_removal_of_an_unknown_download_or_with_an_old_revision_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let none = commands.remove("dl_x", None, None).await;
+        assert_eq!(none, Err(ControlError::NotFound));
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let old = commands.remove(&id, None, Some(7)).await;
+        assert_eq!(old, Err(ControlError::Conflict { current: 1 }));
+        assert!(commands.get(&id).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_asks_for_the_files_is_not_ready_and_removes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        for how in [Removal::Trash, Removal::Delete] {
+            let refused = commands.remove(&id, Some(how), None).await;
+            assert_eq!(refused, Err(not_ready()));
+        }
+        assert!(commands.get(&id).await.is_some());
+        assert_eq!(commands.supervisor.state(&id).await, Some(State::Paused));
+    }
+
+    #[tokio::test]
+    async fn a_removal_takes_the_download_out_of_the_store_and_the_supervisor_and_tells_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let mut heard = commands.events.0.subscribe();
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        assert_eq!(commands.remove(&id, None, Some(1)).await, Ok(()));
+        assert!(commands.get(&id).await.is_none());
+        assert_eq!(commands.supervisor.state(&id).await, None);
+        let added = Event::Changed {
+            id: id.clone(),
+            revision: 1,
+        };
+        assert_eq!(heard.recv().await.unwrap(), added);
+        let removed = Event::Removed { id };
+        assert_eq!(heard.recv().await.unwrap(), removed);
+        assert_eq!(store.events().await.unwrap(), [added, removed]);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_is_in_the_store_only_cannot_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let other = made(new("https://h/b", Desired::Paused));
+        store.put(&other, None, None).await.unwrap();
+        let gone = commands.remove(&other.id, None, None).await;
+        assert_eq!(gone, Err(ControlError::NotFound));
+        assert!(commands.get(&other.id).await.is_some());
+        assert!(commands.get(&id).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_removal_the_store_refuses_leaves_the_download_under_control() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        // Another connection takes the table away, so the delete cannot work.
+        let pool = xd_store_kit::open(&dir.path().join("engine.db"))
+            .await
+            .unwrap();
+        let rename = |tx: &xd_store_kit::Tx<'_>| {
+            tx.execute("ALTER TABLE library_search RENAME TO away", [])?;
+            Ok(())
+        };
+        pool.write(rename).await.unwrap();
+        let refused = commands.remove(&id, None, None).await;
+        assert_eq!(refused, Err(denied("store.failed")));
+        assert_eq!(commands.supervisor.state(&id).await, Some(State::Paused));
+        assert!(store.one(&id).await.unwrap().is_some());
     }
 
     #[tokio::test]

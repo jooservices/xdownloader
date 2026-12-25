@@ -133,7 +133,7 @@ export interface paths {
         delete: operations["deleteDownloadsById"];
         options?: never;
         head?: never;
-        /** @description plan, extras and target are merged field by field; null sets the automatic value. Tags, note and page_url are stored by the library (a later ticket). */
+        /** @description plan, extras and target are merged field by field; null sets the automatic value. Tags, note and page_url are stored by the library (a later ticket). A change of urgent true makes the download urgent and the others of its queue wait until it ends (completes, fails or is removed), and false changes nothing. A change of plan, link or target is refused with gate.denied and the code engine.not_ready until the supervisor can hold it. */
         patch: operations["patchDownloadsById"];
         trace?: never;
     };
@@ -3913,7 +3913,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description access.denied */
+            /** @description gate.denied {code}, access.denied */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3978,7 +3978,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description access.denied */
+            /** @description gate.denied {code}, access.denied */
             403: {
                 headers: {
                     [name: string]: unknown;

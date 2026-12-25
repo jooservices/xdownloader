@@ -41,6 +41,8 @@ pub const START: i64 = 1_700_000_000_000;
 pub struct Fake {
     pub all: Mutex<Vec<Snapshot>>,
     pub removed: Mutex<Vec<(String, Option<Removal>)>>,
+    /// The downloads a change made urgent, with the `urgent` value it carried.
+    pub urgent: Mutex<Vec<(String, bool)>>,
     pub queries: Mutex<Vec<Query>>,
     pub count: Mutex<u32>,
 }
@@ -207,6 +209,9 @@ impl Downloads for Fake {
             }
             if let Some(target) = patch.target {
                 s.target = target;
+            }
+            if let Some(urgent) = patch.urgent {
+                lock(&self.urgent).push((id.to_owned(), urgent));
             }
             s.revision += 1;
             Ok(())

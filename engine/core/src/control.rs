@@ -147,6 +147,9 @@ pub struct Patch {
     pub group: Option<Option<String>>,
     /// New place or name; the unfinished file moves along.
     pub target: Option<Target>,
+    /// `Some(true)` makes it urgent: the others of its queue wait until it ends. `Some(false)`
+    /// and `None` change nothing.
+    pub urgent: Option<bool>,
 }
 /// A code and its values, never a sentence: each client words it in its own language.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
