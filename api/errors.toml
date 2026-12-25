@@ -869,6 +869,7 @@ status = 404
 actions = ["close"]
 
 ["tag.empty"]
+status = 422
 actions = ["close"]
 
 ["tag.missing"]

@@ -1,5 +1,10 @@
 //! The table `library_remote`: one row per connection, the fields as JSON.
 
+mod tags;
+
+pub use tags::{Tag, Text, TextChange, clean_tag, save_text, text_of};
+pub(crate) use tags::{tag_counts, untag};
+
 use rusqlite::{OptionalExtension, Row, params};
 use xd_store_kit::{Pool, StoreError};
 
