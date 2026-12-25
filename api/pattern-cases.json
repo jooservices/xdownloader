@@ -1,0 +1,22 @@
+[
+  {"name": "the date in the time zone of the user", "pattern": "{type}/{year}-{month}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "Video/2027-01"},
+  {"name": "every English word", "pattern": "{type}/{year}/{month}/{site}/{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "Video/2027/01/example.org/clip.mp4"},
+  {"name": "every Vietnamese word without marks", "pattern": "{loai}/{nam}/{thang}/{trang}/{ten}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "Video/2027/01/example.org/clip.mp4"},
+  {"name": "every Vietnamese word with marks", "pattern": "{loại}/{năm}/{tháng}/{trang}/{tên}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "Video/2027/01/example.org/clip.mp4"},
+  {"name": "a way up in the pattern and in a name", "pattern": "{type}/../{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "../x"}, "path": "Video/download/_x"},
+  {"name": "a separator in a value makes no folder", "pattern": "{site}/{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "a/b", "name": "c\\d"}, "path": "a_b/c_d"},
+  {"name": "control characters", "pattern": "a\u0000b\u007f/{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "c\u009fd\ne"}, "path": "a_b_/c_d_e"},
+  {"name": "dots and spaces at the end", "pattern": "x. /{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "y .."}, "path": "x/y"},
+  {"name": "dots at the start", "pattern": "...a/.hidden/.", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "a/.hidden/download"},
+  {"name": "an empty value", "pattern": "{type}/{site}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "", "name": "clip.mp4"}, "path": "Video/download"},
+  {"name": "empty parts are dropped", "pattern": "{type}//{year}/", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "Video/2027"},
+  {"name": "an empty pattern is the folder itself", "pattern": "", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": ""},
+  {"name": "a name in decomposed form", "pattern": "{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "Ba\u0300i"}, "path": "Bài"},
+  {"name": "a value is not replaced again", "pattern": "{name}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "{year}"}, "path": "{year}"},
+  {"name": "braces that do not close are text", "pattern": "{type/a}b/{x{year}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "path": "{type/a}b/{x2027"},
+  {"name": "an unknown word", "pattern": "{type}/{day}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "unknownWord": "day"},
+  {"name": "an empty word", "pattern": "{}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "unknownWord": ""},
+  {"name": "a word of the language is no value", "pattern": "{constructor}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "unknownWord": "constructor"},
+  {"name": "a pattern from the top", "pattern": "/{type}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "outside": true},
+  {"name": "a pattern from the top of a Windows drive", "pattern": "\\{type}", "words": {"kind": "Video", "year": "2027", "month": "01", "site": "example.org", "name": "clip.mp4"}, "outside": true}
+]
