@@ -1,10 +1,11 @@
-//! The routes `/sessions`, `/sessions/current`, `/me/password` and `/clients`, and the guard in front of
-//! every route of the engine.
+//! The routes `/sessions`, `/sessions/current`, `/me/password`, `/clients` and `/setup`, and the guard
+//! in front of every route of the engine.
 
 mod clients;
 mod guard;
 mod password;
 mod sessions;
+pub(crate) mod setup;
 
 use std::sync::Arc;
 
@@ -33,6 +34,7 @@ pub fn routes(accounts: Arc<Accounts>) -> Routes {
             .routes(routes!(password::change))
             .routes(routes!(clients::list, clients::create))
             .routes(routes!(clients::delete))
+            .routes(routes!(setup::create))
             .layer(Extension(accounts)),
     }
 }

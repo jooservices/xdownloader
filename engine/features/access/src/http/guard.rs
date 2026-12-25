@@ -18,8 +18,15 @@ use super::COOKIE as NAME;
 use crate::clients::{KeyId, gone};
 use crate::sessions::{Accounts, Refused};
 
-/// The only route that needs no session: it opens one.
+/// The route that opens a session.
 const SIGN_IN: &str = "/api/v1/sessions";
+/// The route that creates the first user. There is no session yet.
+const SETUP: &str = "/api/v1/setup";
+
+/// Sign-in and the first-user setup need no cookie: nothing else can run before them.
+fn open_to_guests(method: &Method, path: &str) -> bool {
+    *method == Method::POST && (path == SIGN_IN || path == SETUP)
+}
 
 /// The value of the cookie of a session: the first one of the request.
 fn cookie(headers: &HeaderMap) -> Option<&str> {
@@ -112,12 +119,12 @@ fn reads(method: &Method) -> bool {
 
 /// Lets a request through when it carries the key of a client (`Authorization: Bearer xdl_...`; a
 /// key that is not known is 401 `access.no_key`), or the cookie of an open session: the [`xd_api_kit::Actor`]
-/// of the session is put into the request for the routes behind. `POST /api/v1/sessions` needs no
-/// cookie. Every other request is refused with 401 `session.refused`.
+/// of the session is put into the request for the routes behind. `POST /api/v1/sessions` and
+/// `POST /api/v1/setup` need no cookie. Every other request is refused with 401 `session.refused`.
 ///
 /// A change (anything but GET, HEAD and OPTIONS) needs an `Origin` that equals the `Host`, or
-/// 403 `access.origin`; the sign-in may come without an `Origin`, as from a program, but not with
-/// another one.
+/// 403 `access.origin`; sign-in and the first-user setup may come without an `Origin`, as from a
+/// program, but not with another one.
 pub async fn guard(
     State(accounts): State<Arc<Accounts>>,
     mut request: Request,
@@ -127,11 +134,11 @@ pub async fn guard(
         return with_key(&accounts, key, request, next).await;
     }
     let headers = request.headers();
-    let sign_in = request.method() == Method::POST && request.uri().path() == SIGN_IN;
-    if !origin_equal(headers, !sign_in && !reads(request.method())) {
+    let guest = open_to_guests(request.method(), request.uri().path());
+    if !origin_equal(headers, !guest && !reads(request.method())) {
         return Problem::new(StatusCode::FORBIDDEN, "access.origin").into_response();
     }
-    if sign_in {
+    if guest {
         return next.run(request).await;
     }
     let Some(cookie) = cookie(headers) else {

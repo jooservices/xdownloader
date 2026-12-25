@@ -16,6 +16,7 @@ use xd_store_kit::{Pool, StoreError};
 
 use crate::domain::password;
 use crate::domain::role::{self, LOCAL};
+use crate::domain::setup::remote_sign_in;
 use crate::domain::throttle::Throttle;
 use crate::store;
 
@@ -166,7 +167,8 @@ impl Accounts {
     /// Signs in with a name and a password; the answer is the cookie of the new session.
     ///
     /// A name that does not exist is as slow and as wrong as a wrong password, and its tries count
-    /// the same.
+    /// the same. A user who set no password can sign in only from this computer; that refusal does
+    /// not count as a wrong try.
     pub async fn sign_in(
         &self,
         name: &str,
@@ -176,12 +178,15 @@ impl Accounts {
         let keys = keys(name, from);
         self.check(&keys)?;
         let found = store::user_by_name(&self.pool, name.to_string()).await?;
-        let (id, hash) = match found {
-            Some(user) => (Some(user.id), user.hash),
-            None => (None, password::unknown().to_string()),
+        let (id, hash, remote) = match found {
+            Some(user) => (Some(user.id), user.hash, user.remote),
+            None => (None, password::unknown().to_string(), true),
         };
         let matched = blocking(move || password::verify(&hash, &password)).await;
         if let Some(id) = id.filter(|_| matched) {
+            if !remote_sign_in(remote, from) {
+                return Err(Refused::Wrong);
+            }
             self.tries().right(&keys[0]);
             return self.open(&id).await;
         }

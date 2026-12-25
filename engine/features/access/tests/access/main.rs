@@ -5,3 +5,4 @@ mod common;
 mod guard;
 mod password;
 mod sessions;
+mod setup;
