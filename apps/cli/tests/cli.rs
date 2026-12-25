@@ -73,6 +73,16 @@ impl Home {
         default_root: bool,
         main_queue: bool,
     ) -> Output {
+        self.idman_with_engine_root(words, default_root, main_queue, None)
+    }
+
+    fn idman_with_engine_root(
+        &self,
+        words: &[&str],
+        default_root: bool,
+        main_queue: bool,
+        root: Option<&Path>,
+    ) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_idman"));
         command
             .env("XDOWNLOADER_HOME", self.path())
@@ -82,6 +92,9 @@ impl Home {
             .args(words);
         if cfg!(windows) {
             command.env("XDL_TEST_ROOT", "C:\\");
+        }
+        if let Some(root) = root {
+            command.env("XDL_TEST_ROOT", root);
         }
         capture(&mut command)
     }
@@ -270,7 +283,12 @@ fn test_ac1_idman_rejects_a_folder_outside_allowed_roots_with_code_2() {
     let home = Home::new();
     let folder = home.path().parent().unwrap().join("outside");
     let folder = folder.to_string_lossy().into_owned();
-    let output = home.idman(&["/d", "https://a.com/x.zip", "/p", &folder]);
+    let output = home.idman_with_engine_root(
+        &["/d", "https://a.com/x.zip", "/p", &folder],
+        true,
+        true,
+        Some(home.path()),
+    );
     assert_eq!(code(&output), 2, "{}", err(&output));
     assert!(err(&output).contains("not inside an allowed folder"));
     let page = home.fetch("/api/v1/downloads?limit=100");
