@@ -313,7 +313,45 @@ mod linux {
         was_dropped(events);
     }
 
-    pub fn run() {
+    /// The names the test runner lists; a runner such as nextest starts each of them as a program of its own with `--exact`.
+    const NAMES: [&str; 6] = [
+        "a_click_opens_the_folder_ac2",
+        "a_closed_message_opens_nothing_ac2",
+        "a_message_nobody_can_click_offers_no_click_ac2",
+        "the_sound_is_asked_for_only_when_wanted",
+        "a_refusal_of_the_system_is_blocked_ac1",
+        "no_service_is_unavailable",
+    ];
+
+    /// What the command line asks for, in the words of the test harness.
+    pub enum Ask {
+        /// `--list`: print the names and stop.
+        List,
+        /// Run this one test (`--exact name`) or all of them.
+        Run(Option<String>),
+    }
+
+    pub fn ask(args: &[String]) -> Ask {
+        if args.iter().any(|arg| arg == "--list") {
+            return Ask::List;
+        }
+        let exact = args.iter().position(|arg| arg == "--exact");
+        Ask::Run(exact.and_then(|at| args.get(at + 1)).cloned())
+    }
+
+    /// The lines of `--list --format terse`; the `--ignored` list is empty because no test here is ignored.
+    pub fn listing(args: &[String]) -> Vec<String> {
+        if args.iter().any(|arg| arg == "--ignored") {
+            return Vec::new();
+        }
+        NAMES.iter().map(|name| format!("{name}: test")).collect()
+    }
+
+    fn selected(only: &Option<String>, name: &str) -> bool {
+        only.as_deref().is_none_or(|only| only == name)
+    }
+
+    pub fn run(only: &Option<String>) {
         let folder = tempfile::tempdir().unwrap();
         let socket = folder.path().join("bus");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -338,25 +376,45 @@ mod linux {
             .build()
             .unwrap();
         runtime.block_on(async {
-            a_click_opens_the_folder_ac2(&desk, &events).await;
-            println!("ok - a_click_opens_the_folder_ac2");
-            a_closed_message_opens_nothing_ac2(&desk, &events).await;
-            println!("ok - a_closed_message_opens_nothing_ac2");
-            a_message_nobody_can_click_offers_no_click_ac2(&desk, &events).await;
-            println!("ok - a_message_nobody_can_click_offers_no_click_ac2");
-            the_sound_is_asked_for_only_when_wanted(&desk, &events).await;
-            println!("ok - the_sound_is_asked_for_only_when_wanted");
-            a_refusal_of_the_system_is_blocked_ac1(&desk, &events).await;
-            println!("ok - a_refusal_of_the_system_is_blocked_ac1");
-            no_service_is_unavailable(&desk, &events).await;
-            println!("ok - no_service_is_unavailable");
+            let (desk, events) = (&desk, &events);
+            let [a, b, c, d, e, f] = NAMES;
+            if selected(only, a) {
+                a_click_opens_the_folder_ac2(desk, events).await;
+                println!("ok - {a}");
+            }
+            if selected(only, b) {
+                a_closed_message_opens_nothing_ac2(desk, events).await;
+                println!("ok - {b}");
+            }
+            if selected(only, c) {
+                a_message_nobody_can_click_offers_no_click_ac2(desk, events).await;
+                println!("ok - {c}");
+            }
+            if selected(only, d) {
+                the_sound_is_asked_for_only_when_wanted(desk, events).await;
+                println!("ok - {d}");
+            }
+            if selected(only, e) {
+                a_refusal_of_the_system_is_blocked_ac1(desk, events).await;
+                println!("ok - {e}");
+            }
+            if selected(only, f) {
+                no_service_is_unavailable(desk, events).await;
+                println!("ok - {f}");
+            }
         });
     }
 }
 
 #[cfg(target_os = "linux")]
 fn main() {
-    linux::run();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match linux::ask(&args) {
+        linux::Ask::List => linux::listing(&args)
+            .iter()
+            .for_each(|line| println!("{line}")),
+        linux::Ask::Run(only) => linux::run(&only),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

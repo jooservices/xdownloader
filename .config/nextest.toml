@@ -1,0 +1,4 @@
+# CI and `check final` (.ai/project.json, stage unit) read this same file.
+# No time limit of any kind: owner rule 2026-12-25, nothing in CI or CD ends a test or a job by the clock.
+[profile.default]
+fail-fast = false
