@@ -807,6 +807,17 @@ impl Rig {
         self.lab.worker_gate.add_permits(8);
     }
 
+    /// `a.bin` and `b.bin` run again with no mark; what the user paused (`c.bin`) stays paused.
+    async fn only_the_paused_by_it_run_again(&self) {
+        self.runs(3).await;
+        self.all_reach(State::Running, &["dl_a", "dl_b"]).await;
+        assert_eq!(self.supervisor.state("dl_c").await, Some(State::Paused));
+        assert!(self.saved_of("dl_c").is_empty());
+        for id in ["dl_a", "dl_b"] {
+            assert_eq!(self.saved_of(id).pop().unwrap().paused_by, None);
+        }
+    }
+
     async fn all_reach(&self, state: State, ids: &[&str]) {
         for id in ids {
             self.reaches(id, state).await;
@@ -830,13 +841,7 @@ async fn ac1_the_others_pause_while_the_urgent_one_runs_and_start_again_when_it_
     }
 
     rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
-    rig.runs(3).await;
-    rig.all_reach(State::Running, &["dl_a", "dl_b"]).await;
-    assert_eq!(rig.supervisor.state("dl_c").await, Some(State::Paused));
-    assert!(rig.saved_of("dl_c").is_empty());
-    for id in ["dl_a", "dl_b"] {
-        assert_eq!(rig.saved_of(id).pop().unwrap().paused_by, None);
-    }
+    rig.only_the_paused_by_it_run_again().await;
 }
 
 #[tokio::test]
@@ -959,4 +964,40 @@ async fn a_mark_that_changes_alone_is_saved_with_a_new_revision_and_told() {
         revision: revision + 1,
     };
     assert_eq!(rig.event().await, told);
+}
+
+#[tokio::test]
+async fn a_download_that_is_taken_out_is_gone_and_gives_back_what_it_held() {
+    let rig = paused_by_urgent().await;
+
+    let (snapshot, _) = rig.supervisor.forget("dl_d").await.unwrap();
+    assert_eq!(snapshot.id, "dl_d");
+    assert_eq!(rig.supervisor.state("dl_d").await, None);
+    assert!(rig.supervisor.forget("dl_d").await.is_none());
+    // Nothing woke yet: the caller says when the others may go on.
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Paused));
+}
+
+#[tokio::test]
+async fn releasing_wakes_exactly_the_downloads_the_taken_out_one_paused() {
+    let rig = rig();
+    rig.three().await;
+    rig.adopt("dl_d", State::Paused, "two-workers").await;
+    rig.supervisor.urgent("dl_d").await.unwrap();
+    rig.all_reach(State::Paused, &["dl_a", "dl_b"]).await;
+
+    rig.supervisor.forget("dl_d").await.unwrap();
+    rig.supervisor.release("dl_d").await;
+    rig.only_the_paused_by_it_run_again().await;
+}
+
+#[tokio::test]
+async fn a_signal_of_a_download_that_was_taken_out_is_ignored() {
+    let rig = paused_by_urgent().await;
+    rig.supervisor.forget("dl_d").await.unwrap();
+    let saved = rig.saved_of("dl_d").len();
+
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    assert_eq!(rig.saved_of("dl_d").len(), saved);
+    assert_eq!(rig.supervisor.state("dl_d").await, None);
 }

@@ -170,6 +170,29 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Takes a download out of the control: its workers are told to stop and later signals of it
+    /// are ignored. Gives back what the supervisor knew, so the caller can take it back with
+    /// [`Supervisor::adopt`] when the removal fails; `None` for an unknown id. The downloads it
+    /// paused stay paused until [`Supervisor::release`].
+    pub async fn forget(&self, id: &str) -> Option<(Snapshot, Option<Mark>)> {
+        let entry = self.inner.entry(id)?;
+        let entry = entry.lock().await;
+        entry.stop.send_replace(true);
+        self.inner
+            .downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        Some((entry.snapshot.clone(), entry.mark.clone()))
+    }
+
+    /// Starts again the downloads that the urgent download `id` paused, and no other: what the
+    /// user paused has no `paused_by` and stays paused. Used when `id` is gone without having
+    /// completed or failed.
+    pub async fn release(&self, id: &str) {
+        self.inner.wake(id).await;
+    }
+
     /// The state of a download that is under control.
     pub async fn state(&self, id: &str) -> Option<State> {
         let entry = self.inner.entry(id)?;

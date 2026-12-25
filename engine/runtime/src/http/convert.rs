@@ -287,8 +287,8 @@ impl DownloadChange {
         Ok(Some(request))
     }
 
-    /// What to change in the core; `None` when the core has nothing to do. Tags, note and `urgent`
-    /// wait for the modules that store them.
+    /// What to change in the core; `None` when the core has nothing to do. Tags and note wait for
+    /// the modules that store them.
     pub(super) fn patch(&self, now: &Snapshot) -> Result<Option<Patch>, Problem> {
         let plan = merged(&wire_plan(&now.plan), self.plan.as_ref())?;
         let target = merged(&wire_target(&now.target), self.target.as_ref())?;
@@ -297,11 +297,13 @@ impl DownloadChange {
             plan: plan.as_ref().map(core_plan).transpose()?,
             group: self.group.clone(),
             target: target.map(core_target),
+            urgent: self.urgent,
         };
         let any = patch.request.is_some()
             || patch.plan.is_some()
             || patch.group.is_some()
-            || patch.target.is_some();
+            || patch.target.is_some()
+            || patch.urgent.is_some();
         Ok(any.then_some(patch))
     }
 }

@@ -556,11 +556,7 @@ async fn tags_and_note_wait_for_the_library() {
     let rig = rig().await;
     let id = rig.fake.seed("/a.bin", 1);
     let answer = rig
-        .patch(
-            &id,
-            Some("\"1\""),
-            &json!({ "tags": ["a"], "note": "n", "urgent": true }),
-        )
+        .patch(&id, Some("\"1\""), &json!({ "tags": ["a"], "note": "n" }))
         .await;
     assert_eq!(answer.status, 200);
     assert_eq!(answer.header("etag"), "\"1\"");
@@ -568,6 +564,20 @@ async fn tags_and_note_wait_for_the_library() {
         (answer.body["tags"].clone(), answer.body["note"].as_str()),
         (json!([]), Some(""))
     );
+}
+
+#[tokio::test]
+async fn urgent_reaches_the_core_and_is_not_kept_as_a_field() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/a.bin", 1);
+    for (urgent, read) in [(true, "\"1\""), (false, "\"2\"")] {
+        let answer = rig
+            .patch(&id, Some(read), &json!({ "urgent": urgent }))
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+    let seen = rig.fake.urgent.lock().unwrap().clone();
+    assert_eq!(seen, [(id.clone(), true), (id, false)]);
 }
 
 #[tokio::test]
