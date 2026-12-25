@@ -15,7 +15,8 @@ Status: planning is finished and the code is being written. The plan, requiremen
 
 ```
 cargo build --locked
-cargo test --workspace --locked
+cargo nextest run --workspace --locked
+cargo test --doc --workspace --locked
 npm ci
 npm run build
 npm test

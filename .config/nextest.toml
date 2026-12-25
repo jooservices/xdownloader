@@ -1,0 +1,6 @@
+# One hung test must not hold a job: nextest warns after each 60 s period and,
+# after 5 periods (300 s), terminates that test and reports it by name as TIMEOUT.
+# CI and `check final` (.ai/project.json, stage unit) read this same file.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "5s" }
+fail-fast = false

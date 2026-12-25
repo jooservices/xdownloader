@@ -9,10 +9,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  test:
-    name: test (${{ matrix.os }})
+  rust:
+    name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +30,43 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Restore the Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-nextest 0.9.154
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=linux ;;
+            macOS) target=mac ;;
+            Windows) target=windows-tar ;;
+          esac
+          mkdir -p "${CARGO_HOME:-$HOME/.cargo}/bin"
+          curl -LsSf "https://get.nexte.st/0.9.154/$target" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
       - name: Test the Rust workspace
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --locked
+      - name: Test the Rust documentation examples
+        run: cargo test --doc --workspace --locked
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
+  web:
+    name: web (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runners are scarce: a pull request waits on ubuntu and windows, macOS runs after the merge on main.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04","windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Node from .nvmrc
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -37,14 +74,35 @@ jobs:
           cache: npm
       - name: Install the web packages
         run: npm ci
+      - name: Read the Playwright version
+        id: playwright
+        shell: bash
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore the Playwright browsers
+        id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.os == 'Windows' && '~\\AppData\\Local\\ms-playwright' || runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
       - name: Install the Chromium that Playwright drives
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
+      - name: Install the system libraries of Chromium
+        if: runner.os == 'Linux'
+        run: npx playwright install-deps chromium
       - name: Test the web packages
         run: npm test
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
   gates:
     name: gates
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,11 +131,16 @@ jobs:
             bash "$gate"
             echo "::endgroup::"
           done
+      - name: Write the step times into the job summary
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/step-times.sh
   gate:
     name: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    needs: [test, gates]
+    needs: [rust, web, gates]
     if: always()
     steps:
       - name: Fail when a needed job did not succeed
