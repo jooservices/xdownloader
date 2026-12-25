@@ -110,8 +110,7 @@
       ],
       "parallel": "static",
       "expectedSeconds": 60,
-      "requiresServices": [],
-      "coveredBy": "web"
+      "requiresServices": []
     },
     {
       "name": "web-types",
@@ -129,8 +128,7 @@
       ],
       "parallel": "static",
       "expectedSeconds": 60,
-      "requiresServices": [],
-      "coveredBy": "web"
+      "requiresServices": []
     },
     {
       "name": "web",
