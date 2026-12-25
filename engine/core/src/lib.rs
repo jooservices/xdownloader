@@ -1,5 +1,6 @@
 //! Contracts of the xDownloader engine, version 4. Modules depend on this crate and never on each other.
 #![deny(missing_docs)]
+pub mod admission;
 pub mod control;
 pub mod files;
 pub mod lane;
