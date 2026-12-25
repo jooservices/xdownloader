@@ -1,0 +1,152 @@
+//! Which queued downloads run: the limits of the queue and of the site decide, on the real engine.
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::rig::{Ending, Engine, Plan, Script};
+
+/// A source that sends a little and then waits, so a download that has begun keeps running.
+fn waiting_script() -> std::sync::Arc<Script> {
+    let mut plan = Plan::file(1000);
+    plan.after = Some((10, Ending::Hang));
+    Script::new(plan)
+}
+
+/// Makes a queue; returns its id and its revision.
+async fn queue(engine: &Engine, files_at_once: u32, per_site: Option<u32>) -> (String, u64) {
+    let body = json!({
+        "name": "Night", "files_at_once": files_at_once, "per_site": per_site,
+        "bytes_per_sec": null, "paused": false
+    });
+    let (status, made) = engine.call("POST", "/queues", Some(&body)).await;
+    assert_eq!(status, 201, "{made}");
+    (
+        made["id"].as_str().unwrap().to_owned(),
+        made["revision"].as_u64().unwrap(),
+    )
+}
+
+/// Changes a queue as a client does, with the revision it read; returns the new revision.
+async fn change(engine: &Engine, queue: &str, revision: u64, body: &Value) -> u64 {
+    let tag = format!("If-Match: \"{revision}\"\r\n");
+    let path = format!("/queues/{queue}");
+    let (status, changed) = engine.call_with("PATCH", &path, Some(body), &tag).await;
+    assert_eq!(status, 200, "{changed}");
+    changed["revision"].as_u64().unwrap()
+}
+
+/// Adds a download to a queue; it is queued until its turn comes.
+async fn add_to(engine: &Engine, queue: &str, link: &str) -> String {
+    let body = json!({"url": link, "desired_state": "running", "plan": {"queue": queue}});
+    let (status, item) = engine.call("POST", "/downloads", Some(&body)).await;
+    assert_eq!(status, 201, "{item}");
+    item["id"].as_str().unwrap().to_owned()
+}
+
+async fn running(engine: &Engine, ids: &[String]) -> Vec<String> {
+    let mut now = Vec::new();
+    for id in ids {
+        if engine.item(id).await["state"] == "running" {
+            now.push(id.clone());
+        }
+    }
+    now
+}
+
+/// Waits until exactly `count` of the downloads run, and shows that it stays so.
+async fn runs(engine: &Engine, ids: &[String], count: usize) -> Vec<String> {
+    for _ in 0..500 {
+        if running(engine, ids).await.len() == count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = running(engine, ids).await;
+    assert_eq!(now.len(), count, "running: {now:?}");
+    now
+}
+
+#[tokio::test]
+async fn ac1_a_queue_runs_as_many_downloads_as_its_limit_and_the_next_starts_when_one_ends() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, _) = queue(&engine, 2, None).await;
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        ids.push(add_to(&engine, &queue, &format!("fake://host/{n}.bin")).await);
+    }
+    let first = runs(&engine, &ids, 2).await;
+    assert_eq!(first, ids[..2], "the first two in the order of adding");
+    assert_eq!(engine.item(&ids[2]).await["state"], "queued");
+
+    assert_eq!(engine.wish(&first[0], "paused").await.0, 200);
+    engine.until(&first[0], "paused").await;
+    let next = runs(&engine, &ids, 2).await;
+    assert_eq!(next, [ids[1].clone(), ids[2].clone()]);
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn ac2_a_site_runs_as_many_downloads_as_its_limit_inside_a_queue() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, _) = queue(&engine, 5, Some(1)).await;
+    let a1 = add_to(&engine, &queue, "fake://site-a/1.bin").await;
+    let a2 = add_to(&engine, &queue, "fake://SITE-A/2.bin").await;
+    let b1 = add_to(&engine, &queue, "fake://site-b/1.bin").await;
+    let ids = [a1.clone(), a2.clone(), b1.clone()];
+    assert_eq!(runs(&engine, &ids, 2).await, [a1.clone(), b1]);
+    assert_eq!(engine.item(&a2).await["state"], "queued");
+
+    assert_eq!(engine.wish(&a1, "paused").await.0, 200);
+    engine.until(&a1, "paused").await;
+    assert!(runs(&engine, &ids, 2).await.contains(&a2));
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn ac3_a_limit_that_is_saved_is_used_by_the_running_engine() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, revision) = queue(&engine, 1, None).await;
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        ids.push(add_to(&engine, &queue, &format!("fake://host/{n}.bin")).await);
+    }
+    runs(&engine, &ids, 1).await;
+
+    let revision = change(&engine, &queue, revision, &json!({"files_at_once": 3})).await;
+    runs(&engine, &ids, 3).await;
+
+    // A lower limit stops nothing that runs; it only keeps the waiting ones waiting.
+    change(&engine, &queue, revision, &json!({"files_at_once": 1})).await;
+    assert_eq!(runs(&engine, &ids, 3).await.len(), 3);
+    assert_eq!(engine.wish(&ids[0], "paused").await.0, 200);
+    engine.until(&ids[0], "paused").await;
+    runs(&engine, &ids, 2).await;
+
+    // A paused queue starts nothing; when it goes on, its downloads start.
+    let (other, other_revision) = self::queue(&engine, 2, None).await;
+    let held = change(&engine, &other, other_revision, &json!({"paused": true})).await;
+    let waiting = add_to(&engine, &other, "fake://host/w.bin").await;
+    runs(&engine, std::slice::from_ref(&waiting), 0).await;
+    change(&engine, &other, held, &json!({"paused": false})).await;
+    runs(&engine, std::slice::from_ref(&waiting), 1).await;
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn a_queue_that_is_deleted_gives_its_downloads_to_the_main_queue_which_starts_them() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, revision) = queue(&engine, 1, None).await;
+    change(&engine, &queue, revision, &json!({"paused": true})).await;
+    let id = add_to(&engine, &queue, "fake://host/a.bin").await;
+    runs(&engine, std::slice::from_ref(&id), 0).await;
+    assert_eq!(
+        engine
+            .call("DELETE", &format!("/queues/{queue}"), None)
+            .await
+            .0,
+        204
+    );
+    runs(&engine, std::slice::from_ref(&id), 1).await;
+    engine.end().await;
+}

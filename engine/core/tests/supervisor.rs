@@ -291,11 +291,15 @@ fn rig() -> Rig {
 }
 
 fn rig_with(lab: Lab) -> Rig {
+    rig_made(lab, Supervisor::new)
+}
+
+fn rig_made(lab: Lab, make: fn(Arc<dyn Keep>, Arc<dyn Work>, Events) -> Supervisor) -> Rig {
     log();
     let (tx, events) = broadcast::channel(64);
     let (store, lab) = (Arc::new(Store::default()), Arc::new(lab));
     Rig {
-        supervisor: Supervisor::new(store.clone(), lab.clone(), Events(tx)),
+        supervisor: make(store.clone(), lab.clone(), Events(tx)),
         store,
         lab,
         events,
@@ -764,4 +768,20 @@ fn an_event_of_a_step_gets_the_id_and_the_revision_and_other_events_stay() {
         }
     );
     assert_eq!(stamp(&removed, &d), removed);
+}
+
+#[tokio::test]
+async fn a_supervisor_by_the_caller_starts_a_queued_download_only_on_the_turn_the_caller_sends() {
+    let rig = rig_made(Lab::new(), Supervisor::by_caller);
+    rig.adopt("dl_a", State::Queued, "plain").await;
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    rig.reaches("dl_a", State::Paused).await;
+    rig.supervisor.signal("dl_a", 0, Signal::Start).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Queued));
+
+    rig.supervisor.signal("dl_a", 0, Signal::Turn).await;
+    rig.reaches("dl_a", State::Completed).await;
 }

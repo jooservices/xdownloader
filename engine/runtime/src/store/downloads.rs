@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
+use xd_core::admission::Limits;
 use xd_core::control::{Event, Failure, Page, Query, Snapshot};
 use xd_core::resume::Mark;
 use xd_core::supervisor::Keep;
@@ -12,7 +13,7 @@ use xd_store_kit::{Migration, Pool, append, migrate, prepare, stored_events};
 use xd_store_kit::{StoreError as Error, Tx};
 use xd_test_kit::store_suite::{DownloadStore, StoreError};
 
-use super::page::{Key, build, token};
+use super::page::{Key, build, place_key, token};
 use super::row::{COLUMNS, Raw, mark_of, mark_text};
 
 const MIGRATIONS: [Migration; 3] = [
@@ -32,6 +33,34 @@ const MIGRATIONS: [Migration; 3] = [
         sql: include_str!("queues.sql"),
     },
 ];
+
+/// The downloads that wait, the downloads that run and the limits of the queues.
+#[derive(Default)]
+pub struct Turns {
+    pub waiting: Vec<Snapshot>,
+    pub running: Vec<Snapshot>,
+    pub limits: Limits,
+}
+
+/// A queue as stored: id, files at once, files per site, paused.
+type Stored = (String, i64, Option<i64>, bool);
+
+/// The limits of the stored queues. There is no limit over all queues yet. A paused queue allows
+/// no file, so what waits in it stays; what runs goes on.
+fn limits(queues: Vec<Stored>) -> Limits {
+    let mut limits = Limits {
+        total: u16::MAX,
+        ..Limits::default()
+    };
+    let files = |n: i64| u16::try_from(n).unwrap_or(u16::MAX);
+    for (id, at_once, per_site, paused) in queues {
+        limits
+            .queues
+            .insert(id.clone(), if paused { 0 } else { files(at_once) });
+        limits.per_site.extend(per_site.map(|n| (id, files(n))));
+    }
+    limits
+}
 
 /// The store of downloads on the pool of the engine.
 pub struct SqliteDownloads(Pool);
@@ -124,6 +153,54 @@ impl SqliteDownloads {
                 ))
             })
             .collect()
+    }
+
+    /// What decides which downloads start: those that wait in the order of their queues, those
+    /// that run, and the limits of the queues. A queue that is paused lets nothing start.
+    ///
+    /// # Errors
+    /// The error of the store; `Damaged` when a row cannot be understood.
+    pub async fn turns(&self) -> Result<Turns, Error> {
+        let rows = |state: &str| {
+            let order = if state == "queued" {
+                place_key()
+            } else {
+                "id".into()
+            };
+            format!(
+                "SELECT {COLUMNS} FROM core_download WHERE state = '{state}' ORDER BY {order}, id"
+            )
+        };
+        let (waiting, running) = (rows("queued"), rows("running"));
+        let (waiting, running, queues) = self
+            .0
+            .read(move |c| {
+                let read = |sql: &str| -> Result<Vec<Raw>, Error> {
+                    let mut statement = c.prepare(sql)?;
+                    let rows = statement.query_map([], Raw::read)?;
+                    Ok(rows.collect::<Result<_, _>>()?)
+                };
+                let mut statement =
+                    c.prepare("SELECT id, files_at_once, per_site, paused FROM core_queue")?;
+                let queues = statement
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                Ok((
+                    read(&waiting)?,
+                    read(&running)?,
+                    queues.collect::<Result<Vec<_>, _>>()?,
+                ))
+            })
+            .await?;
+        let snapshots = |raws: Vec<Raw>| {
+            raws.into_iter()
+                .map(Raw::into_snapshot)
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Turns {
+            waiting: snapshots(waiting)?,
+            running: snapshots(running)?,
+            limits: limits(queues),
+        })
     }
 
     /// One download, or `None` when there is none with this id.

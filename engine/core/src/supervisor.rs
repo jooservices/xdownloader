@@ -80,6 +80,8 @@ struct Inner {
     work: Arc<dyn Work>,
     events: Events,
     downloads: Lock<HashMap<String, Arc<Mutex<Entry>>>>,
+    /// `true`: a queued download waits until the caller sends `Turn`; `false`: it has its turn at once.
+    by_caller: bool,
 }
 
 /// One download at a time is handled: the signals of the same download wait for each other, those of others do not.
@@ -90,17 +92,28 @@ pub struct Supervisor {
 impl Supervisor {
     /// A supervisor without downloads.
     pub fn new(keep: Arc<dyn Keep>, work: Arc<dyn Work>, events: Events) -> Self {
+        Self::made(keep, work, events, false)
+    }
+
+    /// A supervisor that never starts a queued download by itself: the caller decides, for example
+    /// by the limits of the queues, and sends `Turn` to the ones that may start.
+    pub fn by_caller(keep: Arc<dyn Keep>, work: Arc<dyn Work>, events: Events) -> Self {
+        Self::made(keep, work, events, true)
+    }
+
+    fn made(keep: Arc<dyn Keep>, work: Arc<dyn Work>, events: Events, by_caller: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 keep,
                 work,
                 events,
                 downloads: Lock::default(),
+                by_caller,
             }),
         }
     }
 
-    /// Takes a new or stored download under control. A queued one gets the signal `Turn` at once, because queues come with XDWL-136.
+    /// Takes a new or stored download under control. A queued one gets the signal `Turn` at once, unless the supervisor is made [`Supervisor::by_caller`].
     /// A stored download that was running has no workers any more, so it is queued again.
     pub async fn adopt(&self, snapshot: Snapshot, mark: Option<Mark>) {
         let id = snapshot.id.clone();
@@ -111,7 +124,7 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.clone(), Arc::new(Mutex::new(entry)));
-        if queued {
+        if queued && !self.inner.by_caller {
             self.signal(&id, 0, Signal::Turn).await;
         }
     }
@@ -227,8 +240,8 @@ impl Inner {
         e.snapshot.state = state;
         e.goal = goal;
         let Err(undone) = self.run(e, &effects).await else {
-            // Before queues exist (XDWL-136) a download that is queued has its turn at once.
-            return (state == State::Queued).then_some(Signal::Turn);
+            // A download that is queued has its turn at once, unless the caller gives the turns.
+            return (state == State::Queued && !self.by_caller).then_some(Signal::Turn);
         };
         (e.snapshot, e.goal, e.attempt) = backup;
         undone

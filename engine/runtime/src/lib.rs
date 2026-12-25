@@ -9,6 +9,7 @@ mod lock;
 mod log;
 pub mod modules;
 pub mod recover;
+mod schedule;
 pub mod settings;
 pub mod store;
 mod transfer;
@@ -256,6 +257,14 @@ fn disk(folder: &Path) -> Result<Arc<dyn Files>, StartError> {
     Ok(Arc::new(DiskFiles::new(roots)))
 }
 
+/// What the core gives to the assembly.
+type Core = (
+    Arc<RwLock<Registry>>,
+    Context,
+    http::Desk,
+    schedule::Scheduler,
+);
+
 /// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
 /// were stored go on.
 async fn core(
@@ -266,7 +275,7 @@ async fn core(
     secrets: Arc<dyn Secrets>,
     os: Arc<dyn Os>,
     hub: Arc<xd_api_kit::ProgressHub>,
-) -> Result<(Arc<RwLock<Registry>>, Context, http::Desk), StartError> {
+) -> Result<Core, StartError> {
     let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
     let files = disk(folder)?;
@@ -283,7 +292,8 @@ async fn core(
     *registry.write().await = Registry::start(all, cx.clone()).await;
     commands.adopt_stored().await.map_err(StartError::Store)?;
     let desk = desk(&pool, store, os, hub).await?;
-    Ok((registry, cx, desk))
+    let turns = commands.scheduler();
+    Ok((registry, cx, desk, turns))
 }
 
 /// The routes of every part of the API, put under `/api/v1`.
@@ -370,7 +380,7 @@ pub async fn serve(
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
-    let (registry, cx, desk) = core(
+    let (registry, cx, desk, turns) = core(
         wired.clone(),
         pool.clone(),
         &events,
@@ -396,6 +406,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let copies = tokio::spawn(daily.run(stop.clone()));
+    let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);
     let state = ApiState {
         downloads: cx.downloads,
@@ -429,7 +440,7 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = tokio::join!(copies, feed);
+    let _ = tokio::join!(copies, feed, starts);
     let mut registry = registry.write().await;
     for id in ids {
         registry.stop(id).await;

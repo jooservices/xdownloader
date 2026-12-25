@@ -394,10 +394,21 @@ impl Engine {
 
     /// One call of the API with the key of this computer: the status and the body.
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+        self.call_with(method, path, body, "").await
+    }
+
+    /// [`Self::call`] with more header lines, each ended by `\r\n`.
+    pub async fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        headers: &str,
+    ) -> (u16, Value) {
         let text = body.map(Value::to_string).unwrap_or_default();
         let request = format!(
             "{method} /api/v1{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
-             Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+             Authorization: Bearer {}\r\nContent-Type: application/json\r\n{headers}\
              Content-Length: {}\r\n\r\n{text}",
             self.key,
             text.len()

@@ -296,6 +296,23 @@ fn drop_queue(tx: &Tx<'_>, id: &str) -> Done<()> {
     Ok(Ok(()))
 }
 
+/// Tells the engine that a queue changed, so that the limits are used at once.
+fn told(api: &ApiState, event: Event) {
+    let _ = api.events.0.send(event);
+}
+
+/// [`told`] for a queue that exists with this revision.
+fn told_changed(api: &ApiState, queue: &Queue) {
+    let revision = u64::try_from(queue.revision).unwrap_or(0);
+    told(
+        api,
+        Event::Changed {
+            id: queue.id.clone(),
+            revision,
+        },
+    );
+}
+
 fn shown(status: StatusCode, queue: &Queue) -> Response {
     let revision = u64::try_from(queue.revision).unwrap_or(0);
     let headers = AppendHeaders([(header::ETAG, etag(revision))]);
@@ -330,6 +347,7 @@ pub(super) async fn create(State(api): State<ApiState>, body: Bytes) -> Result<R
     let input: QueueInput = parse(&body)?;
     input.check()?;
     let queue = api.pool.write(move |tx| insert(tx, &input)).await?;
+    told_changed(&api, &queue);
     Ok(shown(StatusCode::CREATED, &queue))
 }
 
@@ -358,6 +376,7 @@ pub(super) async fn change(
         .pool
         .write(move |tx| change_queue(tx, &id, read, change))
         .await??;
+    told_changed(&api, &queue);
     Ok(shown(StatusCode::OK, &queue))
 }
 
@@ -376,7 +395,9 @@ pub(super) async fn remove(
     State(api): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
+    let gone = id.clone();
     api.pool.write(move |tx| drop_queue(tx, &id)).await??;
+    told(&api, Event::Removed { id: gone });
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -407,5 +428,6 @@ pub(super) async fn order(
         .pool
         .write(move |tx| arrange(tx, &id, read, &wanted.ids))
         .await??;
+    told_changed(&api, &queue);
     Ok(shown(StatusCode::OK, &queue))
 }
