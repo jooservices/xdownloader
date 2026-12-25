@@ -249,20 +249,28 @@ mod tests {
         assert_eq!(RoleName::Viewer.role(), Role::Viewer);
     }
 
+    const DOWNLOADS: &str = "/api/v1/downloads";
+
     #[test]
-    fn a_scope_allows_what_it_names() {
-        let (get, head, post) = (Method::GET, Method::HEAD, Method::POST);
-        let (put, delete) = (Method::PUT, Method::DELETE);
-        assert!(Scope::ReadOnly.allows(&get, "/api/v1/downloads"));
-        assert!(Scope::ReadOnly.allows(&head, "/api/v1/downloads"));
-        assert!(!Scope::ReadOnly.allows(&post, "/api/v1/downloads"));
-        assert!(Scope::AddOnly.allows(&get, "/api/v1/clients"));
-        assert!(Scope::AddOnly.allows(&post, "/api/v1/downloads"));
-        assert!(Scope::AddOnly.allows(&post, "/api/v1/probes"));
-        assert!(!Scope::AddOnly.allows(&post, "/api/v1/downloads/dl_1/moves"));
-        assert!(!Scope::AddOnly.allows(&put, "/api/v1/downloads"));
-        assert!(!Scope::AddOnly.allows(&delete, "/api/v1/downloads/dl_1"));
-        assert!(Scope::All.allows(&delete, "/api/v1/downloads/dl_1"));
+    fn read_only_allows_get_and_head() {
+        assert!(Scope::ReadOnly.allows(&Method::GET, DOWNLOADS));
+        assert!(Scope::ReadOnly.allows(&Method::HEAD, DOWNLOADS));
+        assert!(!Scope::ReadOnly.allows(&Method::POST, DOWNLOADS));
+    }
+
+    #[test]
+    fn add_only_allows_reading_and_the_post_that_adds() {
+        assert!(Scope::AddOnly.allows(&Method::GET, "/api/v1/clients"));
+        assert!(Scope::AddOnly.allows(&Method::POST, DOWNLOADS));
+        assert!(Scope::AddOnly.allows(&Method::POST, "/api/v1/probes"));
+        assert!(!Scope::AddOnly.allows(&Method::POST, "/api/v1/downloads/dl_1/moves"));
+        assert!(!Scope::AddOnly.allows(&Method::PUT, DOWNLOADS));
+        assert!(!Scope::AddOnly.allows(&Method::DELETE, "/api/v1/downloads/dl_1"));
+    }
+
+    #[test]
+    fn all_allows_everything() {
+        assert!(Scope::All.allows(&Method::DELETE, "/api/v1/downloads/dl_1"));
     }
 
     #[test]
