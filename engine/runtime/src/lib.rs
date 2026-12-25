@@ -288,9 +288,10 @@ async fn core(
         hub.clone(),
     ));
     let commands = Arc::new(commands::Commands::new(store.clone(), work, events.clone()));
-    let (cx, _settings) = context(events, commands.clone(), files, secrets);
+    let (cx, _settings) = context(events, commands.clone(), files.clone(), secrets);
     *registry.write().await = Registry::start(all, cx.clone()).await;
-    commands.adopt_stored().await.map_err(StartError::Store)?;
+    let adopted = commands.adopt_stored(&*files).await;
+    adopted.map_err(StartError::Store)?;
     let desk = desk(&pool, store, os, hub).await?;
     let turns = commands.scheduler();
     Ok((registry, cx, desk, turns))

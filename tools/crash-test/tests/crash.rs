@@ -262,3 +262,20 @@ fn wrong_words_print_the_usage_and_end_with_2() {
         err(&output)
     );
 }
+
+#[test]
+fn two_runs_of_one_seed_one_after_the_other_both_end_with_the_right_file() {
+    engine();
+    let keep = TempDir::new().expect("a folder");
+    let words = ["--seed", "7", "--runs", "1", "--size", SMALL];
+    let first = run(&words, keep.path(), "");
+    assert_eq!(code(&first), 0, "{}", err(&first));
+    // What a run that was cut off leaves behind: the second run must not see it.
+    let folder = keep.path().join("run-1").join("user").join("Downloads");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    std::fs::write(folder.join("crash.bin"), b"of the first").expect("a file");
+    let second = run(&words, keep.path(), "");
+    assert_eq!(code(&second), 0, "{}", err(&second));
+    let left = std::fs::read_dir(keep.path()).expect("the folder").count();
+    assert_eq!(left, 0, "nothing of either run stays");
+}

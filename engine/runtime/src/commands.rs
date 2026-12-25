@@ -8,7 +8,7 @@ use xd_core::control::{
     ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
     State,
 };
-use xd_core::files::Removal;
+use xd_core::files::{Files, Removal};
 use xd_core::supervisor::{Supervisor, Work};
 use xd_core::transition::Signal;
 use xd_store_kit::StoreError;
@@ -44,8 +44,8 @@ impl Commands {
     ///
     /// # Errors
     /// The error of the store.
-    pub(crate) async fn adopt_stored(&self) -> Result<(), StoreError> {
-        recover(&*self.store, &self.supervisor)
+    pub(crate) async fn adopt_stored(&self, files: &dyn Files) -> Result<(), StoreError> {
+        recover(&*self.store, &self.supervisor, files)
             .await
             .map(drop)
             .map_err(inward)
@@ -391,7 +391,8 @@ mod tests {
         held.desired = Desired::Running;
         held.hold = Some(Failure::new("vpn.down"));
         store.put(&held, None, None).await.unwrap();
-        commands.adopt_stored().await.unwrap();
+        let files = DiskFiles::new(BTreeMap::new());
+        commands.adopt_stored(&files).await.unwrap();
         commands.clear(&id, "other").await.unwrap();
         assert_eq!(commands.get(&id).await.unwrap().state, State::Held);
         commands.clear(&id, "vpn.down").await.unwrap();

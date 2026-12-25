@@ -1,7 +1,10 @@
 //! From the link to the file, with every way the transfer can go wrong.
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use serde_json::json;
+use tempfile::TempDir;
 
 use crate::rig::{Ending, Engine, Plan, Script, Setup, SourceKind, content};
 
@@ -140,6 +143,58 @@ async fn the_mark_survives_a_restart_of_the_engine() {
     second.until(&id, "completed").await;
     assert_eq!(script.ranges(), [0..1000, 200..1000]);
     assert_eq!(second.saved("a.bin"), content(1000));
+    second.end().await;
+}
+
+/// The engine publishes the file and ends before it can store that: the store refuses the state
+/// `completed`, which leaves the disk and the store as a kill between the two does.
+async fn ended_before_the_state_was_stored(script: &Arc<Script>) -> (TempDir, String) {
+    let engine = Engine::start(script).await;
+    let db = engine.dir.path().join("home").join("engine.db");
+    let store = rusqlite::Connection::open(db).unwrap();
+    let refuse = "CREATE TRIGGER kill BEFORE INSERT ON core_download WHEN NEW.state = 'completed' \
+                  BEGIN SELECT RAISE(ABORT, 'killed'); END";
+    store.execute_batch(refuse).unwrap();
+    let id = engine.add(LINK).await;
+    let file = engine.folder().join("a.bin");
+    for _ in 0..1000 {
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let dir = engine.end().await;
+    let state = "SELECT state FROM core_download";
+    let stored: String = store.query_row(state, [], |row| row.get(0)).unwrap();
+    assert_eq!(stored, "running");
+    store.execute_batch("DROP TRIGGER kill").unwrap();
+    (dir, id)
+}
+
+#[tokio::test]
+async fn a_kill_after_the_rename_is_finished_by_the_restart() {
+    let script = Script::new(Plan::file(1000));
+    let (dir, id) = ended_before_the_state_was_stored(&script).await;
+    // The server is gone: nothing has to be asked of it.
+    script.change(|plan| plan.probe_error = Some("source.missing"));
+    let second = Engine::start_in(dir, &script, Setup::Normal).await;
+    let item = second.until(&id, "completed").await;
+    assert_eq!(item["done"].as_u64(), Some(1000));
+    assert!(item["failure"].is_null(), "{item}");
+    assert_eq!(second.saved("a.bin"), content(1000));
+    assert_eq!(script.ranges().len(), 1);
+    second.end().await;
+}
+
+#[tokio::test]
+async fn a_final_file_of_another_size_stays_a_conflict_after_a_restart() {
+    let script = Script::new(Plan::file(1000));
+    let (dir, id) = ended_before_the_state_was_stored(&script).await;
+    std::fs::write(dir.path().join("downloads").join("a.bin"), b"mine").unwrap();
+    let second = Engine::start_in(dir, &script, Setup::Normal).await;
+    let failed = second.until(&id, "failed").await;
+    assert_eq!(failed["failure"]["code"], "file.exists");
+    assert_eq!(second.saved("a.bin"), b"mine");
     second.end().await;
 }
 
