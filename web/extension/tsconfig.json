@@ -7,5 +7,5 @@
     "types": ["chrome", "vite/client"]
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["**/*.test.ts", "dist", "node_modules", ".wxt"]
+  "exclude": ["**/*.test.ts", "dist", "node_modules"]
 }
