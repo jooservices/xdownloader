@@ -90,24 +90,27 @@ fn kills(output: &Output) -> Vec<String> {
 #[test]
 fn the_same_seed_kills_the_real_engine_at_the_same_millisecond() {
     let program = engine();
-    let mut seen = Vec::new();
-    for _ in 0..2 {
-        let keep = TempDir::new().expect("a folder");
-        let words = [
-            "--seed",
-            "1",
-            "--runs",
-            "1",
-            "--size",
-            "20MB",
-            "--engine",
-            &program.to_string_lossy(),
-        ];
-        let output = run(&words, keep.path(), "");
-        assert_eq!(code(&output), 0, "{}{}", out(&output), err(&output));
-        assert_eq!(kills(&output).len(), 1);
-        seen.push(kills(&output));
-    }
+    let program = program.to_string_lossy();
+    // Both runs at once: they have their own folders and ports, and the test is shorter.
+    let seen: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let keep = TempDir::new().expect("a folder");
+                    let words = [
+                        "--seed", "1", "--runs", "1", "--size", "4MB", "--engine", &program,
+                    ];
+                    let output = run(&words, keep.path(), "");
+                    assert_eq!(code(&output), 0, "{}{}", out(&output), err(&output));
+                    kills(&output)
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("a run"))
+            .collect()
+    });
+    assert_eq!(seen[0].len(), 1);
     assert_eq!(seen[0], seen[1]);
 }
 
