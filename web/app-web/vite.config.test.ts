@@ -1,13 +1,12 @@
 import { expect, test } from "vitest";
-import config, { entryName, isSample } from "./vite.config.ts";
-
-test("isSample reads the --sample flag", () => {
-  expect(isSample(["node", "vite", "--sample"])).toBe(true);
-  expect(isSample(["node", "vite"])).toBe(false);
-});
+import config, { entryName } from "./vite.config.ts";
 
 test("the build goes to dist", () => {
   expect(config.build?.outDir).toBe("dist");
+});
+
+test("sample mode uses Vite's built-in mode and has no injected CLI flag", () => {
+  expect(config.define).toBeUndefined();
 });
 
 test("the events worker is built as a module file, never inlined", () => {

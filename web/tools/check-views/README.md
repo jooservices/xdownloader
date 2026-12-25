@@ -6,4 +6,4 @@ Checks: picture (Playwright `toHaveScreenshot`, `maxDiffPixelRatio` 0.01), axe W
 
 - `views.json`: view code to address. A new view adds one line.
 - Pictures: `docs/design/V13-desktop.png`, `-desktop-dark`, `-phone`, `-phone-dark` (css pixels, scale 1). A size without a picture file is only noted.
-- Without `--url` the app starts with the sample data: `npm run dev -w @xdownloader/app-web -- --sample`.
+- Without `--url` the app starts with the sample data: `npm run dev -w @xdownloader/app-web -- --mode sample`.

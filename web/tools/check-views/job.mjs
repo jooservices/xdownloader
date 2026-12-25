@@ -36,9 +36,9 @@ export function toPosix(file, separator = path.sep) {
   return file.split(separator).join('/');
 }
 
-/** The app with the sample data of the design file instead of the engine (E4.7.7: npm run dev -- --sample). */
+/** The app with the sample data of the design file instead of the engine. */
 export function appCommand(port) {
-  return `npm run dev -w @xdownloader/app-web -- --sample --host 127.0.0.1 --port ${port} --strictPort`;
+  return `npm run dev -w @xdownloader/app-web -- --mode sample --host 127.0.0.1 --port ${port} --strictPort`;
 }
 
 export function readJob(env) {

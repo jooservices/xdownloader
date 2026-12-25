@@ -7,6 +7,8 @@ beforeEach(() => {
 
 afterEach(() => {
   Reflect.deleteProperty(navigator, "locks");
+  vi.doUnmock("./sample-mode.ts");
+  vi.unstubAllEnvs();
   vi.resetModules();
   document.body.innerHTML = "";
   window.history.pushState({}, "", "/");
@@ -24,6 +26,15 @@ test("main mounts the app into #root", async () => {
 test("main does nothing without #root", async () => {
   await import("./main.tsx");
   expect(document.body.innerHTML).toBe("");
+});
+
+test("main installs the sample data before mounting when Vite selects sample mode", async () => {
+  const install = vi.fn();
+  vi.doMock("./sample-mode.ts", () => ({ installSampleData: install }));
+  vi.stubEnv("MODE", "sample");
+  document.body.innerHTML = "";
+  await import("./main.tsx");
+  expect(install).toHaveBeenCalledWith(globalThis);
 });
 
 test("main registers the worker of the shell", async () => {
