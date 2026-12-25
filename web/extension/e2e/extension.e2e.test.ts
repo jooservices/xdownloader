@@ -56,7 +56,7 @@ test("AC1 integration: one click on a ZIP is seen once", async () => {
   await withExtension(async (context, extensionHost, port) => {
     await clickZip(context, port);
     const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionHost}/popup.html`);
+    await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
     await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
   });
 });
@@ -65,7 +65,7 @@ test("AC2 integration: a browser without proxy catches a ZIP and explains the mi
   await withExtension(async (context, extensionHost, port) => {
     await clickZip(context, port);
     const options = await context.newPage();
-    await options.goto(`chrome-extension://${extensionHost}/options.html`);
+    await options.goto(`chrome-extension://${extensionHost}/options/index.html`);
     await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
   });
 });
