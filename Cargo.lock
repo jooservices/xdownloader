@@ -4817,6 +4817,7 @@ name = "xd-assist"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "bytes",
  "futures-util",
  "http-body-util",
@@ -4825,12 +4826,19 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-native-certs",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-rustls",
+ "tower",
  "url",
+ "utoipa",
+ "utoipa-axum",
+ "xd-api-kit",
  "xd-core",
  "xd-net-kit",
+ "xd-store-kit",
  "xd-test-kit",
 ]
 

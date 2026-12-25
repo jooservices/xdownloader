@@ -1,6 +1,9 @@
 //! The providers against a server that speaks the form of OpenAI and the form of Anthropic.
 mod support;
 
+#[path = "extra/preview.rs"]
+mod preview;
+
 use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
 use support::{Loopback, Reply, Server, keys};
