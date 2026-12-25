@@ -334,9 +334,6 @@ pub(super) async fn create(State(api): State<ApiState>, body: Bytes) -> Result<R
 }
 
 /// Changes the limits, the name or the pause of a queue.
-///
-/// A value that cannot be used is 422 `queue.invalid`; the approved file does not list it for this
-/// operation.
 #[utoipa::path(
     patch,
     path = "/queues/{id}",
@@ -346,6 +343,7 @@ pub(super) async fn create(State(api): State<ApiState>, body: Bytes) -> Result<R
         (status = 200, description = "Done", body = Queue),
         (status = 404, description = "queue.missing", body = ProblemBody),
         (status = 412, description = "revision.old", body = ProblemBody),
+        (status = 422, description = "queue.invalid {field}", body = ProblemBody),
     ),
 )]
 pub(super) async fn change(
@@ -364,14 +362,13 @@ pub(super) async fn change(
 }
 
 /// Deletes a queue; its downloads move to the main queue.
-///
-/// A queue that does not exist is 404 `queue.missing`; the approved file does not list it.
 #[utoipa::path(
     delete,
     path = "/queues/{id}",
     params(("id" = String, Path)),
     responses(
         (status = 204, description = "Done"),
+        (status = 404, description = "queue.missing", body = ProblemBody),
         (status = 409, description = "queue.main", body = ProblemBody),
     ),
 )]
@@ -383,10 +380,9 @@ pub(super) async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Puts the downloads in the order of `ids`; the ones not named follow in their old order.
-///
-/// A missing queue is 404 `queue.missing`, and an id that is not a download of the queue, or that
-/// is named twice, is 422 `queue.invalid` with the field `ids`; the approved file lists neither.
+/// Puts the downloads in the order of `ids`; the ones not named follow in their old order. An id
+/// that is not a download of the queue, or that is named twice, is 422 `queue.invalid` with the
+/// field `ids`.
 #[utoipa::path(
     put,
     path = "/queues/{id}/order",
@@ -394,7 +390,9 @@ pub(super) async fn remove(
     request_body = QueueOrder,
     responses(
         (status = 200, description = "Done", body = Queue),
+        (status = 404, description = "queue.missing", body = ProblemBody),
         (status = 412, description = "revision.old", body = ProblemBody),
+        (status = 422, description = "queue.invalid {field}", body = ProblemBody),
     ),
 )]
 pub(super) async fn order(
