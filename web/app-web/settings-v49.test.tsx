@@ -287,3 +287,15 @@ test("AC4 axe reports nothing and the keyboard reaches every control in reading 
   expect(at.every((i) => i >= 0)).toBe(true);
   expect(at).toEqual([...at].sort((x, y) => x - y));
 });
+
+test("AC1 the groups, the rows, the hints and the page choice for a phone are in the order of the picture", async () => {
+  open();
+  await ready();
+  const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  expect(titles).toEqual(["Tải và kết nối", "Mặc định", "Khi có lỗi", "Lưu file", "Sau khi tải", "Giao thức"]);
+  const names = screen.getAllByText(/./, { selector: ".setting-name" }).map((n) => n.textContent);
+  expect(names).toEqual(["File cùng lúc", "Kết nối mỗi file", "Tổng tốc độ", "Tải sẵn khi hộp thoại còn mở", "Số lần thử lại", "Chờ tối đa", "Đổi kết nối chậm", "File chậm nhường chỗ", "Kiểm lại đoạn nối khi tải tiếp", "Thư mục", "Trùng tên", "Giữ ngày giờ của server", "Đuôi file đang tải", "Kiểm checksum nếu trang có công bố", "Quét virus", "Kiểm chữ ký số", "Tự giải nén", "HTTP/2", "HTTP/3", "Kết nối giống trình duyệt", "Mở port cho torrent"]);
+  const hints = screen.getAllByText(/./, { selector: ".setting-hint" }).map((n) => n.textContent);
+  expect(hints).toEqual(["0 là tự tìm mức tốt nhất cho từng server", "0 là không giới hạn", "Tránh ghép hai phiên bản khác nhau của file", "Dùng khi trang từ chối app tải"]);
+  expect(screen.getByLabelText("Nhóm cài đặt", { selector: "input" })).toHaveValue("Tải và kết nối");
+});

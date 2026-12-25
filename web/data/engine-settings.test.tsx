@@ -107,13 +107,15 @@ test("a queue is read from the list and saved with its revision", async () => {
 });
 
 test("nothing is ready while the engine is closed, or has no such module, queue or answer", async () => {
-  routes["GET /api/v1/modules/core/settings"] = () => new Response(null, { status: 204 });
-  routes["GET /api/v1/queues"] = () => new Response(null, { status: 204 });
-  routes["GET /api/v1/modules/library/settings"] = () => replyProblem(500);
+  const answered: string[] = [];
+  routes["GET /api/v1/modules/core/settings"] = () => (answered.push("core"), new Response(null, { status: 204 }));
+  routes["GET /api/v1/queues"] = () => (answered.push("queues"), new Response(null, { status: 204 }));
+  routes["GET /api/v1/modules/library/settings"] = () => (answered.push("library"), replyProblem(500));
   const core = renderHook(() => useSetting<number>(moduleTarget("core"), "tries"));
   const queue = renderHook(() => useSetting<number>(queueTarget("main"), "files_at_once"));
   const library = renderHook(() => useSetting<number>(moduleTarget("library"), "checksum"));
-  await new Promise((done) => setTimeout(done, 50));
+  await waitFor(() => expect(answered.sort()).toEqual(["core", "library", "queues"]));
+  await act(async () => undefined);
   expect([core, queue, library].map((hook) => hook.result.current.ready)).toEqual([false, false, false]);
   act(() => store.setConnection("engine_stopped"));
   expect(core.result.current.ready).toBe(false);
