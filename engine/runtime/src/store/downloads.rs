@@ -105,7 +105,7 @@ impl SqliteDownloads {
         mark: Option<&Mark>,
         events: &[Event],
     ) -> Result<(), Error> {
-        self.put_with(s, mark, events, |_, _| {}).await
+        self.put_with(s, mark, events, |_, _| Ok(())).await
     }
 
     /// Like [`Self::put_all`], plus `after`, which runs in the same transaction with the previous
@@ -121,7 +121,7 @@ impl SqliteDownloads {
         after: F,
     ) -> Result<(), Error>
     where
-        F: FnOnce(&Tx<'_>, Option<State>) + Send + 'static,
+        F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
     {
         let row = Raw::of(s);
         let id = s.id.clone();
@@ -130,17 +130,14 @@ impl SqliteDownloads {
         let events = events.to_vec();
         self.0
             .write(move |tx| {
-                let previous = tx
+                let before: Option<String> = tx
                     .query_row(
                         "SELECT state FROM core_download WHERE id = ?1",
                         params![&id],
-                        |r| r.get::<_, String>(0),
+                        |r| r.get(0),
                     )
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    .and_then(state_of);
+                    .optional()?;
+                let previous = before.as_deref().map(state_of).transpose()?;
                 tx.execute(
                     &format!(
                         "INSERT OR REPLACE INTO core_download({COLUMNS}) VALUES ({})",
@@ -156,8 +153,7 @@ impl SqliteDownloads {
                 events
                     .iter()
                     .try_for_each(|event| append(tx, event).map(drop))?;
-                after(tx, previous);
-                Ok(())
+                after(tx, previous)
             })
             .await
     }

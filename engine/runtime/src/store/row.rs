@@ -35,8 +35,8 @@ pub(super) fn state_text(state: State) -> &'static str {
 }
 
 /// The state for a text stored in the column `state`.
-pub(super) fn state_of(text: &str) -> Option<State> {
-    value_of(&STATES, text).ok()
+pub(super) fn state_of(text: &str) -> Result<State, StoreError> {
+    value_of(&STATES, text)
 }
 
 /// The SQL that turns the column `state` into its place in the order of [`State`].

@@ -445,9 +445,9 @@ pub async fn serve(
     let mut extra = vec![
         xd_feature_library::saved_filter_routes(),
         http::status_routes(status),
-        insight,
         live,
     ];
+    extra.extend(insight);
     let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
     extra.push(people);
     let router = api(app, modules, &backups, extra, state);

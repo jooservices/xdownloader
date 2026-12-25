@@ -29,7 +29,7 @@ impl Diary {
         let id = snapshot.id.clone();
         self.store
             .put_with(snapshot, None, std::slice::from_ref(event), move |tx, _| {
-                let _ = xd_insight::store::log::note_in(tx, &id, "added", &[]);
+                xd_insight::store::log::note_in(tx, &id, "added", &[])
             })
             .await
     }
@@ -41,20 +41,14 @@ fn record_change(
     before: Option<State>,
     state: State,
     failure: Option<&Failure>,
-) {
+) -> Result<(), StoreError> {
     if before == Some(state) {
-        return;
+        return Ok(());
     }
     match state {
-        State::Running => {
-            let _ = xd_insight::store::log::note_in(tx, id, "started", &[]);
-        }
-        State::Paused => {
-            let _ = xd_insight::store::log::note_in(tx, id, "paused", &[]);
-        }
-        State::Completed => {
-            let _ = xd_insight::store::log::note_in(tx, id, "completed", &[]);
-        }
+        State::Running => xd_insight::store::log::note_in(tx, id, "started", &[]),
+        State::Paused => xd_insight::store::log::note_in(tx, id, "paused", &[]),
+        State::Completed => xd_insight::store::log::note_in(tx, id, "completed", &[]),
         State::Failed => {
             if let Some(failure) = failure {
                 let values: Vec<(&str, String)> = failure
@@ -62,11 +56,11 @@ fn record_change(
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.clone()))
                     .collect();
-                let _ = xd_insight::store::log::note_in(tx, id, &failure.code, &values);
+                xd_insight::store::log::note_in(tx, id, &failure.code, &values)?;
             }
-            let _ = xd_insight::store::log::note_in(tx, id, "failed", &[]);
+            xd_insight::store::log::note_in(tx, id, "failed", &[])
         }
-        State::Queued | State::Held => {}
+        State::Queued | State::Held => Ok(()),
     }
 }
 
@@ -83,7 +77,7 @@ impl Keep for Diary {
         let failure = download.failure.clone();
         self.store
             .put_with(download, mark, events, move |tx, before| {
-                record_change(tx, &id, before, state, failure.as_ref());
+                record_change(tx, &id, before, state, failure.as_ref())
             })
             .await
             .map_err(failure_of)
@@ -124,17 +118,17 @@ mod tests {
         }
     }
 
-    async fn setup() -> (tempfile::TempDir, Pool, Diary) {
+    async fn setup() -> (tempfile::TempDir, Pool, Arc<SqliteDownloads>, Diary) {
         let dir = tempfile::tempdir().unwrap();
         let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
         let store = Arc::new(SqliteDownloads::open(pool.clone()).await.unwrap());
         xd_insight::prepare(&pool).await.unwrap();
-        (dir, pool, Diary::new(store))
+        (dir, pool, store.clone(), Diary::new(store))
     }
 
     #[tokio::test]
     async fn diary_records_state_transitions_and_ignores_unchanged_or_unlogged_states() {
-        let (_dir, pool, diary) = setup().await;
+        let (_dir, pool, _store, diary) = setup().await;
         let id = "dl_1";
         let added = snapshot(id, State::Queued, None);
         let event = Event::Changed {
@@ -213,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn diary_does_not_record_when_store_save_fails() {
-        let (_dir, pool, diary) = setup().await;
+        let (_dir, pool, _store, diary) = setup().await;
         pool.write(|tx| {
             tx.execute_batch(
                 "CREATE TRIGGER refuse BEFORE INSERT ON core_download \
@@ -229,5 +223,97 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "store.failed");
         assert!(read(&pool, "dl_fail", None).await.unwrap().items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_insight_log_insert_rolls_back_add_and_save() {
+        let (_dir, pool, store, diary) = setup().await;
+        let kept = snapshot("dl_existing", State::Queued, None);
+        let event = Event::Changed {
+            id: kept.id.clone(),
+            revision: 1,
+        };
+        diary.add(&kept, &event).await.unwrap();
+
+        pool.write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER refuse_log BEFORE INSERT ON insight_log \
+                 BEGIN SELECT RAISE(ABORT, 'log refused'); END",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let added = snapshot("dl_new", State::Queued, None);
+        let add_event = Event::Changed {
+            id: added.id.clone(),
+            revision: 1,
+        };
+        let add_err = diary.add(&added, &add_event).await.unwrap_err();
+        assert_eq!(add_err.code(), "store.failed");
+        assert!(store.one("dl_new").await.unwrap().is_none());
+
+        let save_err = diary
+            .save(&snapshot("dl_existing", State::Running, None), None, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(save_err.code, "store.failed");
+        assert_eq!(
+            store.one("dl_existing").await.unwrap().unwrap().state,
+            State::Queued
+        );
+
+        let fail_err = diary
+            .save(
+                &snapshot(
+                    "dl_existing",
+                    State::Failed,
+                    Some(Failure::new("source.busy")),
+                ),
+                None,
+                &[],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(fail_err.code, "store.failed");
+        assert_eq!(
+            store.one("dl_existing").await.unwrap().unwrap().state,
+            State::Queued
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupted_previous_state_or_missing_download_table_rolls_back_save() {
+        let (_dir, pool, store, diary) = setup().await;
+        let row = snapshot("dl_bad", State::Queued, None);
+        store.put(&row, None, None).await.unwrap();
+        pool.write(|tx| {
+            tx.execute(
+                "UPDATE core_download SET state = 'mystery' WHERE id = 'dl_bad'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let damaged = diary
+            .save(&snapshot("dl_bad", State::Running, None), None, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(damaged.code, "store.damaged");
+        assert!(read(&pool, "dl_bad", None).await.unwrap().items.is_empty());
+
+        pool.write(|tx| {
+            tx.execute_batch("DROP TABLE core_download")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let missing = diary
+            .save(&snapshot("dl_bad", State::Running, None), None, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "store.failed");
     }
 }

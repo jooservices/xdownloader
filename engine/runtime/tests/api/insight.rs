@@ -25,7 +25,7 @@ async fn mounted_insight_routes_match_openapi_yaml() {
     )
     .await
     .unwrap();
-    let code = serde_json::to_value(document(vec![routes])).unwrap();
+    let code = serde_json::to_value(document(routes)).unwrap();
     assert_eq!(compare(&code, &approved()), Vec::<String>::new());
     let paths = code["paths"].as_object().unwrap();
     for path in [
@@ -45,7 +45,7 @@ async fn roles_and_ownership_are_enforced_on_mounted_insight_routes() {
     let routes = insight(&rig.state.pool, rig.fake.clone(), vec!["http".to_owned()])
         .await
         .unwrap();
-    let (router, _) = assemble(vec![routes], rig.state.clone());
+    let (router, _) = assemble(routes, rig.state.clone());
 
     let call = |method: Method, uri: &str, body: Option<Bytes>, actor: Actor| {
         let mut req = request(method, uri, &[("content-type", "application/json")], body);
@@ -109,6 +109,46 @@ async fn roles_and_ownership_are_enforced_on_mounted_insight_routes() {
     )
     .await;
     own_gain.problem(404, "gain.one_lane");
+}
+
+#[tokio::test]
+async fn viewer_gets_own_download_log_and_is_refused_on_error_reports_via_kit_guard() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/a.bin", 1);
+    rig.fake.all.lock().unwrap()[0].owner = "alice".to_owned();
+    let routes = insight(&rig.state.pool, rig.fake.clone(), vec!["http".to_owned()])
+        .await
+        .unwrap();
+    xd_insight::store::log::note(&rig.state.pool, &id, "added", &[])
+        .await
+        .unwrap();
+    let (router, _) = assemble(routes, rig.state.clone());
+
+    let viewer = Actor {
+        user: "alice".to_owned(),
+        role: Role::Viewer,
+        via: Via::Web,
+    };
+    let mut log_req = request(
+        Method::GET,
+        &format!("/api/v1/downloads/{id}/log"),
+        &[],
+        None,
+    );
+    log_req.extensions_mut().insert(viewer.clone());
+    let log = answer(&router, log_req).await;
+    assert_eq!(log.status, StatusCode::OK, "{}", log.body);
+    assert_eq!(log.body["items"][0]["code"], "added");
+
+    let mut report_req = request(
+        Method::POST,
+        "/api/v1/error-reports",
+        &[("content-type", "application/json")],
+        Some(Bytes::from(r#"{"hours":1}"#)),
+    );
+    report_req.extensions_mut().insert(viewer);
+    let refused = answer(&router, report_req).await;
+    refused.problem(403, "access.denied");
 }
 
 #[tokio::test]
