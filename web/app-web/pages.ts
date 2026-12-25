@@ -12,4 +12,4 @@ export type PageEntry = {
 };
 
 // One list of pages. Each entry becomes one route (see routes.tsx).
-export const pages: PageEntry[] = [];
+export const pages: PageEntry[] = [{ id: "settings", path: "/settings", title: "settings.title", advanced: false }];

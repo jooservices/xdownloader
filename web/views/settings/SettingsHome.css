@@ -1,0 +1,21 @@
+.set-title { margin: 0; font: 600 19px/1.35 var(--font-head); }
+.set-nav { position: sticky; top: 0; }
+.hit { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.hit:hover { background: var(--raised); }
+.hit:focus-visible, .setting:focus-visible { outline: 2px solid var(--accent); }
+.hit:disabled { cursor: default; opacity: 0.6; }
+.hit .strong { display: block; font-weight: 600; }
+.hit .sub { display: block; color: var(--ink-2); font-size: 14px; }
+.set-pick { display: none; }
+@media (max-width: 760px) {
+  .set-nav { position: static; }
+  .set-nav nav { display: none; }
+  .set-pick { display: block; }
+}
+.set-none { color: var(--ink-2); margin: 0; }
+.set-nav nav { display: grid; gap: 2px; }
+.set-link { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.set-link:hover { background: var(--raised); }
+.set-link[aria-current="page"] { background: var(--accent-soft, var(--raised)); font-weight: 600; }
+.set-link:focus-visible { outline: 2px solid var(--accent); }
+.set-link:disabled { cursor: default; opacity: 0.6; }
