@@ -43,10 +43,8 @@ pub(super) fn command() -> Command {
 
 /// Starts the main queue with the revision returned by `GET /queues`.
 pub(super) async fn start(client: &Client) -> Result<(), CliError> {
-    let queues: Vec<QueueRevision> = client
-        .send(Method::GET, "/queues", &[], None)
-        .await?
-        .read()?;
+    let reply = client.send(Method::GET, "/queues", &[], None).await?;
+    let queues: Vec<QueueRevision> = reply.read()?;
     let revision = queues
         .iter()
         .find(|queue| queue.id == "main")
