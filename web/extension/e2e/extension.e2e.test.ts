@@ -56,8 +56,11 @@ test("AC1 integration: one click on a ZIP is seen once", async () => {
   await withExtension(async (context, extensionHost, port) => {
     await clickZip(context, port);
     const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
-    await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
+    // The popup reads the count once; the worker of a cold browser may store it a moment later.
+    await expect(async () => {
+      await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
+      await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download", { timeout: 1000 });
+    }).toPass({ timeout: 15000 });
   });
 });
 
