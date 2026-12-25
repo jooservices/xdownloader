@@ -74,6 +74,21 @@ function problem(status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/problem+json" } });
 }
 
+// api-kit etag.rs: If-Match is a revision only when it is a quoted whole number. Anything else is no revision.
+function readRevision(header: string | null): number | undefined {
+  if (header === null || !/^"\d+"$/.test(header)) {
+    return undefined;
+  }
+  return Number(header.slice(1, -1));
+}
+
+type ModuleSettings = { id: string; value: Record<string, unknown>; revision: number };
+type SettingPatch = { id: string; ifMatch: string | null; body: Record<string, unknown>; status: number };
+
+function moduleRow(id: string): { id: string; name: string; enabled: boolean; state: string; needs: string[]; failure: null } {
+  return { id, name: id, enabled: true, state: "running", needs: [], failure: null };
+}
+
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 }
@@ -98,6 +113,10 @@ export function startEngine() {
   const reversals: string[] = [];
   // The log of a download, page by page; a download without one answers 404.
   const logs = new Map<string, unknown[][]>();
+  // Module settings keep a revision. A quoted If-Match that is not that revision is 412, as the settings route does.
+  // A missing header is no revision (etag.rs) and the change is applied; downloads are stricter and answer 428.
+  const moduleSettings = new Map<string, ModuleSettings>();
+  const settingPatches: SettingPatch[] = [];
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let onOperate: (body: Body) => Reply = (body) => replyJson(operation(body), 202);
@@ -228,9 +247,48 @@ export function startEngine() {
     return onCreate(body);
   }
 
+  function moduleRead(held: ModuleSettings): Response {
+    const reply = json({ schema: {}, value: held.value });
+    reply.headers.set("ETag", `"${held.revision}"`);
+    return reply;
+  }
+
+  async function moduleWrite(held: ModuleSettings, request: Request): Promise<Response> {
+    const ifMatch = request.headers.get("if-match");
+    const body = (await request.json()) as Record<string, unknown>;
+    const read = readRevision(ifMatch);
+    const stale = read !== undefined && read !== held.revision;
+    settingPatches.push({ id: held.id, ifMatch, body, status: stale ? 412 : 200 });
+    if (stale) {
+      return replyProblem(412, "revision.old");
+    }
+    held.value = { ...held.value, ...body };
+    held.revision += 1;
+    return json({ value: held.value });
+  }
+
+  async function moduleRoute(request: Request, url: URL): Promise<Response | undefined> {
+    if (request.method === "GET" && url.pathname === "/api/v1/modules" && moduleSettings.size > 0) {
+      return json([...moduleSettings.keys()].map(moduleRow));
+    }
+    const id = /^\/api\/v1\/modules\/([^/]+)\/settings$/.exec(url.pathname)?.[1];
+    const held = id === undefined ? undefined : moduleSettings.get(id);
+    if (held === undefined) {
+      return undefined;
+    }
+    if (request.method === "GET") {
+      return moduleRead(held);
+    }
+    return request.method === "PATCH" ? moduleWrite(held, request) : undefined;
+  }
+
   async function route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     calls.push({ path: url.pathname, lastId: request.headers.get("last-event-id"), query: url.search });
+    const fromModule = await moduleRoute(request, url);
+    if (fromModule !== undefined) {
+      return fromModule;
+    }
     const one = /^\/api\/v1\/downloads\/(.+)$/.exec(url.pathname)?.[1];
     if (request.method === "PATCH" && one !== undefined) {
       return patch(one, request.headers.get("if-match"), (await request.json()) as Record<string, unknown>);
@@ -259,6 +317,10 @@ export function startEngine() {
     operations,
     reversals,
     logs,
+    settingPatches,
+    setModule(id: string, value: Record<string, unknown>, revision = 1) {
+      moduleSettings.set(id, { id, value: { ...value }, revision });
+    },
     operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
     reversing: (fn: (id: string) => Reply) => void (onReverse = fn),
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
