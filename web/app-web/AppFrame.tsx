@@ -8,10 +8,10 @@ import { useEffect, useState, type JSX } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { addressOf, placeOf, visiblePages } from "./frame-model.ts";
 import { pages } from "./pages.ts";
+import { PhoneFrame } from "./PhoneFrame.tsx";
 import "./AppFrame.css";
 
 const ADD = "/downloads/add";
-const LIST = "/downloads";
 
 function Brand(): JSX.Element {
   const t = useText();
@@ -74,25 +74,6 @@ function Bar(p: { lost: boolean; busy: boolean }): JSX.Element {
   );
 }
 
-function Tabs(p: { lost: boolean; path: string }): JSX.Element {
-  const t = useText();
-  const navigate = useNavigate();
-  const tabs = [
-    { to: LIST, icon: "download", name: t("frame.tab_downloads") },
-    { to: ADD, icon: "plus", name: t("frame.tab_add") },
-  ] as const;
-  return (
-    <nav className="frame-tabs" aria-label={t("frame.quick")}>
-      {tabs.map((tab) => (
-        <button key={tab.to} type="button" disabled={p.lost} aria-current={p.path === tab.to ? "page" : undefined} onClick={() => navigate(tab.to)}>
-          <Icon name={tab.icon} size={22} />
-          <span>{tab.name}</span>
-        </button>
-      ))}
-    </nav>
-  );
-}
-
 /** The frame of the web app: top bar with the speed, the side list, the bar with the two buttons, and the view. */
 export function AppFrame(): JSX.Element {
   const t = useText();
@@ -148,7 +129,7 @@ export function AppFrame(): JSX.Element {
           <Outlet />
         </div>
       </main>
-      <Tabs lost={lost} path={here.pathname} />
+      <PhoneFrame />
     </div>
   );
 }

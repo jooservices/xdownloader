@@ -31,6 +31,8 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },
         { path: SETTINGS, element: <SettingsHome /> },
         { path: `${SETTINGS}/:page`, element: <SettingsHome /> },
+        { path: "/schedule", element: null },
+        { path: "/devices", element: null },
         ...entries.filter((entry) => entry.path !== SETTINGS).map((entry) => ({ path: entry.path, element: null })),
       ],
     },

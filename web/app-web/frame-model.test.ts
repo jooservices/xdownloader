@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { addressOf, placeOf, visiblePages } from "./frame-model.ts";
+import { addressOf, placeOf, TABS, tabOf, visiblePages } from "./frame-model.ts";
 import type { PageEntry } from "./pages.ts";
 
 const caps = (capabilities: string[], role: "admin" | "member" | "viewer" = "admin") => ({
@@ -58,4 +58,25 @@ test("a place has an address", () => {
   expect(addressOf({ group: "filter", id: "f 1" }, list)).toBe("/downloads?filter=f%201");
   expect(addressOf({ group: "page", id: "schedule" }, list)).toBe("/schedule");
   expect(addressOf({ group: "page", id: "gone" }, list)).toBe("/downloads");
+});
+
+test("the bar of a phone marks the place that is open", () => {
+  expect(tabOf("/downloads")).toBe("downloads");
+  expect(tabOf("/downloads/dl_1/log")).toBe("downloads");
+  expect(tabOf("/downloads/add")).toBe("add");
+  expect(tabOf("/schedule")).toBe("schedule");
+  expect(tabOf("/devices")).toBe("devices");
+  expect(tabOf("/settings/general")).toBe("settings");
+  expect(tabOf("/settings/other")).toBe("settings");
+  expect(tabOf("/setup")).toBeUndefined();
+});
+
+test("every place of the bar has an address", () => {
+  expect(TABS.map((tab) => [tab.id, tab.to])).toEqual([
+    ["downloads", "/downloads"],
+    ["schedule", "/schedule"],
+    ["add", "/downloads/add"],
+    ["devices", "/devices"],
+    ["settings", "/settings/general"],
+  ]);
 });

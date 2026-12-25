@@ -19,3 +19,13 @@ test("main does nothing without #root", async () => {
   await import("./main.tsx");
   expect(document.body.innerHTML).toBe("");
 });
+
+test("main registers the worker of the shell", async () => {
+  const register = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", { ...navigator, serviceWorker: { register } });
+  vi.stubEnv("PROD", true);
+  await import("./main.tsx");
+  expect(register).toHaveBeenCalledWith("/sw.js");
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
