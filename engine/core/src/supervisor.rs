@@ -1,6 +1,7 @@
 //! Keeps the state of every download and does what the table in [`crate::transition`] says. No other code changes a state.
 use crate::{
-    control::{Desired, Event, Events, Failure, Snapshot, State, Stop},
+    admission,
+    control::{ControlError, Desired, Event, Events, Failure, Snapshot, State, Stop},
     resume::Mark,
     source::Probe,
     transition::{Effect, Goal, Next, Signal, next},
@@ -61,7 +62,7 @@ impl Report {
     pub async fn signal(&self, signal: Signal) {
         self.inner
             .clone()
-            .signal(self.id.clone(), self.attempt, signal)
+            .signal(self.id.clone(), self.attempt, signal, None)
             .await;
     }
 }
@@ -133,8 +134,40 @@ impl Supervisor {
     pub async fn signal(&self, id: &str, attempt: u32, signal: Signal) {
         self.inner
             .clone()
-            .signal(id.to_owned(), attempt, signal)
+            .signal(id.to_owned(), attempt, signal, None)
             .await;
+    }
+
+    /// Makes a download urgent: the others of its queue that run or wait are paused and get
+    /// `paused_by` set to it, then it starts at once, whatever the limits of the queue say. When it
+    /// completes or fails, exactly those that it paused start again; what the user paused stays.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id; `Denied` with `download.completed` when it is complete.
+    pub async fn urgent(&self, id: &str) -> Result<(), ControlError> {
+        let all = self.inner.snapshots().await;
+        let urgent = all
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or(ControlError::NotFound)?;
+        if urgent.state == State::Completed {
+            return Err(ControlError::Denied {
+                code: "download.completed".into(),
+            });
+        }
+        let queue = admission::queue_of(urgent);
+        let same: Vec<Snapshot> = all
+            .iter()
+            .filter(|s| admission::queue_of(s) == queue)
+            .cloned()
+            .collect();
+        for other in admission::to_pause(id, &same) {
+            let by = Some(id.to_owned());
+            self.inner.clone().signal(other, 0, Signal::Stop, by).await;
+        }
+        self.signal(id, 0, Signal::Start).await;
+        self.signal(id, 0, Signal::Turn).await;
+        Ok(())
     }
 
     /// The state of a download that is under control.
@@ -180,18 +213,93 @@ impl Inner {
         downloads.get(id).cloned()
     }
 
-    fn signal(self: Arc<Self>, id: String, attempt: u32, signal: Signal) -> Task {
+    /// `by` is the urgent download that sends a `Stop`; `None` for a user or any other sender.
+    fn signal(
+        self: Arc<Self>,
+        id: String,
+        attempt: u32,
+        signal: Signal,
+        by: Option<String>,
+    ) -> Task {
         Box::pin(async move {
             let Some(entry) = self.entry(&id) else {
                 debug!(%id, signal = signal.name(), "ignored: unknown download");
                 return;
             };
-            let mut entry = entry.lock().await;
-            let mut pending = Some(signal);
-            while let Some(signal) = pending.take() {
-                pending = self.apply(&mut entry, attempt, signal).await;
+            let ended = self.step(&entry, attempt, signal, by).await;
+            if ended {
+                self.wake(&id).await;
             }
         })
+    }
+
+    /// Handles a signal and what follows from it. `true` when the download has just ended
+    /// (completed or failed) by it.
+    async fn step(
+        self: &Arc<Self>,
+        entry: &Mutex<Entry>,
+        attempt: u32,
+        signal: Signal,
+        by: Option<String>,
+    ) -> bool {
+        let mut entry = entry.lock().await;
+        let before = entry.snapshot.state;
+        let (marked, revision) = (entry.snapshot.paused_by.clone(), entry.snapshot.revision);
+        let mut pending = Some(signal);
+        while let Some(signal) = pending.take() {
+            who_paused(&mut entry, &signal, by.as_ref());
+            pending = self.apply(&mut entry, attempt, signal).await;
+        }
+        if entry.snapshot.paused_by != marked && entry.snapshot.revision == revision {
+            self.keep_mark(&mut entry, marked).await;
+        }
+        let after = entry.snapshot.state;
+        before != after && matches!(after, State::Completed | State::Failed)
+    }
+
+    /// `paused_by` changed without a step that saves, so it is saved by itself and told, like any
+    /// change. When the store refuses, the old value comes back.
+    async fn keep_mark(&self, e: &mut Entry, old: Option<String>) {
+        e.snapshot.revision += 1;
+        let told = Event::Changed {
+            id: e.snapshot.id.clone(),
+            revision: e.snapshot.revision,
+        };
+        let saved = self
+            .keep
+            .save(&e.snapshot, e.mark.as_ref(), std::slice::from_ref(&told))
+            .await;
+        if let Err(failure) = saved {
+            warn!(id = %e.snapshot.id, code = %failure.code, "not saved, the mark is undone");
+            e.snapshot.revision -= 1;
+            e.snapshot.paused_by = old;
+            return;
+        }
+        let _ = self.events.0.send(told);
+    }
+
+    /// Snapshots of every download that is under control.
+    async fn snapshots(&self) -> Vec<Snapshot> {
+        let entries: Vec<_> = self
+            .downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        let mut all = Vec::with_capacity(entries.len());
+        for entry in entries {
+            all.push(entry.lock().await.snapshot.clone());
+        }
+        all
+    }
+
+    /// Starts again the downloads that the urgent download `ended` paused.
+    async fn wake(self: &Arc<Self>, ended: &str) {
+        let all = self.snapshots().await;
+        for id in admission::to_wake(ended, &all) {
+            self.clone().signal(id, 0, Signal::Start, None).await;
+        }
     }
 
     /// Returns a signal that follows from this one.
@@ -364,6 +472,20 @@ fn guard(report: Report, task: Task) {
     });
 }
 
+/// Who decided that a download stops or starts. A start or a stop of the user takes the mark of an
+/// urgent download away; the stop of an urgent one puts it on a download that runs or waits.
+fn who_paused(e: &mut Entry, signal: &Signal, by: Option<&String>) {
+    match (signal, by) {
+        (Signal::Start, _) | (Signal::Stop, None) => e.snapshot.paused_by = None,
+        (Signal::Stop, Some(urgent))
+            if matches!(e.snapshot.state, State::Running | State::Queued) =>
+        {
+            e.snapshot.paused_by = Some(urgent.clone());
+        }
+        _ => {}
+    }
+}
+
 /// The probe waits for the workers; the size it found is the size of the download, so the list can show it.
 fn keep_probe(e: &mut Entry, probe: Probe) {
     let found = probe.items.first().and_then(|item| item.size);
@@ -429,5 +551,65 @@ pub fn stamp(event: &Event, d: &Snapshot) -> Event {
             failure: failure.clone(),
         },
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(state: State, paused_by: Option<&str>) -> Entry {
+        let snapshot = Snapshot {
+            id: "dl_a".into(),
+            name: "a.bin".into(),
+            target: Default::default(),
+            request: Default::default(),
+            desired: Desired::Running,
+            state,
+            hold: None,
+            paused_by: paused_by.map(Into::into),
+            done: 0,
+            size: None,
+            owner: "local".into(),
+            by: "user".into(),
+            group: None,
+            plan: Default::default(),
+            failure: None,
+            added_at: 0,
+            revision: 1,
+        };
+        Entry::new(snapshot, None)
+    }
+
+    #[test]
+    fn the_stop_of_an_urgent_download_marks_what_runs_or_waits() {
+        let urgent = "dl_d".to_owned();
+        for state in [State::Running, State::Queued] {
+            let mut e = entry(state, None);
+            who_paused(&mut e, &Signal::Stop, Some(&urgent));
+            assert_eq!(e.snapshot.paused_by.as_deref(), Some("dl_d"));
+        }
+    }
+
+    #[test]
+    fn the_stop_of_an_urgent_download_marks_nothing_that_has_ended_or_is_paused() {
+        let urgent = "dl_d".to_owned();
+        for state in [State::Completed, State::Failed, State::Paused, State::Held] {
+            let mut e = entry(state, None);
+            who_paused(&mut e, &Signal::Stop, Some(&urgent));
+            assert_eq!(e.snapshot.paused_by, None);
+        }
+    }
+
+    #[test]
+    fn a_start_or_a_stop_of_the_user_takes_the_mark_away_and_other_signals_keep_it() {
+        for signal in [Signal::Start, Signal::Stop] {
+            let mut e = entry(State::Paused, Some("dl_d"));
+            who_paused(&mut e, &signal, None);
+            assert_eq!(e.snapshot.paused_by, None);
+        }
+        let mut e = entry(State::Paused, Some("dl_d"));
+        who_paused(&mut e, &Signal::Turn, None);
+        assert_eq!(e.snapshot.paused_by.as_deref(), Some("dl_d"));
     }
 }

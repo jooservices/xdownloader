@@ -16,7 +16,9 @@ use std::{
 };
 use tokio::sync::{Semaphore, broadcast};
 use tracing_subscriber::fmt::MakeWriter;
-use xd_core::control::{Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target};
+use xd_core::control::{
+    ControlError, Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target,
+};
 use xd_core::lane::{Endpoint, Lane, LaneError, Stream as Connection};
 use xd_core::resume::{Mark, SavedPiece};
 use xd_core::source::{Item, Opened, Probe, RangedSource, Request, SourceError};
@@ -784,4 +786,177 @@ async fn a_supervisor_by_the_caller_starts_a_queued_download_only_on_the_turn_th
 
     rig.supervisor.signal("dl_a", 0, Signal::Turn).await;
     rig.reaches("dl_a", State::Completed).await;
+}
+
+// ---- XDWL-140: urgent downloads ----
+
+impl Rig {
+    /// The saved copies of a download, oldest first.
+    fn saved_of(&self, id: &str) -> Vec<Snapshot> {
+        let saved = self.store.saved.lock().unwrap();
+        let of = saved.iter().filter(|s| s.download.id == id);
+        of.map(|s| s.download.clone()).collect()
+    }
+
+    /// Two downloads that run, `a.bin` and `b.bin`, and `c.bin` that the user paused.
+    async fn three(&self) {
+        self.adopt("dl_a", State::Queued, "two-workers").await;
+        self.adopt("dl_b", State::Queued, "two-workers").await;
+        self.adopt("dl_c", State::Paused, "two-workers").await;
+        self.runs(2).await;
+        self.lab.worker_gate.add_permits(8);
+    }
+
+    async fn all_reach(&self, state: State, ids: &[&str]) {
+        for id in ids {
+            self.reaches(id, state).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn ac1_the_others_pause_while_the_urgent_one_runs_and_start_again_when_it_completes() {
+    let rig = rig();
+    rig.three().await;
+    rig.adopt("dl_d", State::Paused, "two-workers").await;
+
+    rig.supervisor.urgent("dl_d").await.unwrap();
+    rig.all_reach(State::Paused, &["dl_a", "dl_b"]).await;
+    assert_eq!(rig.supervisor.state("dl_d").await, Some(State::Running));
+    for id in ["dl_a", "dl_b"] {
+        let last = rig.saved_of(id).pop().unwrap();
+        assert_eq!(last.state, State::Paused);
+        assert_eq!(last.paused_by.as_deref(), Some("dl_d"));
+    }
+
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    rig.runs(3).await;
+    rig.all_reach(State::Running, &["dl_a", "dl_b"]).await;
+    assert_eq!(rig.supervisor.state("dl_c").await, Some(State::Paused));
+    assert!(rig.saved_of("dl_c").is_empty());
+    for id in ["dl_a", "dl_b"] {
+        assert_eq!(rig.saved_of(id).pop().unwrap().paused_by, None);
+    }
+}
+
+#[tokio::test]
+async fn ac3_the_others_run_again_within_two_seconds_when_the_urgent_one_fails() {
+    let rig = rig();
+    rig.three().await;
+    rig.adopt("dl_d", State::Paused, "probe-fails").await;
+
+    rig.supervisor.urgent("dl_d").await.unwrap();
+    rig.reaches("dl_d", State::Failed).await;
+    let again = async {
+        rig.runs(2).await;
+        rig.all_reach(State::Running, &["dl_a", "dl_b"]).await;
+    };
+    tokio::time::timeout(Duration::from_secs(2), again)
+        .await
+        .expect("a.bin and b.bin run again");
+    assert_eq!(rig.supervisor.state("dl_c").await, Some(State::Paused));
+}
+
+#[tokio::test]
+async fn an_urgent_download_pauses_the_waiting_ones_of_its_queue_and_starts_at_once() {
+    let rig = rig_made(Lab::new(), Supervisor::by_caller);
+    rig.adopt("dl_w", State::Queued, "plain").await;
+    let mut other = download("dl_o", State::Queued, "plain");
+    other.plan.queue = Some("night".into());
+    rig.supervisor.adopt(other, None).await;
+    rig.adopt("dl_d", State::Queued, "two-workers").await;
+
+    rig.supervisor.urgent("dl_d").await.unwrap();
+    assert_eq!(rig.supervisor.state("dl_w").await, Some(State::Paused));
+    assert_eq!(rig.supervisor.state("dl_o").await, Some(State::Queued));
+    assert_eq!(rig.supervisor.state("dl_d").await, Some(State::Running));
+    assert_eq!(rig.saved_of("dl_w")[0].paused_by.as_deref(), Some("dl_d"));
+
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    assert_eq!(rig.supervisor.state("dl_w").await, Some(State::Queued));
+    assert_eq!(rig.supervisor.state("dl_o").await, Some(State::Queued));
+}
+
+/// `dl_a` ran and is paused by the urgent `dl_d`, which runs.
+async fn paused_by_urgent() -> Rig {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    rig.lab.worker_gate.add_permits(8);
+    rig.adopt("dl_d", State::Paused, "two-workers").await;
+    rig.supervisor.urgent("dl_d").await.unwrap();
+    rig.reaches("dl_a", State::Paused).await;
+    rig
+}
+
+#[tokio::test]
+async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
+    let rig = paused_by_urgent().await;
+
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    assert_eq!(rig.saved_of("dl_a").pop().unwrap().paused_by, None);
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Paused));
+}
+
+#[tokio::test]
+async fn a_start_of_the_user_takes_a_download_out_of_the_hands_of_the_urgent_one() {
+    let rig = paused_by_urgent().await;
+
+    rig.supervisor.signal("dl_a", 0, Signal::Start).await;
+    rig.runs(2).await;
+    rig.reaches("dl_a", State::Running).await;
+    assert_eq!(rig.saved_of("dl_a").pop().unwrap().paused_by, None);
+}
+
+#[tokio::test]
+async fn an_unknown_or_completed_download_cannot_be_urgent() {
+    let rig = rig();
+    assert_eq!(
+        rig.supervisor.urgent("dl_x").await,
+        Err(ControlError::NotFound)
+    );
+    rig.adopt("dl_a", State::Queued, "plain").await;
+    rig.reaches("dl_a", State::Completed).await;
+    assert_eq!(
+        rig.supervisor.urgent("dl_a").await,
+        Err(ControlError::Denied {
+            code: "download.completed".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_mark_that_cannot_be_saved_is_undone_and_nothing_is_told() {
+    let mut rig = paused_by_urgent().await;
+    while rig.events.try_recv().is_ok() {}
+    let saves = rig.store.count();
+    rig.store.refuse.store(true, Ordering::SeqCst);
+
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    assert_eq!(rig.store.count(), saves);
+    assert!(rig.events.try_recv().is_err());
+    rig.store.refuse.store(false, Ordering::SeqCst);
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    rig.runs(2).await;
+    rig.reaches("dl_a", State::Running).await;
+}
+
+#[tokio::test]
+async fn a_mark_that_changes_alone_is_saved_with_a_new_revision_and_told() {
+    let mut rig = paused_by_urgent().await;
+    let revision = rig.saved_of("dl_a").pop().unwrap().revision;
+    while rig.events.try_recv().is_ok() {}
+
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    let last = rig.saved_of("dl_a").pop().unwrap();
+    assert_eq!((last.paused_by, last.revision), (None, revision + 1));
+    let told = Event::Changed {
+        id: "dl_a".into(),
+        revision: revision + 1,
+    };
+    assert_eq!(rig.event().await, told);
 }

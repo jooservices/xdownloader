@@ -2,7 +2,7 @@
 //!
 //! The supervisor starts nothing by itself. This task asks the admission rules of the core after
 //! every event (a download is added or ends, a queue changes) and gives a turn to each download
-//! they name.
+//! they name. The waiting ones are put in order first: priority, then the place the user gave.
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
@@ -37,7 +37,8 @@ impl Scheduler {
     /// Gives a turn to the downloads that may start now. Each turn is finished before the next
     /// one, so the count of running downloads is right when the rules are asked again.
     pub(crate) async fn fill(&self) {
-        let turns = self.store.turns().await.unwrap_or_default();
+        let mut turns = self.store.turns().await.unwrap_or_default();
+        admission::order(&mut turns.waiting, &turns.places);
         let ids = admission::start(&turns.waiting, &turns.running, &turns.limits);
         for id in ids {
             self.supervisor.signal(&id, 0, Signal::Turn).await;
