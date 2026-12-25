@@ -92,6 +92,19 @@ function makeDownload(row: Row, index: number): Download {
   };
 }
 
+// The waiting order of the main queue (V30). They are answered only to the filter `queue:main`, so the counts of the other views stay as they are.
+const waitingRows: Row[] = [
+  ["Bài giảng Giải tích 1 – Tuần 07.mp4", "lms.hust.edu.vn", "Video", "video", 812 * MB, "queued", 0, 0, 1, "Chính"],
+  ["debian-13.2.0-amd64-DVD-1.iso", "cdimage.debian.org", "Phần mềm", "program", 3.9 * GB, "queued", 0, 0, 1, "Chính"],
+  ["sintel-4k-master-frames-00001-21312.tar", "media.xiph.org", "Nén", "archive", 81 * GB, "queued", 0, 0, 1, "Chính"],
+  ["node-v24.11.0-x64.msi", "nodejs.org", "Phần mềm", "program", 31 * MB, "queued", 0, 0, 1, "Chính"],
+];
+
+export const sampleWaiting: Download[] = waitingRows.map((row, at) => {
+  const item = makeDownload(row, rows.length + at);
+  return { ...item, plan: { ...item.plan, priority: at === 0 ? 1 : 0 } };
+});
+
 const sampleEntries = rows.map((row, index) => ({ row, download: makeDownload(row, index) }));
 export const sampleDownloads: Download[] = sampleEntries.map((entry) => entry.download);
 
@@ -163,8 +176,8 @@ function summaryReply(): Response {
 
 function sampleQueues(): Queue[] {
   return [
-    { id: "main", name: "Chính", files_at_once: 3, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 },
-    { id: "night", name: "Ban đêm", files_at_once: 2, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 },
+    { id: "main", name: "Chính", files_at_once: 3, per_site: 2, bytes_per_sec: null, paused: false, waiting: sampleWaiting.length, revision: 1 },
+    { id: "night", name: "Ban đêm", files_at_once: 6, per_site: null, bytes_per_sec: null, paused: false, waiting: 0, revision: 1 },
   ];
 }
 
@@ -176,7 +189,10 @@ function capabilitiesReply(): Response {
   return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
 }
 
-function listReply(): Response {
+function listReply(url: URL): Response {
+  if (/(^|,)queue:main(,|$)/.test(url.searchParams.get("filter") ?? "")) {
+    return json({ items: sampleWaiting, next: null, total: sampleWaiting.length });
+  }
   return json({ items: sampleDownloads, next: null, total: sampleDownloads.length });
 }
 
@@ -184,7 +200,7 @@ function apiProblem(code: string, status: number): Response {
   return json({ type: "about:blank", status, code, values: {}, request_id: "sample" }, status, { "Content-Type": "application/problem+json" });
 }
 
-const fixedRoutes: Record<string, () => Response> = {
+const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/capabilities": capabilitiesReply,
   "/api/v1/events": streamReply,
   "/api/v1/downloads": listReply,
@@ -200,10 +216,11 @@ const fixedRoutes: Record<string, () => Response> = {
 
 /** Answers API reads locally with the sample values from the design file. */
 export function sampleResponse(request: Request): Response {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
   if (request.method !== "GET") return new Response(null, { status: 405 });
   const fixed = fixedRoutes[path];
-  if (fixed !== undefined) return fixed();
+  if (fixed !== undefined) return fixed(url);
   const module = /^\/api\/v1\/modules\/([^/]+)\/settings$/.exec(path);
   const moduleId = module?.[1];
   if (moduleId !== undefined) return settingsReply(moduleId);

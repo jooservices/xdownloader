@@ -46,7 +46,7 @@ function Running(p: { queue: Queue; off: boolean; report: Report }): JSX.Element
   const t = useText();
   const setting = useSetting<boolean>(queueTarget(p.queue.id), "paused");
   const paused = setting.value ?? p.queue.paused;
-  return <Switch label={t("queues.running")} checked={!paused} disabled={p.off || !setting.ready} onChange={(event) => void setting.save(!event.currentTarget.checked).then((saved) => p.report(saved))} />;
+  return <Switch className="queue-run" label={t("queues.running")} checked={!paused} disabled={p.off || !setting.ready} onChange={(event) => void setting.save(!event.currentTarget.checked).then((saved) => p.report(saved))} />;
 }
 
 /** One queue: its name (a press chooses it), its switch and its numbers. */

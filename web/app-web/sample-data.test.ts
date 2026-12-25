@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { sampleDownloads, sampleProgress, sampleResponse } from "./sample-data.ts";
+import { sampleDownloads, sampleProgress, sampleResponse, sampleWaiting } from "./sample-data.ts";
 
 function request(path: string, method = "GET"): Request {
   return new Request("http://localhost" + path, { method });
@@ -60,6 +60,23 @@ describe("design sample data", () => {
     expect(await json(sampleResponse(request("/api/v1/downloads/dl_3/log")))).toMatchObject({ items: [{ code: "source.refused" }] });
     expect(await json(sampleResponse(request("/api/v1/downloads/dl_0/log")))).toMatchObject({ items: [] });
     expect(await json(sampleResponse(request("/api/v1/downloads/missing/log")))).toMatchObject({ items: [] });
+  });
+
+  test("gives V30 the two queues and the four waiting files of the main queue, in order", async () => {
+    expect(await json(sampleResponse(request("/api/v1/queues")))).toMatchObject([
+      { id: "main", name: "Chính", files_at_once: 3, per_site: 2, bytes_per_sec: null, paused: false, waiting: 4 },
+      { id: "night", name: "Ban đêm", files_at_once: 6, bytes_per_sec: null },
+    ]);
+    const reply = (await json(sampleResponse(request("/api/v1/downloads?filter=queue:main,state:queued&sort=place")))) as { items: { name: string; state: string; plan: { priority: number; queue: string } }[]; total: number };
+    expect(reply.total).toBe(4);
+    expect(reply.items.map((item) => [item.name, item.plan.priority, item.state, item.plan.queue])).toEqual([
+      ["Bài giảng Giải tích 1 – Tuần 07.mp4", 1, "queued", "main"],
+      ["debian-13.2.0-amd64-DVD-1.iso", 0, "queued", "main"],
+      ["sintel-4k-master-frames-00001-21312.tar", 0, "queued", "main"],
+      ["node-v24.11.0-x64.msi", 0, "queued", "main"],
+    ]);
+    expect(sampleWaiting.map((item) => item.id)).toEqual(["dl_15", "dl_16", "dl_17", "dl_18"]);
+    expect(sampleDownloads.some((item) => sampleWaiting.some((one) => one.id === item.id))).toBe(false);
   });
 
   test("does not send writes or unknown API paths anywhere", async () => {
