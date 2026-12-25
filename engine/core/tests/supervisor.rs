@@ -877,8 +877,8 @@ async fn an_urgent_download_pauses_the_waiting_ones_of_its_queue_and_starts_at_o
     assert_eq!(rig.supervisor.state("dl_o").await, Some(State::Queued));
 }
 
-#[tokio::test]
-async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
+/// `dl_a` ran and is paused by the urgent `dl_d`, which runs.
+async fn paused_by_urgent() -> Rig {
     let rig = rig();
     rig.adopt("dl_a", State::Queued, "two-workers").await;
     rig.runs(1).await;
@@ -886,6 +886,12 @@ async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
     rig.adopt("dl_d", State::Paused, "two-workers").await;
     rig.supervisor.urgent("dl_d").await.unwrap();
     rig.reaches("dl_a", State::Paused).await;
+    rig
+}
+
+#[tokio::test]
+async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
+    let rig = paused_by_urgent().await;
 
     rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
     rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
@@ -897,13 +903,7 @@ async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
 
 #[tokio::test]
 async fn a_start_of_the_user_takes_a_download_out_of_the_hands_of_the_urgent_one() {
-    let rig = rig();
-    rig.adopt("dl_a", State::Queued, "two-workers").await;
-    rig.runs(1).await;
-    rig.lab.worker_gate.add_permits(8);
-    rig.adopt("dl_d", State::Paused, "two-workers").await;
-    rig.supervisor.urgent("dl_d").await.unwrap();
-    rig.reaches("dl_a", State::Paused).await;
+    let rig = paused_by_urgent().await;
 
     rig.supervisor.signal("dl_a", 0, Signal::Start).await;
     rig.runs(2).await;
