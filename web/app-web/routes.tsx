@@ -5,12 +5,14 @@ import { MenuPage } from "../views/downloads/MenuPage.tsx";
 import { DownloadList } from "../views/downloads/DownloadList.tsx";
 import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
+import { Queues } from "../views/plan/Queues.tsx";
 import { SettingsHome } from "../views/settings/SettingsHome.tsx";
 import { AppFrame } from "./AppFrame.tsx";
 import { pages, type PageEntry } from "./pages.ts";
 
 export const HOME = "/downloads";
 const SETTINGS = "/settings";
+const QUEUES = "/queues";
 
 function DetailRoute() {
   const { id, tab } = useParams();
@@ -33,9 +35,10 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },
         { path: SETTINGS, element: <SettingsHome /> },
         { path: `${SETTINGS}/:page`, element: <SettingsHome /> },
+        { path: QUEUES, element: <Queues /> },
         { path: "/schedule", element: null },
         { path: "/devices", element: null },
-        ...entries.filter((entry) => entry.path !== SETTINGS).map((entry) => ({ path: entry.path, element: null })),
+        ...entries.filter((entry) => entry.path !== SETTINGS && entry.path !== QUEUES).map((entry) => ({ path: entry.path, element: null })),
       ],
     },
     { path: "/setup", element: null },
