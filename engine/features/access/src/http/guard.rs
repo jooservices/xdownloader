@@ -1,15 +1,21 @@
-//! The guard: a request needs the cookie of an open session, and a change needs an equal `Origin`.
+//! The guard: a request needs the cookie of an open session, or the key of a client as a Bearer;
+//! a change with a cookie needs an equal `Origin`.
 
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::{COOKIE, HOST, ORIGIN};
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use futures_util::stream::unfold;
+use http_body_util::{BodyExt, StreamBody};
+use tokio::sync::broadcast::Receiver;
 use xd_api_kit::Problem;
 
 use super::COOKIE as NAME;
+use crate::clients::gone;
 use crate::sessions::{Accounts, Refused};
 
 /// The only route that needs no session: it opens one.
@@ -44,11 +50,64 @@ fn origin_equal(headers: &HeaderMap, required: bool) -> bool {
     origin.is_some() && origin == host.to_str().ok()
 }
 
+/// The key of `Authorization: Bearer <key>`. `None` when the request has no `Authorization`; `Some(None)`
+/// when it has one that is not a Bearer.
+fn bearer(headers: &HeaderMap) -> Option<Option<String>> {
+    let value = headers.get(AUTHORIZATION)?;
+    let key = value
+        .to_str()
+        .ok()
+        .and_then(|text| text.strip_prefix("Bearer "))
+        .map(|key| key.trim().to_string());
+    Some(key)
+}
+
+/// The response, with a body that ends when the client `id` is deleted. A stream of events of a
+/// key that is taken away must not go on.
+fn ends_with(response: Response, id: String, revoked: Receiver<String>) -> Response {
+    let (parts, body) = response.into_parts();
+    let frames = unfold(
+        (body, revoked, id),
+        |(mut body, mut revoked, id)| async move {
+            let next = tokio::select! {
+                frame = body.frame() => frame,
+                () = gone(&mut revoked, &id) => None,
+            };
+            next.map(|frame| (frame.map_err(axum::Error::new), (body, revoked, id)))
+        },
+    );
+    Response::from_parts(parts, Body::new(StreamBody::<_>::new(frames)))
+}
+
+/// A request with a key: no cookie, no `Origin` (a program sends none, and a key is never sent by
+/// a browser by itself). The actor is the client.
+async fn with_key(
+    accounts: &Accounts,
+    key: Option<String>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let revoked = accounts.watch();
+    let found = match key {
+        Some(key) => accounts.by_key(&key).await,
+        None => Ok(None),
+    };
+    match found {
+        Ok(Some((actor, id))) => {
+            request.extensions_mut().insert(actor);
+            ends_with(next.run(request).await, id, revoked)
+        }
+        Ok(None) => Refused::NoKey.into_response(),
+        Err(error) => Refused::Store(error).into_response(),
+    }
+}
+
 fn reads(method: &Method) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
-/// Lets a request through when it carries the cookie of an open session: the [`xd_api_kit::Actor`]
+/// Lets a request through when it carries the key of a client (`Authorization: Bearer xdl_...`; a
+/// key that is not known is 401 `access.no_key`), or the cookie of an open session: the [`xd_api_kit::Actor`]
 /// of the session is put into the request for the routes behind. `POST /api/v1/sessions` needs no
 /// cookie. Every other request is refused with 401 `session.refused`.
 ///
@@ -60,6 +119,9 @@ pub async fn guard(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(key) = bearer(request.headers()) {
+        return with_key(&accounts, key, request, next).await;
+    }
     let headers = request.headers();
     let sign_in = request.method() == Method::POST && request.uri().path() == SIGN_IN;
     if !origin_equal(headers, !sign_in && !reads(request.method())) {

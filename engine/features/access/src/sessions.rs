@@ -7,6 +7,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::broadcast;
+
 use sha2::{Digest, Sha256};
 use xd_api_kit::{Actor, Role, Via};
 use xd_core::control::{Failure, Secret};
@@ -37,6 +39,14 @@ pub enum Refused {
     Weak,
     /// The hash of a password could not be made.
     Hash(String),
+    /// A key that is not known or no longer there.
+    NoKey,
+    /// What a session does, a key does not: it has no session.
+    Denied,
+    /// A client that is not well described.
+    Invalid,
+    /// There is no client with this id.
+    Missing,
     /// The store failed.
     Store(StoreError),
 }
@@ -58,12 +68,17 @@ pub struct Current {
 
 /// What the sign-in, the guard and the routes share.
 pub struct Accounts {
-    pool: Pool,
+    pub(crate) pool: Pool,
     clock: Clock,
     codes: Arc<dyn StartCodes>,
     tries: Mutex<Throttle>,
     secure: bool,
+    /// The id of every client that is deleted; the streams of its key listen.
+    pub(crate) revoked: broadcast::Sender<String>,
 }
+
+/// How many deleted clients are kept for a stream that is slow to look; one that misses more ends.
+const REVOKED: usize = 64;
 
 /// 32 random bytes as lowercase hexadecimal characters.
 fn token() -> String {
@@ -103,6 +118,7 @@ impl Accounts {
             codes,
             tries: Mutex::new(Throttle::default()),
             secure: false,
+            revoked: broadcast::channel(REVOKED).0,
         }
     }
 
@@ -125,7 +141,7 @@ impl Accounts {
         self.secure
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 

@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 use xd_api_kit::Problem;
 use xd_core::control::Secret;
 
+use super::session;
 use crate::sessions::{Accounts, Current, Refused};
 
 /// The old password and the new one.
@@ -35,9 +36,10 @@ pub(super) struct Change {
 )]
 pub(super) async fn change(
     Extension(accounts): Extension<Arc<Accounts>>,
-    Extension(current): Extension<Current>,
+    current: Option<Extension<Current>>,
     body: Bytes,
 ) -> Result<StatusCode, Refused> {
+    let current = session(current)?;
     let Change { old, new } = serde_json::from_slice(&body).map_err(|_| Refused::Weak)?;
     accounts
         .change_password(&current, Secret(old), Secret(new))

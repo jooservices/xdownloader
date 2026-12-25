@@ -143,3 +143,110 @@ pub async fn change_password(
     })
     .await
 }
+
+/// A row of `access_client`, without the hash.
+#[derive(Clone)]
+pub struct Client {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub role: String,
+    pub scope: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+const CLIENT: &str = "id, name, kind, role, scope, created_at, last_used_at";
+
+fn client_of(row: &Row<'_>) -> rusqlite::Result<Client> {
+    Ok(Client {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        kind: row.get(2)?,
+        role: row.get(3)?,
+        scope: row.get(4)?,
+        created_at: row.get(5)?,
+        last_used_at: row.get(6)?,
+    })
+}
+
+/// Keeps a new client and the hash of its key.
+pub async fn add_client(pool: &Pool, client: Client, hash: [u8; 32]) -> Result<(), StoreError> {
+    pool.write(move |tx| {
+        tx.execute(
+            "INSERT INTO access_client(id, name, kind, role, scope, hash, created_at, last_used_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+            params![
+                client.id,
+                client.name,
+                client.kind,
+                client.role,
+                client.scope,
+                hash.to_vec(),
+                client.created_at
+            ],
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Every client, the oldest first.
+pub async fn clients(pool: &Pool) -> Result<Vec<Client>, StoreError> {
+    pool.read(|db| {
+        let mut statement = db.prepare(&format!(
+            "SELECT {CLIENT} FROM access_client ORDER BY created_at, id"
+        ))?;
+        statement
+            .query_map([], client_of)
+            .and_then(Iterator::collect)
+            .map_err(StoreError::from)
+    })
+    .await
+}
+
+/// The client of a key, when there is one. The time of last use is written when it is not there
+/// or is older than a minute.
+pub async fn find_client(
+    pool: &Pool,
+    hash: [u8; 32],
+    now: i64,
+) -> Result<Option<Client>, StoreError> {
+    let key = hash.to_vec();
+    let found: Option<Client> = pool
+        .read(move |db| {
+            db.query_row(
+                &format!("SELECT {CLIENT} FROM access_client WHERE hash = ?1"),
+                params![key],
+                client_of,
+            )
+            .optional()
+            .map_err(StoreError::from)
+        })
+        .await?;
+    let Some(mut client) = found else {
+        return Ok(None);
+    };
+    if client.last_used_at.is_none_or(|last| now - last >= TOUCH) {
+        let id = client.id.clone();
+        pool.write(move |tx| {
+            tx.execute(
+                "UPDATE access_client SET last_used_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+            Ok(())
+        })
+        .await?;
+        client.last_used_at = Some(now);
+    }
+    Ok(Some(client))
+}
+
+/// Deletes a client with its key. It is false when there is none with this id.
+pub async fn delete_client(pool: &Pool, id: String) -> Result<bool, StoreError> {
+    pool.write(move |tx| {
+        let rows = tx.execute("DELETE FROM access_client WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    })
+    .await
+}

@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use xd_api_kit::Problem;
 use xd_core::control::Secret;
 
-use super::COOKIE;
+use super::{COOKIE, session};
 use crate::sessions::{Accounts, Current, Refused};
 
 /// A name and a password.
@@ -95,9 +95,9 @@ pub(super) async fn sign_in(
 )]
 pub(super) async fn sign_out(
     Extension(accounts): Extension<Arc<Accounts>>,
-    Extension(current): Extension<Current>,
+    current: Option<Extension<Current>>,
 ) -> Result<Response, Refused> {
-    accounts.close(&current).await?;
+    accounts.close(&session(current)?).await?;
     let header = set_cookie(&accounts, "", true);
     Ok((StatusCode::NO_CONTENT, [header]).into_response())
 }

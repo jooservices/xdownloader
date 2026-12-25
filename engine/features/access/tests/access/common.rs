@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use xd_api_kit::{ApiState, Routes, assemble};
+use xd_api_kit::{ApiState, Live, ProgressHub, Routes, assemble};
 use xd_core::control::Secret;
 use xd_core::control::{
     ControlError, Desired, Downloads, Events, Failure, New, Page, Patch, Query, Snapshot,
@@ -131,6 +131,7 @@ pub async fn build(more: impl FnOnce(Accounts) -> Accounts) -> App {
     let dir = TempDir::new().unwrap();
     let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
     prepare(&pool).await.unwrap();
+    xd_store_kit::prepare(&pool).await.unwrap();
     let clock = Arc::new(AtomicI64::new(START));
     let codes = Arc::new(Codes::default());
     let now = clock.clone();
@@ -147,7 +148,9 @@ pub async fn build(more: impl FnOnce(Accounts) -> Accounts) -> App {
         module: "downloads",
         router: OpenApiRouter::new().routes(routes!(list)),
     };
-    let (router, _) = assemble(vec![access_routes(accounts.clone()), downloads], state);
+    let live = Live::new(Arc::new(ProgressHub::new()));
+    let all = vec![access_routes(accounts.clone()), downloads, live.routes()];
+    let (router, _) = assemble(all, state);
     let router = router.layer(from_fn_with_state(accounts, guard));
     App {
         router,
@@ -224,6 +227,29 @@ impl App {
         }
     }
 
+    /// A call that is not read to its end: the answer and its open body.
+    pub async fn open(&self, path: &str, headers: &[(&str, &str)]) -> axum::response::Response {
+        let mut request = Request::builder().method(Method::GET).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    /// A call with a key, as a program makes it: no `Origin`, no cookie.
+    pub async fn with_key(
+        &self,
+        method: Method,
+        path: &str,
+        key: &str,
+        body: Option<&Value>,
+    ) -> Reply {
+        let bearer = format!("Bearer {key}");
+        let headers = [("host", HOST), ("authorization", bearer.as_str())];
+        self.call(method, path, &headers, body).await
+    }
+
     /// `POST /api/v1/sessions` with a name and a password.
     pub async fn sign_in(&self, user: &str, password: &str) -> Reply {
         let body = json!({ "user": user, "password": password });
@@ -238,9 +264,14 @@ impl App {
 
     /// `GET /api/v1/downloads` with the cookie.
     pub async fn read(&self, cookie: &str) -> Reply {
+        self.read_path("/api/v1/downloads", cookie).await
+    }
+
+    /// `GET` of a path with the cookie.
+    pub async fn read_path(&self, path: &str, cookie: &str) -> Reply {
         self.call(
             Method::GET,
-            "/api/v1/downloads",
+            path,
             &[("host", HOST), ("cookie", cookie)],
             None,
         )

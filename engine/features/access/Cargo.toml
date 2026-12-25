@@ -10,12 +10,15 @@ description = "Access: sign-in with name and password, sessions, and the change 
 [dependencies]
 argon2 = "=0.6.0"
 axum = "0.8"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+http-body-util = "0.1"
 rusqlite = "0.44"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt"] }
+time = { version = "0.3", default-features = false, features = ["formatting"] }
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 utoipa = "6"
 utoipa-axum = "0.3"
 xd-api-kit = { path = "../../kits/api-kit" }
@@ -24,7 +27,6 @@ xd-store-kit = { path = "../../kits/store-kit" }
 
 [dev-dependencies]
 async-trait = "0.1"
-http-body-util = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
