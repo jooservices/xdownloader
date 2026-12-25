@@ -5,6 +5,7 @@ pub mod control;
 pub mod files;
 pub mod lane;
 pub mod module;
+pub mod names;
 pub mod resume;
 pub mod source;
 pub mod step;
