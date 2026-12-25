@@ -13,6 +13,6 @@ const tools = {
 let capturedCount = 0;
 listenForDownloads(extension, (item) => {
   capturedCount += 1;
-  void chrome.storage.local.set({ lastDownloadId: item.id, capturedCount });
-  void offerDownload(tools, item);
+  // The count is stored before the offer starts, so the offer cannot disturb it.
+  void chrome.storage.local.set({ lastDownloadId: item.id, capturedCount }).then(() => offerDownload(tools, item));
 });
