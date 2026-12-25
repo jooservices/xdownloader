@@ -1,6 +1,6 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { pauseAll, throttle, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
+import { ACCENTS, pauseAll, throttle, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
 import { store } from "./store.ts";
 import { replyJson, replyProblem } from "./testkit.ts";
 
@@ -267,6 +267,54 @@ test("usePreferences reports a refused or lost change", async () => {
   expect(await view.result.current.change({ mode: "full" })).toEqual({ kind: "failed", code: "engine.unreachable" });
   routes["PATCH /api/v1/me/preferences"] = () => new Response(null, { status: 204 });
   expect(await view.result.current.change({ mode: "full" })).toEqual({ kind: "failed", code: "answer.empty" });
+});
+
+test("every use of the preferences shares one read and sees the changes of the others", async () => {
+  routes["GET /api/v1/me/preferences"] = () => replyJson(prefs);
+  routes["PATCH /api/v1/me/preferences"] = (r) => replyJson({ ...prefs, ...(r.body as object) });
+  const first = renderHook(() => usePreferences());
+  const second = renderHook(() => usePreferences());
+  await waitFor(() => expect(second.result.current.preferences?.mode).toBe("simple"));
+  expect(calls("/api/v1/me/preferences").filter((s) => s.method === "GET")).toHaveLength(1);
+  await act(async () => void (await first.result.current.change({ mode: "full" })));
+  expect(second.result.current.preferences?.mode).toBe("full");
+  const late = renderHook(() => usePreferences());
+  expect(late.result.current.preferences?.mode).toBe("full");
+  expect(calls("/api/v1/me/preferences").filter((s) => s.method === "GET")).toHaveLength(1);
+});
+
+test("the preferences are forgotten when no view uses them, and read again", async () => {
+  routes["GET /api/v1/me/preferences"] = () => replyJson(prefs);
+  const view = renderHook(() => usePreferences());
+  await waitFor(() => expect(view.result.current.preferences).toBeDefined());
+  view.unmount();
+  const again = renderHook(() => usePreferences());
+  expect(again.result.current.preferences).toBeUndefined();
+  await waitFor(() => expect(again.result.current.preferences).toBeDefined());
+  expect(calls("/api/v1/me/preferences").filter((s) => s.method === "GET")).toHaveLength(2);
+});
+
+test("a read that failed is tried again by the next view, and an answer that comes after the last view left is dropped", async () => {
+  const view = renderHook(() => usePreferences());
+  await waitFor(() => expect(calls("/api/v1/me/preferences")).toHaveLength(1));
+  await act(async () => undefined);
+  expect(view.result.current.preferences).toBeUndefined();
+  view.unmount();
+  let answer: (response: Response) => void = () => undefined;
+  routes["GET /api/v1/me/preferences"] = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+  const left = renderHook(() => usePreferences());
+  await waitFor(() => expect(calls("/api/v1/me/preferences")).toHaveLength(2));
+  left.unmount();
+  await act(async () => answer(replyJson(prefs)));
+  routes["GET /api/v1/me/preferences"] = () => replyJson(prefs);
+  const next = renderHook(() => usePreferences());
+  expect(next.result.current.preferences).toBeUndefined();
+  await waitFor(() => expect(next.result.current.preferences).toBeDefined());
+});
+
+test("ACCENTS lists the values of the API", () => {
+  expect(ACCENTS).toHaveLength(4);
+  expect(new Set(ACCENTS).size).toBe(4);
 });
 
 test("pauseAll pauses every download with an empty filter", async () => {

@@ -8,7 +8,7 @@ export const SCHEMA = new URL("schema.ts", pathToFileURL(HERE + "/"));
 export const SCHEMA_NAME = "web/api-client/schema.ts";
 
 export async function render(spec) {
-  const ast = await openapiTS(spec);
+  const ast = await openapiTS(spec, { enumValues: true });
   return astToString(ast).replaceAll("\r\n", "\n");
 }
 

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { ProblemError, api } from "../api-client/index.ts";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { ProblemError, api, preferencesAccentValues } from "../api-client/index.ts";
 import type { components } from "../api-client/schema.ts";
 import { subscribe } from "./events.ts";
 import { useConnection } from "./hooks.ts";
@@ -153,13 +153,41 @@ export function useSpeedLimit(): SpeedLimit {
   return { ready: true, limit: core.limit, presets: core.presets, set: (limit) => writeLimit(core, refresh, limit) };
 }
 
+/** The values of the accent, as the API lists them (generated from api/openapi.yaml). */
+export const ACCENTS: ReadonlyArray<Preferences["accent"]> = preferencesAccentValues;
+
+// One copy of the preferences for the whole app, so a change made in one view shows at once in every other.
+let shared: Preferences | undefined;
+let reading = false;
+const watchers = new Set<() => void>();
+const publish = (next: Preferences | undefined): void => {
+  shared = next;
+  watchers.forEach((watch) => watch());
+};
+const watchPreferences = (watch: () => void): (() => void) => {
+  watchers.add(watch);
+  return () => {
+    watchers.delete(watch);
+    if (watchers.size === 0) {
+      shared = undefined;
+    }
+  };
+};
+const readShared = (): Preferences | undefined => shared;
+
 /** The preferences of the signed-in user and a way to change some of them. */
 export function usePreferences(): { preferences: Preferences | undefined; change(patch: Partial<Preferences>): Promise<Saved> } {
-  const [preferences, setPreferences] = useState<Preferences>();
+  const preferences = useSyncExternalStore(watchPreferences, readShared);
   useEffect(() => {
-    let alive = true;
-    void attempt(async () => (await api.GET("/me/preferences", { fetch: viaGlobal })).data).then((next) => alive && setPreferences(next));
-    return () => void (alive = false);
+    if (shared === undefined && !reading) {
+      reading = true;
+      void attempt(async () => (await api.GET("/me/preferences", { fetch: viaGlobal })).data).then((next) => {
+        reading = false;
+        if (next !== undefined && watchers.size > 0) {
+          publish(next);
+        }
+      });
+    }
   }, []);
   const change = useCallback(async (patch: Partial<Preferences>): Promise<Saved> => {
     try {
@@ -167,7 +195,7 @@ export function usePreferences(): { preferences: Preferences | undefined; change
       if (reply.data === undefined) {
         return { kind: "failed", code: "answer.empty" };
       }
-      setPreferences(reply.data);
+      publish(reply.data);
       return { kind: "saved" };
     } catch (error) {
       return failed(error);

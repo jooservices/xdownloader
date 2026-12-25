@@ -9,7 +9,7 @@ export type { DownloadList, ListQuery, Listing } from "./downloads.ts";
 export { useChange, useChanges, useConnection, useCredentials, useDownload, useLanes, useProgress } from "./hooks.ts";
 export type { Connection, Download, DownloadChange, Progress, Saved } from "./store.ts";
 export type { Credential, Lane, Queue, Root } from "./lists.ts";
-export { pauseAll, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
+export { ACCENTS, pauseAll, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
 export type { Capabilities, Preferences, SavedFilter, SpeedLimit, Summary } from "./frame.ts";
 export { readModuleSettings, readModules, useModuleSettings, useModules } from "./modules.ts";
 export type { Module, ModuleSettings } from "./modules.ts";
