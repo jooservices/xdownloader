@@ -894,6 +894,7 @@ async fn a_stop_of_the_user_keeps_a_download_paused_when_the_urgent_one_ends() {
     let rig = paused_by_urgent().await;
 
     rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    assert_eq!(rig.saved_of("dl_a").pop().unwrap().paused_by, None);
     rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
     for _ in 0..20 {
         tokio::task::yield_now().await;
@@ -926,4 +927,36 @@ async fn an_unknown_or_completed_download_cannot_be_urgent() {
             code: "download.completed".into()
         })
     );
+}
+
+#[tokio::test]
+async fn a_mark_that_cannot_be_saved_is_undone_and_nothing_is_told() {
+    let mut rig = paused_by_urgent().await;
+    while rig.events.try_recv().is_ok() {}
+    let saves = rig.store.count();
+    rig.store.refuse.store(true, Ordering::SeqCst);
+
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    assert_eq!(rig.store.count(), saves);
+    assert!(rig.events.try_recv().is_err());
+    rig.store.refuse.store(false, Ordering::SeqCst);
+    rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
+    rig.runs(2).await;
+    rig.reaches("dl_a", State::Running).await;
+}
+
+#[tokio::test]
+async fn a_mark_that_changes_alone_is_saved_with_a_new_revision_and_told() {
+    let mut rig = paused_by_urgent().await;
+    let revision = rig.saved_of("dl_a").pop().unwrap().revision;
+    while rig.events.try_recv().is_ok() {}
+
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    let last = rig.saved_of("dl_a").pop().unwrap();
+    assert_eq!((last.paused_by, last.revision), (None, revision + 1));
+    let told = Event::Changed {
+        id: "dl_a".into(),
+        revision: revision + 1,
+    };
+    assert_eq!(rig.event().await, told);
 }

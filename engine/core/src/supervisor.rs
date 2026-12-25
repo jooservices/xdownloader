@@ -244,13 +244,38 @@ impl Inner {
     ) -> bool {
         let mut entry = entry.lock().await;
         let before = entry.snapshot.state;
+        let (marked, revision) = (entry.snapshot.paused_by.clone(), entry.snapshot.revision);
         let mut pending = Some(signal);
         while let Some(signal) = pending.take() {
             who_paused(&mut entry, &signal, by.as_ref());
             pending = self.apply(&mut entry, attempt, signal).await;
         }
+        if entry.snapshot.paused_by != marked && entry.snapshot.revision == revision {
+            self.keep_mark(&mut entry, marked).await;
+        }
         let after = entry.snapshot.state;
         before != after && matches!(after, State::Completed | State::Failed)
+    }
+
+    /// `paused_by` changed without a step that saves, so it is saved by itself and told, like any
+    /// change. When the store refuses, the old value comes back.
+    async fn keep_mark(&self, e: &mut Entry, old: Option<String>) {
+        e.snapshot.revision += 1;
+        let told = Event::Changed {
+            id: e.snapshot.id.clone(),
+            revision: e.snapshot.revision,
+        };
+        let saved = self
+            .keep
+            .save(&e.snapshot, e.mark.as_ref(), std::slice::from_ref(&told))
+            .await;
+        if let Err(failure) = saved {
+            warn!(id = %e.snapshot.id, code = %failure.code, "not saved, the mark is undone");
+            e.snapshot.revision -= 1;
+            e.snapshot.paused_by = old;
+            return;
+        }
+        let _ = self.events.0.send(told);
     }
 
     /// Snapshots of every download that is under control.
