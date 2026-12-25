@@ -1,5 +1,5 @@
 use tempfile::TempDir;
-use xd_insight::store::log::{LIMIT, Page, note, note_at, read};
+use xd_insight::store::log::{LIMIT, Page, note, note_at, read, since};
 use xd_store_kit::Pool;
 
 async fn pool() -> (TempDir, Pool) {
@@ -190,6 +190,24 @@ async fn a_row_with_a_wrong_type_is_reported_as_failed() {
     .expect("insert");
     let error = read(&pool, "d", None).await.expect_err("wrong type");
     assert_eq!(error.code(), "store.failed");
+    let error = since(&pool, 0, 10).await.expect_err("wrong type");
+    assert_eq!(error.code(), "store.failed");
+}
+
+#[tokio::test]
+async fn a_row_with_unreadable_values_is_damaged_when_read_by_time() {
+    let (_dir, pool) = pool().await;
+    pool.write(|tx| {
+        tx.execute(
+            "INSERT INTO insight_log(download_id, at, code, values_json, count) VALUES ('d', 5, 'c', 'no', 1)",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("insert");
+    let error = since(&pool, 0, 10).await.expect_err("damaged");
+    assert_eq!(error.code(), "store.damaged");
 }
 
 async fn refuse(pool: &Pool, event: &str) {
