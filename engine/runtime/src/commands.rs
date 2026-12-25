@@ -15,23 +15,29 @@ use xd_store_kit::StoreError;
 
 use crate::http::DEFAULT_ROOT;
 use crate::recover::recover;
+use crate::schedule::Scheduler;
 use crate::store::SqliteDownloads;
 
 /// The commands of the core.
 pub(crate) struct Commands {
-    supervisor: Supervisor,
+    supervisor: Arc<Supervisor>,
     store: Arc<SqliteDownloads>,
     events: Events,
 }
 
 impl Commands {
     pub(crate) fn new(store: Arc<SqliteDownloads>, work: Arc<dyn Work>, events: Events) -> Self {
-        let supervisor = Supervisor::new(store.clone(), work, events.clone());
+        let supervisor = Arc::new(Supervisor::by_caller(store.clone(), work, events.clone()));
         Self {
             supervisor,
             store,
             events,
         }
+    }
+
+    /// The task that starts the queued downloads by the limits of their queues.
+    pub(crate) fn scheduler(&self) -> Scheduler {
+        Scheduler::new(self.store.clone(), self.supervisor.clone(), &self.events)
     }
 
     /// Takes every stored download under control again; those that ran start again.
@@ -389,6 +395,7 @@ mod tests {
         commands.clear(&id, "other").await.unwrap();
         assert_eq!(commands.get(&id).await.unwrap().state, State::Held);
         commands.clear(&id, "vpn.down").await.unwrap();
+        commands.scheduler().fill().await;
         // Nothing can load the link, so the download that goes on fails at once.
         let failed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             loop {

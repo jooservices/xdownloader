@@ -72,7 +72,7 @@ fn key_sql(sort: Sort) -> String {
 
 /// The place a user gave in the queue of the download; a download without one comes after every
 /// placed one, in the order of its priority.
-fn place_key() -> String {
+pub(super) fn place_key() -> String {
     format!(
         "COALESCE((SELECT place FROM core_queue_place WHERE download_id = core_download.id \
          AND queue = COALESCE(core_download.queue, '{MAIN}')), {UNPLACED} + priority)"

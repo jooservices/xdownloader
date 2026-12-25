@@ -3,5 +3,5 @@ mod downloads;
 mod page;
 mod row;
 
-pub use downloads::SqliteDownloads;
+pub use downloads::{SqliteDownloads, Turns};
 pub(crate) use page::{MAIN, UNPLACED};
