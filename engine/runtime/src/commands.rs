@@ -14,6 +14,7 @@ use xd_core::transition::Signal;
 use xd_store_kit::StoreError;
 
 use crate::http::DEFAULT_ROOT;
+use crate::recover::recover;
 use crate::store::SqliteDownloads;
 
 /// The commands of the core.
@@ -38,10 +39,10 @@ impl Commands {
     /// # Errors
     /// The error of the store.
     pub(crate) async fn adopt_stored(&self) -> Result<(), StoreError> {
-        for (snapshot, mark) in self.store.all().await? {
-            self.supervisor.adopt(snapshot, mark).await;
-        }
-        Ok(())
+        recover(&*self.store, &self.supervisor)
+            .await
+            .map(drop)
+            .map_err(inward)
     }
 
     /// The download, when it exists and still has the revision the caller read.
@@ -129,6 +130,18 @@ fn made(mut new: New) -> Snapshot {
         failure: None,
         added_at: now_ms(),
         revision: 1,
+    }
+}
+
+/// The error of the contract as the store of the engine names it.
+fn inward(error: xd_test_kit::store_suite::StoreError) -> StoreError {
+    use xd_test_kit::store_suite::StoreError as Outer;
+    match error {
+        Outer::Full => StoreError::Full,
+        Outer::Busy => StoreError::Busy,
+        Outer::Damaged(text) => StoreError::Damaged(text),
+        Outer::Newer { found, supported } => StoreError::Newer { found, supported },
+        Outer::Sql(text) => StoreError::Sql(text),
     }
 }
 
@@ -288,6 +301,30 @@ mod tests {
             ("mine.bin", State::Paused)
         );
         assert_eq!(made.target.root, "other");
+    }
+
+    #[test]
+    fn the_error_of_the_contract_is_the_error_of_the_store() {
+        use xd_test_kit::store_suite::StoreError as Outer;
+        let pairs = [
+            (Outer::Full, StoreError::Full),
+            (Outer::Busy, StoreError::Busy),
+            (Outer::Damaged("a".into()), StoreError::Damaged("a".into())),
+            (
+                Outer::Newer {
+                    found: 3,
+                    supported: 2,
+                },
+                StoreError::Newer {
+                    found: 3,
+                    supported: 2,
+                },
+            ),
+            (Outer::Sql("b".into()), StoreError::Sql("b".into())),
+        ];
+        for (outer, inner) in pairs {
+            assert_eq!(inward(outer), inner);
+        }
     }
 
     #[test]

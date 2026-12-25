@@ -7,6 +7,7 @@ mod home;
 pub mod http;
 mod lock;
 mod log;
+pub mod recover;
 pub mod settings;
 pub mod store;
 mod transfer;
