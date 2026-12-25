@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 use xd_core::admission::Limits;
 use xd_core::control::{Event, Failure, Page, Query, Snapshot};
 use xd_core::resume::Mark;
@@ -38,6 +39,8 @@ const MIGRATIONS: [Migration; 3] = [
 #[derive(Default)]
 pub struct Turns {
     pub waiting: Vec<Snapshot>,
+    /// The place the user gave to a waiting download in its queue, by id.
+    pub places: BTreeMap<String, u32>,
     pub running: Vec<Snapshot>,
     pub limits: Limits,
 }
@@ -172,7 +175,10 @@ impl SqliteDownloads {
             )
         };
         let (waiting, running) = (rows("queued"), rows("running"));
-        let (waiting, running, queues) = self
+        let places = "SELECT p.download_id, p.place FROM core_queue_place p \
+                      JOIN core_download d ON d.id = p.download_id \
+                      AND p.queue = COALESCE(d.queue, 'main') WHERE d.state = 'queued'";
+        let (waiting, running, queues, places) = self
             .0
             .read(move |c| {
                 let read = |sql: &str| -> Result<Vec<Raw>, Error> {
@@ -184,11 +190,12 @@ impl SqliteDownloads {
                     c.prepare("SELECT id, files_at_once, per_site, paused FROM core_queue")?;
                 let queues = statement
                     .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-                Ok((
-                    read(&waiting)?,
-                    read(&running)?,
-                    queues.collect::<Result<Vec<_>, _>>()?,
-                ))
+                let queues = queues.collect::<Result<Vec<_>, _>>()?;
+                let mut statement = c.prepare(places)?;
+                let places = statement
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((read(&waiting)?, read(&running)?, queues, places))
             })
             .await?;
         let snapshots = |raws: Vec<Raw>| {
@@ -198,6 +205,7 @@ impl SqliteDownloads {
         };
         Ok(Turns {
             waiting: snapshots(waiting)?,
+            places: places.into_iter().collect(),
             running: snapshots(running)?,
             limits: limits(queues),
         })

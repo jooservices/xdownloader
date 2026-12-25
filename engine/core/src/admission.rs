@@ -1,5 +1,6 @@
 //! Which waiting downloads start now: limits per queue and per site.
-use crate::control::Snapshot;
+use crate::control::{Snapshot, State};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 /// Limits of the queues. A queue or site without an entry has no limit of its own.
@@ -55,10 +56,43 @@ fn below(count: Option<&usize>, limit: Option<&u16>) -> bool {
     limit.is_none_or(|l| count.copied().unwrap_or(0) < usize::from(*l))
 }
 
+/// Id of the queue a download is in.
+pub fn queue_of(snapshot: &Snapshot) -> &str {
+    snapshot.plan.queue.as_deref().unwrap_or(MAIN)
+}
+
 /// Queue id and lower-case site of a download.
 fn key(snapshot: &Snapshot) -> (String, String) {
-    let queue = snapshot.plan.queue.as_deref().unwrap_or(MAIN);
-    (queue.to_owned(), snapshot.request.site().to_lowercase())
+    (
+        queue_of(snapshot).to_owned(),
+        snapshot.request.site().to_lowercase(),
+    )
+}
+
+/// Puts the waiting downloads in the order they start: a higher priority first, then the place the
+/// user gave (`place` maps a download id to it; one without a place comes after the placed ones),
+/// then the one that was added first. A priority only changes the order; it never pauses a file.
+pub fn order(items: &mut [Snapshot], place: &BTreeMap<String, u32>) {
+    items.sort_by_cached_key(|s| {
+        let place = place.get(&s.id).copied().unwrap_or(u32::MAX);
+        (Reverse(s.plan.priority), place, s.added_at, s.id.clone())
+    });
+}
+
+/// Ids of the downloads an urgent one pauses: those of `running` that run or wait, except itself.
+/// The caller gives only the downloads of the queue of the urgent one. A download that the user
+/// paused is not in the answer, because it does not run.
+pub fn to_pause(urgent: &str, running: &[Snapshot]) -> Vec<String> {
+    let active = |s: &&Snapshot| matches!(s.state, State::Running | State::Queued);
+    let others = running.iter().filter(|s| s.id != urgent);
+    others.filter(active).map(|s| s.id.clone()).collect()
+}
+
+/// Ids of the downloads that the urgent one `ended` paused, that is, those with `paused_by` set to
+/// it. A download the user paused has no `paused_by` and is never in the answer.
+pub fn to_wake(ended: &str, all: &[Snapshot]) -> Vec<String> {
+    let paused = |s: &&Snapshot| s.paused_by.as_deref() == Some(ended);
+    all.iter().filter(paused).map(|s| s.id.clone()).collect()
 }
 
 /// Ids of the waiting downloads to start now, in the order given. Pure: it looks only at its arguments.
@@ -81,6 +115,7 @@ pub fn start(waiting: &[Snapshot], running: &[Snapshot], limits: &Limits) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::State;
 
     fn dl(id: &str, queue: Option<&str>, link: &str) -> Snapshot {
         let mut s = Snapshot {
@@ -180,5 +215,100 @@ mod tests {
         let mut l = limits(10, 1, 1);
         l.queues.insert("other".into(), 2);
         assert_eq!(start(&waiting, &[], &l), ["m", "o1", "o2"]);
+    }
+
+    fn placed(items: &[(&str, u32)]) -> BTreeMap<String, u32> {
+        items.iter().map(|(id, n)| ((*id).to_owned(), *n)).collect()
+    }
+    fn ids(items: &[Snapshot]) -> Vec<&str> {
+        items.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn ac2_a_saved_order_decides_which_file_starts_next() {
+        let mut waiting: Vec<Snapshot> = (1..=3)
+            .map(|n| dl(&n.to_string(), None, "https://a.com/f"))
+            .collect();
+        order(&mut waiting, &placed(&[("3", 0), ("1", 1), ("2", 2)]));
+        assert_eq!(ids(&waiting), ["3", "1", "2"]);
+        let limits = Limits {
+            total: 1,
+            ..Limits::default()
+        };
+        assert_eq!(start(&waiting, &[], &limits), ["3"]);
+    }
+    #[test]
+    fn a_higher_priority_comes_first_and_the_place_decides_inside_a_priority() {
+        let mut waiting: Vec<Snapshot> = ["low", "normal", "high_b", "high_a"]
+            .iter()
+            .map(|id| dl(id, None, "https://a.com/f"))
+            .collect();
+        waiting[0].plan.priority = -1;
+        waiting[2].plan.priority = 1;
+        waiting[3].plan.priority = 1;
+        let place = placed(&[("low", 0), ("normal", 1), ("high_b", 3), ("high_a", 2)]);
+        order(&mut waiting, &place);
+        assert_eq!(ids(&waiting), ["high_a", "high_b", "normal", "low"]);
+    }
+    #[test]
+    fn a_file_without_a_place_comes_after_the_placed_ones_and_then_the_older_one_first() {
+        let mut waiting = vec![
+            dl("new", None, "https://a.com/f"),
+            dl("old", None, "https://a.com/f"),
+            dl("placed", None, "https://a.com/f"),
+            dl("same_b", None, "https://a.com/f"),
+            dl("same_a", None, "https://a.com/f"),
+        ];
+        waiting[0].added_at = 20;
+        waiting[1].added_at = 10;
+        waiting[3].added_at = 30;
+        waiting[4].added_at = 30;
+        order(&mut waiting, &placed(&[("placed", 9)]));
+        assert_eq!(ids(&waiting), ["placed", "old", "new", "same_a", "same_b"]);
+    }
+    #[test]
+    fn a_priority_only_changes_the_order_and_the_running_file_keeps_its_slot() {
+        let running = [dl("run", None, "https://b.com/1")];
+        let mut waiting = [
+            dl("lo", None, "https://a.com/1"),
+            dl("hi", None, "https://a.com/2"),
+        ];
+        waiting[1].plan.priority = 1;
+        order(&mut waiting, &BTreeMap::new());
+        assert_eq!(start(&waiting, &running, &limits(10, 2, 2)), ["hi"]);
+        assert_eq!(start(&waiting, &running, &limits(10, 3, 2)), ["hi", "lo"]);
+    }
+    #[test]
+    fn an_urgent_download_pauses_those_that_run_or_wait_and_nothing_else() {
+        let mut running = dl("a", None, "https://a.com/1");
+        running.state = State::Running;
+        let waiting = dl("b", None, "https://a.com/2");
+        let mut user_paused = dl("c", None, "https://a.com/3");
+        user_paused.state = State::Paused;
+        let mut held = dl("h", None, "https://a.com/4");
+        held.state = State::Held;
+        let urgent = dl("d", None, "https://a.com/5");
+        let all = [running, waiting, user_paused, held, urgent];
+        assert_eq!(to_pause("d", &all), ["a", "b"]);
+    }
+    #[test]
+    fn only_the_downloads_that_the_urgent_one_paused_wake() {
+        let mut by_d = dl("a", None, "https://a.com/1");
+        by_d.paused_by = Some("d".into());
+        let mut by_e = dl("b", None, "https://a.com/2");
+        by_e.paused_by = Some("e".into());
+        let by_user = dl("c", None, "https://a.com/3");
+        let all = [by_d, by_e, by_user];
+        assert_eq!(to_wake("d", &all), ["a"]);
+        assert_eq!(to_wake("e", &all), ["b"]);
+        assert!(to_wake("nobody", &all).is_empty());
+    }
+    #[test]
+    fn the_queue_of_a_download_is_main_when_its_plan_names_none() {
+        assert_eq!(queue_of(&dl("a", None, "https://a.com/1")), "main");
+        assert_eq!(
+            queue_of(&dl("a", Some("night"), "https://a.com/1")),
+            "night"
+        );
     }
 }

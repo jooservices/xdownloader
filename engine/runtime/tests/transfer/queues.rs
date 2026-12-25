@@ -43,6 +43,25 @@ async fn add_to(engine: &Engine, queue: &str, link: &str) -> String {
     item["id"].as_str().unwrap().to_owned()
 }
 
+/// Adds a download with a priority (1 high, 0 normal, -1 low) to a queue.
+async fn add_with_priority(engine: &Engine, queue: &str, link: &str, priority: i8) -> String {
+    let plan = json!({"queue": queue, "priority": priority});
+    let body = json!({"url": link, "desired_state": "running", "plan": plan});
+    let (status, item) = engine.call("POST", "/downloads", Some(&body)).await;
+    assert_eq!(status, 201, "{item}");
+    item["id"].as_str().unwrap().to_owned()
+}
+
+/// Saves the order of a queue as a client does; `revision` is the one it read.
+async fn put_order(engine: &Engine, queue: &str, revision: u64, ids: &[String]) -> u64 {
+    let tag = format!("If-Match: \"{revision}\"\r\n");
+    let path = format!("/queues/{queue}/order");
+    let body = json!({"ids": ids});
+    let (status, saved) = engine.call_with("PUT", &path, Some(&body), &tag).await;
+    assert_eq!(status, 200, "{saved}");
+    saved["revision"].as_u64().unwrap()
+}
+
 async fn running(engine: &Engine, ids: &[String]) -> Vec<String> {
     let mut now = Vec::new();
     for id in ids {
@@ -148,5 +167,43 @@ async fn a_queue_that_is_deleted_gives_its_downloads_to_the_main_queue_which_sta
         204
     );
     runs(&engine, std::slice::from_ref(&id), 1).await;
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn ac2_the_saved_order_decides_which_waiting_download_starts_next() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, revision) = queue(&engine, 1, None).await;
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        ids.push(add_to(&engine, &queue, &format!("fake://host/{n}.bin")).await);
+    }
+    runs(&engine, &ids, 1).await;
+    let order = [ids[3].clone(), ids[1].clone(), ids[2].clone()];
+    put_order(&engine, &queue, revision, &order).await;
+
+    assert_eq!(engine.wish(&ids[0], "paused").await.0, 200);
+    engine.until(&ids[0], "paused").await;
+    assert_eq!(runs(&engine, &ids, 1).await, [ids[3].clone()]);
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn a_high_priority_starts_before_the_place_and_never_pauses_a_running_download() {
+    let engine = Engine::start(&waiting_script()).await;
+    let (queue, _) = queue(&engine, 1, None).await;
+    let first = add_to(&engine, &queue, "fake://host/0.bin").await;
+    let normal = add_to(&engine, &queue, "fake://host/1.bin").await;
+    let low = add_with_priority(&engine, &queue, "fake://host/2.bin", -1).await;
+    let high = add_with_priority(&engine, &queue, "fake://host/3.bin", 1).await;
+    let ids = [first.clone(), normal.clone(), low, high.clone()];
+    assert_eq!(runs(&engine, &ids, 1).await, [first.clone()]);
+
+    assert_eq!(engine.wish(&first, "paused").await.0, 200);
+    engine.until(&first, "paused").await;
+    assert_eq!(runs(&engine, &ids, 1).await, [high.clone()]);
+    assert_eq!(engine.wish(&high, "paused").await.0, 200);
+    engine.until(&high, "paused").await;
+    assert_eq!(runs(&engine, &ids, 1).await, [normal]);
     engine.end().await;
 }
