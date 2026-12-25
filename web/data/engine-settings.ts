@@ -24,6 +24,7 @@ const viaGlobal = (request: Request) => globalThis.fetch(request);
 const targets = new Map<string, SettingsTarget>();
 const loading = new Map<string, Promise<void>>();
 const chains = new Map<string, Promise<unknown>>();
+const generation = new Map<string, number>();
 const listeners = new Set<() => void>();
 let entries: ReadonlyMap<string, Entry> = new Map();
 
@@ -82,8 +83,14 @@ function publish(key: string, entry: Entry | undefined): void {
 }
 
 // What cannot be read again is forgotten: an old value and an old ETag must not pass as fresh.
+// A read that finishes after a newer one, or after a save, is dropped: it must not put the old ETag back.
 async function refresh(target: SettingsTarget): Promise<void> {
-  publish(target.key, await target.read().catch(() => undefined));
+  const mine = (generation.get(target.key) ?? 0) + 1;
+  generation.set(target.key, mine);
+  const entry = await target.read().catch(() => undefined);
+  if (generation.get(target.key) === mine) {
+    publish(target.key, entry);
+  }
 }
 
 // Controls of one page mount together: they share one read.
@@ -119,22 +126,24 @@ const subscribe = (listener: () => void): (() => void) => {
   return () => void listeners.delete(listener);
 };
 
-/** One field of a module or a queue: its value, and a way to save it alone. It is ready when the engine has answered. */
-export function useSetting<T>(target: SettingsTarget, field: string): Setting<T> {
+/** One field of a module or a queue: its value, and a way to save it alone. It is ready when the engine has answered.
+ * `ask` false holds the read, so a caller can wait until it knows the target exists. */
+export function useSetting<T>(target: SettingsTarget, field: string, ask = true): Setting<T> {
   const entry = useSyncExternalStore(subscribe, () => entries.get(target.key));
   const open = useConnection().state === "open";
   useEffect(() => {
-    if (open) {
+    if (open && ask) {
       load(target);
     }
-  }, [open, target]);
+  }, [open, target, ask]);
   const save = useCallback((next: T) => inTurn(target.key, () => write(target, field, next)), [target, field]);
   return { value: entry?.value[field] as T | undefined, ready: open && entry !== undefined, save };
 }
 
-/** Forgets what was read; for tests. */
+/** Forgets what was read; for tests. A read still open cannot write back into the next test. */
 export function forgetSettings(): void {
   entries = new Map();
   loading.clear();
   chains.clear();
+  generation.forEach((value, key) => generation.set(key, value + 1));
 }
