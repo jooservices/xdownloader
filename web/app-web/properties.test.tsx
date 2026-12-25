@@ -71,7 +71,7 @@ test("AC2 changing connections from 0 to 8 sends one PATCH with If-Match and clo
   await user.click(screen.getByRole("button", { name: "Lưu" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
   expect(engine.patches).toHaveLength(1);
-  expect(engine.patches[0]?.ifMatch).toBe("4");
+  expect(engine.patches[0]?.ifMatch).toBe('"4"');
   expect(engine.patches[0]?.body).toMatchObject({ plan: { connections: 8, bytes_per_sec: null, queue: "q1", priority: 0 } });
   expect(engine.patches[0]?.body).not.toHaveProperty("url");
 });
@@ -118,7 +118,7 @@ test("AC3 saving again after a conflict is the choice of the user and uses the n
   await screen.findByText("Lượt tải đã đổi ở nơi khác");
   await user.click(screen.getByRole("button", { name: "Lưu" }));
   await waitFor(() => expect(engine.patches).toHaveLength(2));
-  expect(engine.patches[1]?.ifMatch).toBe("9");
+  expect(engine.patches[1]?.ifMatch).toBe('"9"');
 });
 
 test("AC4 when the engine does not answer the message shows, actions are off, the text stays", async () => {

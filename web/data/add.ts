@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ProblemError, api } from "../api-client/index.ts";
 import type { components } from "../api-client/schema.ts";
+import { ifMatch } from "./if-match.ts";
 import { readQueues, readRoots, useList, type Queue, type Root } from "./lists.ts";
 import type { Download } from "./store.ts";
 
@@ -79,7 +80,7 @@ export function useAdd(): (draft: NewDownload, key: string, tags?: string[]) => 
 async function tag(download: Download, tags: string[]): Promise<void> {
   try {
     await api.PATCH("/downloads/{id}", {
-      params: { path: { id: download.id }, header: { "If-Match": String(download.revision) } },
+      params: { path: { id: download.id }, header: { "If-Match": ifMatch(download.revision) } },
       body: { tags },
       fetch: viaGlobal,
     });

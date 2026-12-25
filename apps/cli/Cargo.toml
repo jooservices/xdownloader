@@ -34,5 +34,9 @@ xd-test-kit = { path = "../../engine/kits/test-kit" }
 name = "first_file"
 path = "../../tests/e2e/first_file.rs"
 
+[[test]]
+name = "if_match"
+path = "../../tests/e2e/if_match.rs"
+
 [lints]
 workspace = true

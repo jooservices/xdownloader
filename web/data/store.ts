@@ -1,5 +1,6 @@
 import { ProblemError, api } from "../api-client/index.ts";
 import type { components } from "../api-client/schema.ts";
+import { ifMatch } from "./if-match.ts";
 
 export type Download = components["schemas"]["Download"];
 export type Progress = components["schemas"]["Progress"];
@@ -59,7 +60,7 @@ export function createStore() {
     }
     try {
       const reply = await api.PATCH("/downloads/{id}", {
-        params: { path: { id }, header: { "If-Match": String(have.revision) } },
+        params: { path: { id }, header: { "If-Match": ifMatch(have.revision) } },
         body,
         fetch: viaGlobal,
       });

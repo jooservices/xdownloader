@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { api, ProblemError } from "../api-client/index.ts";
 import { useConnection } from "./hooks.ts";
+import { ifMatch } from "./if-match.ts";
 import type { Saved } from "./store.ts";
 
 type Entry = { value: Record<string, unknown>; etag: string };
@@ -47,7 +48,7 @@ export const moduleTarget = (id: string): SettingsTarget =>
     },
     async write(etag, patch) {
       const reply = await api.PATCH("/modules/{id}/settings", {
-        params: { path: { id }, header: { "If-Match": etag } },
+        params: { path: { id }, header: { "If-Match": ifMatch(etag) } },
         headers: { "Content-Type": "application/merge-patch+json" },
         body: patch,
         fetch: viaGlobal,
@@ -62,10 +63,10 @@ export const queueTarget = (id: string): SettingsTarget =>
     key: `queue:${id}`,
     async read() {
       const queue = ((await api.GET("/queues", { fetch: viaGlobal })).data ?? []).find((one) => one.id === id);
-      return queue === undefined ? undefined : { value: queue, etag: `"${queue.revision}"` };
+      return queue === undefined ? undefined : { value: queue, etag: ifMatch(queue.revision) };
     },
     async write(etag, patch) {
-      succeeded(await api.PATCH("/queues/{id}", { params: { path: { id }, header: { "If-Match": etag } }, body: patch, fetch: viaGlobal }));
+      succeeded(await api.PATCH("/queues/{id}", { params: { path: { id }, header: { "If-Match": ifMatch(etag) } }, body: patch, fetch: viaGlobal }));
     },
   });
 

@@ -119,7 +119,7 @@ test("AC2 a new link is sent with PATCH and the dialog closes", async () => {
   const user = await pasting("  https://x.test/new ");
   await user.click(save());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(engine.patches).toEqual([{ id: "a", ifMatch: "1", body: { url: "https://x.test/new" } }]);
+  expect(engine.patches).toEqual([{ id: "a", ifMatch: '"1"', body: { url: "https://x.test/new" } }]);
 });
 
 test("AC2 cancel sends nothing, and an empty link cannot be saved", async () => {
