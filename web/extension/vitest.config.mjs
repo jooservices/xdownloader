@@ -2,9 +2,10 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    exclude: ["e2e/**", "node_modules/**"],
     coverage: {
       provider: "v8",
-      include: ["media/detect.ts", "media/index.ts"],
+      include: ["media/detect.ts", "media/index.ts", "browsers/index.ts", "permissions/options.ts"],
       reporter: ["text"],
       thresholds: {
         lines: 100,

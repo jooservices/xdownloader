@@ -1,0 +1,77 @@
+@import "@xdownloader/design/tokens.css";
+
+:root {
+  font-family: var(--font-ui);
+  color: var(--ink);
+  background: var(--ground);
+}
+
+body {
+  margin: 0;
+  padding: 24px;
+}
+
+main {
+  max-width: 940px;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+}
+
+main > p {
+  margin: 0 0 20px;
+  color: var(--ink-2);
+}
+
+section {
+  margin-bottom: 16px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+section > div,
+section > button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  text-align: left;
+}
+
+section p {
+  margin: 4px 0 0;
+  color: var(--ink-2);
+}
+
+button {
+  cursor: pointer;
+  color: var(--ink);
+}
+
+[role="status"] span {
+  color: var(--ink-2);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: var(--scale-dark-8);
+    --surface: var(--scale-dark-7);
+    --line: var(--scale-dark-5);
+    --ink: var(--scale-dark-0);
+    --ink-2: var(--scale-dark-2);
+  }
+}
