@@ -141,6 +141,7 @@ struct Seen {
     method: String,
     path: String,
     headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl Seen {
@@ -214,27 +215,45 @@ impl Drop for TestServer {
 async fn read_http_request(stream: &mut TcpStream) -> Option<Seen> {
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 1024];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    let split = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
         let n = stream.read(&mut chunk).await.ok()?;
         if n == 0 {
             return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines = text.split("\r\n");
+    };
+    let head = String::from_utf8_lossy(&buf[..split]);
+    let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let method = first.next()?.to_owned();
     let path = first.next()?.to_owned();
-    let headers = lines
+    let headers: Vec<(String, String)> = lines
         .take_while(|line| !line.is_empty())
         .filter_map(|line| line.split_once(':'))
         .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         .collect();
+    let len = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buf[split + 4..].to_vec();
+    while body.len() < len {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(len);
     Some(Seen {
         method,
         path,
         headers,
+        body,
     })
 }
 
@@ -275,6 +294,29 @@ struct HttpWork {
     bodies: Mutex<HashMap<String, Vec<u8>>>,
 }
 
+fn format_wire_request(d: &Snapshot, host: &str, path: &str) -> Vec<u8> {
+    let mut raw = format!("{} /{path} HTTP/1.1\r\nHost: {host}\r\n", d.request.method);
+    let has_ua = d
+        .request
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
+    for (k, v) in &d.request.headers {
+        raw.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !has_ua {
+        raw.push_str("User-Agent: xdownloader/0.1.0\r\n");
+    }
+    let payload = d.request.body.as_deref().unwrap_or_default();
+    if !payload.is_empty() {
+        raw.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    raw.push_str("Connection: close\r\n\r\n");
+    let mut bytes = raw.into_bytes();
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
 impl HttpWork {
     async fn fetch(&self, d: &Snapshot) -> Result<Vec<u8>, Failure> {
         let rest = d.request.link.strip_prefix("http://").unwrap();
@@ -284,19 +326,8 @@ impl HttpWork {
         let mut stream = TcpStream::connect((name, port))
             .await
             .map_err(|_| Failure::new("source.unreachable"))?;
-        let mut raw = format!("{} /{path} HTTP/1.1\r\nHost: {host}\r\n", d.request.method);
-        let mut has_ua = false;
-        for (k, v) in &d.request.headers {
-            if k.eq_ignore_ascii_case("user-agent") {
-                has_ua = true;
-            }
-            raw.push_str(&format!("{k}: {v}\r\n"));
-        }
-        if !has_ua {
-            raw.push_str("User-Agent: xdownloader/0.1.0\r\n");
-        }
-        raw.push_str("Connection: close\r\n\r\n");
-        stream.write_all(raw.as_bytes()).await.unwrap();
+        let wire = format_wire_request(d, host, path);
+        stream.write_all(&wire).await.unwrap();
         let mut reply = Vec::new();
         stream.read_to_end(&mut reply).await.unwrap();
         let split = reply
@@ -806,7 +837,10 @@ async fn test_post_capture_with_body_and_browser_referer_retries_with_full_heade
     let payload = b"form-result".to_vec();
     let expected = payload.clone();
     let server = TestServer::start(Arc::new(move |req| {
-        if req.header("referer") == Some("https://site.test/from-browser") {
+        if req.method == "POST"
+            && req.body == b"hi"
+            && req.header("referer") == Some("https://site.test/from-browser")
+        {
             (200, payload.clone())
         } else {
             (403, Vec::new())
@@ -850,7 +884,10 @@ async fn test_post_capture_with_body_and_browser_referer_retries_with_full_heade
     let seen = server.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].method, "POST");
+    assert_eq!(seen[0].body, b"hi");
     assert_eq!(seen[0].header("referer"), None);
+    assert_eq!(seen[1].method, "POST");
+    assert_eq!(seen[1].body, b"hi");
     assert_eq!(
         seen[1].header("referer"),
         Some("https://site.test/from-browser")
@@ -874,8 +911,38 @@ mod support;
 
 use support::{call as fake_call, input as fake_input, world as fake_world};
 use xd_feature_capture::app::captures::{drop_capture, look, offer};
-use xd_feature_capture::app::fallback::{on_failed, reconcile_waiting};
+use xd_feature_capture::app::fallback::{on_download, reconcile_waiting};
 use xd_feature_capture::domain::input::CaptureInput;
+
+async fn read_capture_row(pool: &Pool, id: &str) -> Option<(String, Option<String>)> {
+    let id = id.to_owned();
+    pool.read(move |db| {
+        use rusqlite::OptionalExtension;
+        db.query_row(
+            "SELECT state, download_id FROM capture_item WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+    .await
+    .unwrap()
+}
+
+async fn read_retry_json(pool: &Pool, id: &str) -> Option<String> {
+    let id = id.to_owned();
+    pool.read(move |db| {
+        db.query_row(
+            "SELECT retry_json FROM capture_fallback WHERE capture_id = ?1",
+            rusqlite::params![id],
+            |r| r.get(0),
+        )
+        .map_err(Into::into)
+    })
+    .await
+    .unwrap()
+}
 
 #[tokio::test]
 async fn test_retry_refused_by_gate_marks_capture_refused() {
@@ -985,8 +1052,8 @@ async fn test_missing_or_cleared_or_corrupted_fallback_rows() {
         .pool
         .write(|tx| {
             tx.execute(
-                "INSERT INTO capture_fallback(capture_id, tried, retry_json) \
-                 VALUES('cap_legacy', '', NULL)",
+                "INSERT INTO capture_fallback(capture_id, tried, pending, retry_json) \
+                 VALUES('cap_legacy', '', NULL, NULL)",
                 [],
             )?;
             Ok(())
@@ -997,37 +1064,7 @@ async fn test_missing_or_cleared_or_corrupted_fallback_rows() {
     assert_eq!(got["state"], "refused");
     assert_eq!(got["reason"], REFUSED);
 
-    // 3. Corrupted `tried` value reports store.damaged (500).
-    world
-        .pool
-        .write(|tx| {
-            tx.execute(
-                "UPDATE capture_fallback SET tried = 'bogus' WHERE capture_id = 'cap_legacy'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let (status, _) = fake_call(&world, Method::GET, "/captures/cap_legacy", None, None).await;
-    assert_eq!(status, 500);
-
-    // 4. Corrupted `retry_json` reports store.damaged (500).
-    world
-        .pool
-        .write(|tx| {
-            tx.execute(
-                "UPDATE capture_fallback SET tried = '', retry_json = '{bad' WHERE capture_id = 'cap_legacy'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let (status, _) = fake_call(&world, Method::GET, "/captures/cap_legacy", None, None).await;
-    assert_eq!(status, 500);
-
-    // 5. Corrupted base64 body in `retry_json` reports store.damaged (500).
+    // 3. Corrupted `tried`, `pending`, `retry_json`, and base64 body all report 500 (store.damaged).
     let bad_body = json!({
         "link": "https://a.test/f.zip",
         "method": "POST",
@@ -1040,31 +1077,60 @@ async fn test_missing_or_cleared_or_corrupted_fallback_rows() {
         "by": "extension"
     })
     .to_string();
-    world
-        .pool
-        .write(move |tx| {
-            tx.execute(
-                "UPDATE capture_fallback SET tried = '', retry_json = ?1 WHERE capture_id = 'cap_legacy'",
-                rusqlite::params![bad_body],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let (status, _) = fake_call(&world, Method::GET, "/captures/cap_legacy", None, None).await;
-    assert_eq!(status, 500);
+    let corruptions = [
+        ("bogus", None, None),
+        ("", Some("bogus"), None),
+        ("", None, Some("{bad".to_owned())),
+        ("", None, Some(bad_body)),
+    ];
+    for (tried, pending, retry_json) in corruptions {
+        let (tried, pending) = (tried.to_owned(), pending.map(str::to_owned));
+        world
+            .pool
+            .write(move |tx| {
+                tx.execute(
+                    "UPDATE capture_fallback SET tried = ?1, pending = ?2, retry_json = ?3 \
+                     WHERE capture_id = 'cap_legacy'",
+                    rusqlite::params![tried, pending, retry_json],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (status, _) = fake_call(&world, Method::GET, "/captures/cap_legacy", None, None).await;
+        assert_eq!(status, 500);
+    }
 }
 
-/// Downloads double whose `add` deletes the capture row mid-flight to exercise the drop-during-retry race.
-struct DroppingOnRetry {
+/// Configurable downloads double for race tests (drop-during-retry, attach-error, conditional delete).
+struct RaceDownloads {
     pool: Pool,
     capture_id: Mutex<String>,
+    action_on_add_2: Mutex<Option<&'static str>>,
+    attach_on_remove_1: Mutex<bool>,
+    remove_not_ready: Mutex<bool>,
+    paused: Mutex<Vec<String>>,
     removed: Mutex<Vec<String>>,
     next: Mutex<u64>,
 }
 
+impl RaceDownloads {
+    fn new(pool: Pool) -> Self {
+        Self {
+            pool,
+            capture_id: Mutex::new(String::new()),
+            action_on_add_2: Mutex::new(None),
+            attach_on_remove_1: Mutex::new(false),
+            remove_not_ready: Mutex::new(false),
+            paused: Mutex::default(),
+            removed: Mutex::default(),
+            next: Mutex::new(0),
+        }
+    }
+}
+
 #[async_trait]
-impl Downloads for DroppingOnRetry {
+impl Downloads for RaceDownloads {
     async fn add(&self, _: New) -> Result<String, ControlError> {
         let count = {
             let mut n = self.next.lock().unwrap();
@@ -1073,28 +1139,54 @@ impl Downloads for DroppingOnRetry {
         };
         let id = format!("dl_{count}");
         if count == 2 {
+            let action = *self.action_on_add_2.lock().unwrap();
             let cap = self.capture_id.lock().unwrap().clone();
-            self.pool
-                .write(move |tx| {
-                    tx.execute(
-                        "DELETE FROM capture_item WHERE id = ?1",
-                        rusqlite::params![cap],
-                    )?;
-                    Ok(())
-                })
-                .await
-                .unwrap();
+            match action {
+                Some("delete_capture") => {
+                    self.pool
+                        .write(move |tx| {
+                            tx.execute(
+                                "DELETE FROM capture_item WHERE id = ?1",
+                                rusqlite::params![cap],
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+                Some("block_attach") => {
+                    self.pool
+                        .write(|tx| {
+                            tx.execute_batch(
+                                "CREATE TRIGGER block_attach BEFORE UPDATE OF download_id \
+                                 ON capture_item WHEN NEW.download_id IS NOT NULL \
+                                 BEGIN SELECT RAISE(ABORT, 'attach failed'); END",
+                            )?;
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
         }
         Ok(id)
     }
+
     async fn get(&self, id: &str) -> Option<Snapshot> {
+        let state = if id == "dl_1" {
+            State::Failed
+        } else {
+            State::Running
+        };
+        let failure = (state == State::Failed).then(|| Failure::new(REFUSED));
         Some(Snapshot {
             id: id.to_owned(),
             name: "f.bin".into(),
             target: Default::default(),
             request: Default::default(),
             desired: Desired::Running,
-            state: State::Failed,
+            state,
             hold: None,
             paused_by: None,
             done: 0,
@@ -1103,11 +1195,19 @@ impl Downloads for DroppingOnRetry {
             by: "extension".into(),
             group: None,
             plan: Default::default(),
-            failure: Some(Failure::new(REFUSED)),
+            failure,
             added_at: 0,
             revision: 1,
         })
     }
+
+    async fn set(&self, id: &str, desired: Desired, _: Option<u64>) -> Result<(), ControlError> {
+        if desired == Desired::Paused {
+            self.paused.lock().unwrap().push(id.to_owned());
+        }
+        Ok(())
+    }
+
     async fn remove(
         &self,
         id: &str,
@@ -1115,13 +1215,30 @@ impl Downloads for DroppingOnRetry {
         _: Option<u64>,
     ) -> Result<(), ControlError> {
         self.removed.lock().unwrap().push(id.to_owned());
+        if id == "dl_1" && *self.attach_on_remove_1.lock().unwrap() {
+            *self.attach_on_remove_1.lock().unwrap() = false;
+            let cap = self.capture_id.lock().unwrap().clone();
+            self.pool
+                .write(move |tx| {
+                    tx.execute(
+                        "UPDATE capture_item SET download_id = 'dl_2' WHERE id = ?1",
+                        rusqlite::params![cap],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        if *self.remove_not_ready.lock().unwrap() {
+            return Err(ControlError::Denied {
+                code: "engine.not_ready".into(),
+            });
+        }
         Ok(())
     }
+
     async fn list(&self, _: Query) -> Page {
         Page::default()
-    }
-    async fn set(&self, _: &str, _: Desired, _: Option<u64>) -> Result<(), ControlError> {
-        unreachable!("set unused")
     }
     async fn hold(&self, _: &str, _: Failure) -> Result<(), ControlError> {
         unreachable!("hold unused")
@@ -1134,18 +1251,12 @@ impl Downloads for DroppingOnRetry {
     }
 }
 
-#[tokio::test]
-async fn test_capture_dropped_during_retry_cleans_up_new_download() {
+async fn setup_race() -> (TempDir, Pool, Arc<RaceDownloads>, Events, String) {
     let dir = TempDir::new().unwrap();
     let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
     xd_store_kit::prepare(&pool).await.unwrap();
     xd_feature_capture::prepare(&pool).await.unwrap();
-    let downloads = Arc::new(DroppingOnRetry {
-        pool: pool.clone(),
-        capture_id: Mutex::new(String::new()),
-        removed: Mutex::default(),
-        next: Mutex::new(0),
-    });
+    let downloads = Arc::new(RaceDownloads::new(pool.clone()));
     let events = Events(broadcast::channel(8).0);
     let new = serde_json::from_value::<CaptureInput>(fake_input("https://a.test/f.zip"))
         .unwrap()
@@ -1155,25 +1266,280 @@ async fn test_capture_dropped_during_retry_cleans_up_new_download() {
         .await
         .unwrap();
     *downloads.capture_id.lock().unwrap() = made.id.clone();
-
-    let _ = look(&pool, downloads.as_ref(), &events, &made.id)
-        .await
-        .unwrap();
-    let removed = downloads.removed.lock().unwrap().clone();
-    assert!(removed.contains(&"dl_2".to_owned()), "{removed:?}");
+    (dir, pool, downloads, events, made.id)
 }
 
 #[tokio::test]
-async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
+async fn test_delete_while_retry_is_in_flight_pauses_new_download_even_when_remove_not_ready() {
+    let (_dir, pool, downloads, events, id) = setup_race().await;
+    *downloads.action_on_add_2.lock().unwrap() = Some("delete_capture");
+    *downloads.remove_not_ready.lock().unwrap() = true;
+
+    let _ = look(&pool, downloads.as_ref(), &events, &id).await.unwrap();
+    // Even though runtime `remove` returns engine.not_ready, `set(Paused)` stops the unattached retry.
+    assert_eq!(*downloads.paused.lock().unwrap(), vec!["dl_2".to_owned()]);
+    assert!(
+        downloads
+            .removed
+            .lock()
+            .unwrap()
+            .contains(&"dl_2".to_owned())
+    );
+    assert_eq!(read_capture_row(&pool, &id).await, None);
+}
+
+#[tokio::test]
+async fn test_drop_capture_re_reads_when_retry_attaches_concurrently() {
+    let (_dir, pool, downloads, _events, id) = setup_race().await;
+    *downloads.attach_on_remove_1.lock().unwrap() = true;
+
+    let dropped = drop_capture(&pool, downloads.as_ref(), &id).await.unwrap();
+    assert!(dropped);
+    // Conditional delete saw download_id move from dl_1 to dl_2, re-read, and removed dl_2 too.
+    assert_eq!(
+        *downloads.removed.lock().unwrap(),
+        vec!["dl_1".to_owned(), "dl_2".to_owned()]
+    );
+    assert_eq!(read_capture_row(&pool, &id).await, None);
+}
+
+#[tokio::test]
+async fn test_attach_download_error_pauses_retry_and_refuses_capture() {
+    let (_dir, pool, downloads, events, id) = setup_race().await;
+    *downloads.action_on_add_2.lock().unwrap() = Some("block_attach");
+    *downloads.remove_not_ready.lock().unwrap() = true;
+
+    let got = look(&pool, downloads.as_ref(), &events, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        got.state,
+        xd_feature_capture::domain::capture::State::Refused
+    );
+    assert_eq!(got.reason.as_deref(), Some("store.failed"));
+    assert_eq!(*downloads.paused.lock().unwrap(), vec!["dl_2".to_owned()]);
+    assert_eq!(
+        read_capture_row(&pool, &id).await,
+        Some(("refused".into(), None))
+    );
+    assert_eq!(read_retry_json(&pool, &id).await, None);
+}
+
+#[tokio::test]
+async fn test_403_after_saved_bytes_confirms_receiving_without_retry_or_return() {
+    let world = fake_world().await;
+    let mut body = fake_input("https://a.test/partial.zip");
+    body["headers"] = json!([{"name": "Cookie", "value": "sid=secret"}]);
+    let (_, created) = fake_call(
+        &world,
+        Method::POST,
+        "/captures",
+        Some("k-bytes"),
+        Some(&body),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    // Download saved 512 bytes before a later range answered 403.
+    world
+        .fake
+        .set("dl_1", State::Failed, 512, Some(Failure::new(REFUSED)));
+    on_download(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        "dl_1",
+    )
+    .await
+    .unwrap();
+
+    // Capture is confirmed receiving, retry headers (cookies) are cleared, no retry, no capture.return.
+    assert_eq!(
+        read_capture_row(&world.pool, &id).await,
+        Some(("receiving".into(), Some("dl_1".into())))
+    );
+    assert_eq!(read_retry_json(&world.pool, &id).await, None);
+    assert_eq!(world.fake.count(), 1);
+    let returns: Vec<_> = stored_events(&world.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(&e.event, Event::Module { name, .. } if name == RETURN_EVENT))
+        .collect();
+    assert!(returns.is_empty());
+}
+
+#[tokio::test]
+async fn test_watcher_clears_retry_cookies_on_completed_and_progress_without_get() {
+    let world = fake_world().await;
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let watcher = tokio::spawn(watch_fallback(
+        world.pool.clone(),
+        world.api.downloads.clone(),
+        world.api.events.clone(),
+        Stop(stop_rx),
+    ));
+
+    let mut body = fake_input("https://a.test/cookie.zip");
+    body["headers"] = json!([{"name": "Cookie", "value": "sid=keep-secret"}]);
+    let (_, one) = fake_call(&world, Method::POST, "/captures", Some("k-c1"), Some(&body)).await;
+    let id_one = one["id"].as_str().unwrap().to_owned();
+    assert!(read_retry_json(&world.pool, &id_one).await.is_some());
+
+    // 1. Event::Completed confirms receiving and clears retry_json without any GET.
+    world.fake.set("dl_1", State::Completed, 100, None);
+    let _ = world
+        .api
+        .events
+        .0
+        .send(Event::Completed { id: "dl_1".into() });
+    for _ in 0..100 {
+        if read_retry_json(&world.pool, &id_one).await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        read_capture_row(&world.pool, &id_one).await,
+        Some(("receiving".into(), Some("dl_1".into())))
+    );
+    assert_eq!(read_retry_json(&world.pool, &id_one).await, None);
+
+    // 2. Event::Changed with saved bytes > 0 also confirms receiving and clears retry_json without GET.
+    let (_, two) = fake_call(&world, Method::POST, "/captures", Some("k-c2"), Some(&body)).await;
+    let id_two = two["id"].as_str().unwrap().to_owned();
+    world.fake.set("dl_2", State::Running, 64, None);
+    let _ = world.api.events.0.send(Event::Changed {
+        id: "dl_2".into(),
+        revision: 2,
+    });
+    for _ in 0..100 {
+        if read_retry_json(&world.pool, &id_two).await.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        read_capture_row(&world.pool, &id_two).await,
+        Some(("receiving".into(), Some("dl_2".into())))
+    );
+    assert_eq!(read_retry_json(&world.pool, &id_two).await, None);
+
+    // Non-download events (Removed / Module) are ignored cleanly.
+    let _ = world
+        .api
+        .events
+        .0
+        .send(Event::Removed { id: "dl_x".into() });
+
+    drop(stop_tx);
+    watcher.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_watcher_recovers_failed_and_pending_captures_on_startup() {
+    let world = fake_world().await;
+    let body = fake_input("https://a.test/recover.zip");
+
+    // Capture A: failed before restart, watcher never saw Event::Failed.
+    let (_, a) = fake_call(
+        &world,
+        Method::POST,
+        "/captures",
+        Some("k-rec-a"),
+        Some(&body),
+    )
+    .await;
+    let id_a = a["id"].as_str().unwrap().to_owned();
+    world
+        .fake
+        .set("dl_1", State::Failed, 0, Some(Failure::new(REFUSED)));
+
+    // Capture B: crashed between begin_retry and attach_download (pending = 'full_headers').
+    let (_, b) = fake_call(
+        &world,
+        Method::POST,
+        "/captures",
+        Some("k-rec-b"),
+        Some(&body),
+    )
+    .await;
+    let id_b = b["id"].as_str().unwrap().to_owned();
+    world
+        .fake
+        .set("dl_2", State::Failed, 0, Some(Failure::new(REFUSED)));
+    let id_b_sql = id_b.clone();
+    world
+        .pool
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE capture_fallback SET pending = 'full_headers' WHERE capture_id = ?1",
+                rusqlite::params![id_b_sql],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // While pending is set (before restart), look returns waiting without double-retrying.
+    let while_pending = look(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &id_b,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        while_pending.state,
+        xd_feature_capture::domain::capture::State::Waiting
+    );
+    assert_eq!(while_pending.download_id.as_deref(), Some("dl_2"));
+
+    // Start watcher (simulating restart): must clear stale pending and advance both captures automatically.
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let watcher = tokio::spawn(watch_fallback(
+        world.pool.clone(),
+        world.api.downloads.clone(),
+        world.api.events.clone(),
+        Stop(stop_rx),
+    ));
+
+    for _ in 0..100 {
+        let row_a = read_capture_row(&world.pool, &id_a).await;
+        let row_b = read_capture_row(&world.pool, &id_b).await;
+        if row_a.as_ref().and_then(|r| r.1.as_deref()) != Some("dl_1")
+            && row_b.as_ref().and_then(|r| r.1.as_deref()) != Some("dl_2")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let row_a = read_capture_row(&world.pool, &id_a).await.unwrap();
+    let row_b = read_capture_row(&world.pool, &id_b).await.unwrap();
+    assert_eq!(row_a.0, "waiting");
+    assert_eq!(row_b.0, "waiting");
+    assert_ne!(row_a.1.as_deref(), Some("dl_1"));
+    assert_ne!(row_b.1.as_deref(), Some("dl_2"));
+    assert_eq!(world.fake.count(), 4);
+
+    drop(stop_tx);
+    watcher.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
     let world = fake_world().await;
 
-    // 1. on_failed for an unrelated download does nothing.
-    on_failed(
+    // 1. on_download for an unrelated download does nothing.
+    on_download(
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
         "dl_unrelated",
-        &Failure::new(REFUSED),
     )
     .await
     .unwrap();
@@ -1189,7 +1555,6 @@ async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
     )
     .await;
     let cap_id = created["id"].as_str().unwrap().to_owned();
-    // Advance to FullHeaders (dl_2).
     world
         .fake
         .set("dl_1", State::Failed, 0, Some(Failure::new(REFUSED)));
@@ -1201,7 +1566,6 @@ async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
     )
     .await
     .unwrap();
-    // Mark dl_2 refused and race two `look` calls; capture.return must be stored once.
     world
         .fake
         .set("dl_2", State::Failed, 0, Some(Failure::new(REFUSED)));
@@ -1235,7 +1599,7 @@ async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
         .collect();
     assert_eq!(returns.len(), 1);
 
-    // 3. Reconcile waiting after broadcast lag, and exit when broadcast sender is dropped.
+    // 3. Prove lag handler itself advances capture before calling reconcile_waiting directly.
     let (_, lagged_cap) = fake_call(
         &world,
         Method::POST,
@@ -1245,9 +1609,6 @@ async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
     )
     .await;
     let lag_id = lagged_cap["id"].as_str().unwrap().to_owned();
-    world
-        .fake
-        .set("dl_3", State::Failed, 0, Some(Failure::new(REFUSED)));
 
     let (tx, _) = broadcast::channel::<Event>(1);
     let tiny_events = Events(tx.clone());
@@ -1258,37 +1619,46 @@ async fn test_watcher_handles_unrelated_failed_lagged_and_closed_channel() {
         tiny_events,
         Stop(stop_rx),
     ));
-    // Give watch time to subscribe, then overflow capacity=1 so RecvError::Lagged fires.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    let _ = tx.send(Event::Changed {
-        id: "dl_other_1".into(),
-        revision: 1,
-    });
-    let _ = tx.send(Event::Changed {
-        id: "dl_other_2".into(),
-        revision: 2,
-    });
-    let _ = tx.send(Event::Changed {
-        id: "dl_other_3".into(),
-        revision: 3,
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    // Also call reconcile_waiting directly to verify idempotence.
+    // Wait for startup reconcile to finish while dl_3 is still queued.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        read_capture_row(&world.pool, &lag_id).await,
+        Some(("waiting".into(), Some("dl_3".into())))
+    );
+
+    // Now fail dl_3 and overflow the capacity-1 channel without sending Event::Failed for dl_3.
+    world
+        .fake
+        .set("dl_3", State::Failed, 0, Some(Failure::new(REFUSED)));
+    for rev in 1..=4 {
+        let _ = tx.send(Event::Removed {
+            id: format!("dl_noise_{rev}"),
+        });
+    }
+
+    // Wait via Pool::read (never GET /captures/{id}) until the lag handler advances dl_3 -> dl_4.
+    for _ in 0..100 {
+        if read_capture_row(&world.pool, &lag_id).await
+            == Some(("waiting".into(), Some("dl_4".into())))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        read_capture_row(&world.pool, &lag_id).await,
+        Some(("waiting".into(), Some("dl_4".into())))
+    );
+
+    // Direct reconciliation afterwards is idempotent.
     reconcile_waiting(&world.pool, world.api.downloads.as_ref(), &world.api.events)
         .await
         .unwrap();
-    let (_, lag_got) = fake_call(
-        &world,
-        Method::GET,
-        &format!("/captures/{lag_id}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(lag_got["state"], "waiting");
-    assert_eq!(lag_got["download_id"], "dl_4");
+    assert_eq!(
+        read_capture_row(&world.pool, &lag_id).await,
+        Some(("waiting".into(), Some("dl_4".into())))
+    );
 
-    // Dropping the stop sender ends watch cleanly.
     drop(stop_tx);
     tokio::time::timeout(Duration::from_secs(2), watcher)
         .await

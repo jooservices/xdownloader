@@ -1,8 +1,9 @@
 //! Automatic 403 fallback inside the engine: retries a refused capture until one way succeeds or
 //! hands it back to the browser via `capture.return`.
+use std::future::Future;
 use std::sync::Arc;
 
-use xd_core::control::{Downloads, Event, Events, Failure, Stop};
+use xd_core::control::{Desired, Downloads, Event, Events, Failure, Stop};
 use xd_core::files::Removal;
 use xd_store_kit::{Pool, StoreError};
 
@@ -22,7 +23,21 @@ fn refused(capture: Capture, failure: &Failure) -> Capture {
     }
 }
 
-/// Advances a waiting capture whose current `download_id` failed with `failure`.
+/// Stops and best-effort removes a newly created retry download that could not be attached.
+async fn stop_unattached(downloads: &dyn Downloads, id: &str) {
+    let _ = downloads.set(id, Desired::Paused, None).await;
+    let _ = downloads.remove(id, Some(Removal::Delete), None).await;
+}
+
+struct RetryPlan {
+    capture: Capture,
+    old_download_id: String,
+    prev_tried: Vec<Try>,
+    way: Try,
+    retry: RetryData,
+}
+
+/// Advances a waiting capture whose current `download_id` failed with `failure` and no saved bytes.
 pub(crate) async fn step(
     pool: &Pool,
     downloads: &dyn Downloads,
@@ -34,18 +49,29 @@ pub(crate) async fn step(
     let Some(state) = store::fallback_state(pool, &capture.id).await? else {
         return Ok(refused(capture, failure));
     };
+    if state.pending.is_some() {
+        return Ok(capture);
+    }
     let Some(retry) = state.retry else {
         return Ok(refused(capture, failure));
     };
     let Some(way) = after(&state.tried, failure, CAN_BE_LIKE_A_BROWSER) else {
+        store::clear_retry(pool, &capture.id).await?;
         return Ok(refused(capture, failure));
     };
-    let mut tried = state.tried;
-    tried.push(way);
     if way == Try::Browser {
+        let mut tried = state.tried;
+        tried.push(way);
         return finish_browser(pool, events, capture, download_id, &tried, &retry.link).await;
     }
-    retry_download(pool, downloads, capture, download_id, &tried, retry).await
+    let plan = RetryPlan {
+        capture,
+        old_download_id: download_id.to_owned(),
+        prev_tried: state.tried,
+        way,
+        retry,
+    };
+    retry_download(pool, downloads, plan).await
 }
 
 async fn finish_browser(
@@ -71,24 +97,39 @@ async fn finish_browser(
 async fn retry_download(
     pool: &Pool,
     downloads: &dyn Downloads,
-    capture: Capture,
-    old_download_id: &str,
-    tried: &[Try],
-    retry: RetryData,
+    plan: RetryPlan,
 ) -> Result<Capture, StoreError> {
-    if !store::begin_retry(pool, &capture.id, old_download_id, tried).await? {
+    let RetryPlan {
+        capture,
+        old_download_id,
+        mut prev_tried,
+        way,
+        retry,
+    } = plan;
+    if !store::begin_retry(pool, &capture.id, &old_download_id, &prev_tried, way).await? {
         return Ok(store::find(pool, &capture.id).await?.unwrap_or(capture));
     }
-    // Best-effort cleanup of the failed download; some runtimes do not wire remove yet.
+    // Best-effort cleanup of the old failed download; runtime remove is not wired yet.
     let _ = downloads
-        .remove(old_download_id, Some(Removal::Delete), None)
+        .remove(&old_download_id, Some(Removal::Delete), None)
         .await;
     let next = retry.into_full_new()?;
+    prev_tried.push(way);
     match downloads.add(next).await {
-        Ok(new_id) => attach_or_drop(pool, downloads, capture, new_id).await,
+        Ok(new_id) => {
+            attach_or_stop(
+                pool,
+                downloads,
+                capture,
+                &old_download_id,
+                new_id,
+                &prev_tried,
+            )
+            .await
+        }
         Err(error) => {
             let code = error.code().to_owned();
-            store::refuse_pending(pool, &capture.id, &code).await?;
+            store::refuse_pending(pool, &capture.id, &old_download_id, &code).await?;
             Ok(Capture {
                 state: State::Refused,
                 download_id: None,
@@ -99,47 +140,58 @@ async fn retry_download(
     }
 }
 
-async fn attach_or_drop(
+async fn attach_or_stop(
     pool: &Pool,
     downloads: &dyn Downloads,
     capture: Capture,
+    old_download_id: &str,
     new_id: String,
+    tried: &[Try],
 ) -> Result<Capture, StoreError> {
-    if store::attach_download(pool, &capture.id, &new_id).await? {
-        return Ok(Capture {
+    match store::attach_download(pool, &capture.id, old_download_id, &new_id, tried).await {
+        Ok(true) => Ok(Capture {
             state: State::Waiting,
             download_id: Some(new_id),
             reason: None,
             ..capture
-        });
+        }),
+        Ok(false) => {
+            stop_unattached(downloads, &new_id).await;
+            Ok(store::find(pool, &capture.id).await?.unwrap_or(capture))
+        }
+        Err(error) => {
+            stop_unattached(downloads, &new_id).await;
+            store::refuse_pending(pool, &capture.id, old_download_id, error.code()).await?;
+            Ok(Capture {
+                state: State::Refused,
+                download_id: None,
+                reason: Some(error.code().to_owned()),
+                ..capture
+            })
+        }
     }
-    // The capture was dropped while the retry download was being created.
-    let _ = downloads.remove(&new_id, Some(Removal::Delete), None).await;
-    Ok(capture)
 }
 
-/// Handles one `Event::Failed` for `download_id` when a waiting capture owns it.
+/// Applies the same progress/completion/fallback checks as `look` for the waiting capture owning
+/// `download_id`. A download with saved bytes or completion is confirmed `receiving` and never
+/// retried or returned to the browser.
 ///
 /// # Errors
 /// The error of the store.
-pub async fn on_failed(
+pub async fn on_download(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
     download_id: &str,
-    failure: &Failure,
 ) -> Result<(), StoreError> {
     let Some(capture) = store::find_by_download(pool, download_id).await? else {
         return Ok(());
     };
-    let next = step(pool, downloads, events, capture, download_id, failure).await?;
-    if next.state == State::Waiting {
-        let _ = captures::look(pool, downloads, events, &next.id).await?;
-    }
+    let _ = captures::look(pool, downloads, events, &capture.id).await?;
     Ok(())
 }
 
-/// Checks every waiting capture against its download (used after a lagged broadcast channel).
+/// Checks every waiting capture against its download (used on startup and after channel lag).
 ///
 /// # Errors
 /// The error of the store.
@@ -154,21 +206,49 @@ pub async fn reconcile_waiting(
     Ok(())
 }
 
-/// Listens for failed downloads on `events` and runs the 403 fallback ladder until `stop` fires.
-pub async fn watch(pool: Pool, downloads: Arc<dyn Downloads>, events: Events, mut stop: Stop) {
+async fn recover_and_reconcile(
+    pool: &Pool,
+    downloads: &dyn Downloads,
+    events: &Events,
+) -> Result<(), StoreError> {
+    store::clear_pending(pool).await?;
+    reconcile_waiting(pool, downloads, events).await
+}
+
+fn event_download_id(event: &Event) -> Option<&str> {
+    match event {
+        Event::Failed { id, .. } | Event::Completed { id } | Event::Changed { id, .. } => {
+            Some(id.as_str())
+        }
+        Event::Removed { .. } | Event::Module { .. } => None,
+    }
+}
+
+/// Subscribes synchronously to `events` so no subsequent event is missed, then recovers any
+/// interrupted retries, reconciles waiting captures, and follows download events until `stop`.
+pub fn watch(
+    pool: Pool,
+    downloads: Arc<dyn Downloads>,
+    events: Events,
+    mut stop: Stop,
+) -> impl Future<Output = ()> + Send {
     let mut rx = events.0.subscribe();
-    loop {
-        let received = tokio::select! {
-            () = stop.wait() => return,
-            received = rx.recv() => received,
-        };
-        match received {
-            Ok(Event::Failed { id, failure }) => {
-                let _ = on_failed(&pool, downloads.as_ref(), &events, &id, &failure).await;
-            }
-            Ok(_) => {}
-            Err(_) => {
-                let _ = reconcile_waiting(&pool, downloads.as_ref(), &events).await;
+    async move {
+        let _ = recover_and_reconcile(&pool, downloads.as_ref(), &events).await;
+        loop {
+            let received = tokio::select! {
+                () = stop.wait() => return,
+                received = rx.recv() => received,
+            };
+            match received {
+                Ok(event) => {
+                    if let Some(id) = event_download_id(&event) {
+                        let _ = on_download(&pool, downloads.as_ref(), &events, id).await;
+                    }
+                }
+                Err(_) => {
+                    let _ = reconcile_waiting(&pool, downloads.as_ref(), &events).await;
+                }
             }
         }
     }

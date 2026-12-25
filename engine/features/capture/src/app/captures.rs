@@ -166,6 +166,9 @@ async fn is_confirmed(
 
 /// Drops a capture that has no data yet, and its download. `Ok(false)` for an unknown id.
 ///
+/// Deletion is conditioned on the observed download association; if a fallback retry attaches a
+/// new download concurrently, the capture is re-read so the new download is confirmed or removed.
+///
 /// # Errors
 /// [`Dropped::Confirmed`] after the state receiving, or the error of the store.
 pub async fn drop_capture(
@@ -173,24 +176,27 @@ pub async fn drop_capture(
     downloads: &dyn Downloads,
     id: &str,
 ) -> Result<bool, Dropped> {
-    let Some(capture) = store::find(pool, id).await? else {
-        return Ok(false);
-    };
-    if is_confirmed(pool, downloads, &capture).await? {
-        return Err(Dropped::Confirmed);
-    }
-    if let Some(download) = capture.download_id {
-        match downloads
-            .remove(&download, Some(Removal::Delete), None)
-            .await
-        {
-            // A download that is already gone is what is wanted.
-            Ok(()) | Err(ControlError::NotFound) => {}
-            Err(error) => return Err(Dropped::Control(error)),
+    loop {
+        let Some(capture) = store::find(pool, id).await? else {
+            return Ok(false);
+        };
+        if is_confirmed(pool, downloads, &capture).await? {
+            return Err(Dropped::Confirmed);
+        }
+        if let Some(download) = &capture.download_id {
+            match downloads
+                .remove(download, Some(Removal::Delete), None)
+                .await
+            {
+                // A download that is already gone is what is wanted.
+                Ok(()) | Err(ControlError::NotFound) => {}
+                Err(error) => return Err(Dropped::Control(error)),
+            }
+        }
+        if store::remove_if(pool, id, capture.download_id.as_deref()).await? {
+            return Ok(true);
         }
     }
-    store::remove(pool, id).await?;
-    Ok(true)
 }
 
 /// Why a capture was not dropped.

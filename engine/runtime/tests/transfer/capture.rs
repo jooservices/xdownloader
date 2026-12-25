@@ -323,6 +323,84 @@ impl HttpEngine {
     }
 }
 
+/// Reads HTTP response headers, decodes chunked or plain SSE frames, and returns the first
+/// parsed `Event` JSON matching `predicate`.
+async fn read_sse_event(stream: &mut TcpStream, predicate: impl Fn(&Value) -> bool) -> Value {
+    let mut raw = Vec::new();
+    let mut buf = [0_u8; 4096];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let head_end = loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut buf))
+            .await
+            .expect("SSE header timeout")
+            .unwrap();
+        assert!(n > 0, "SSE closed before headers");
+        raw.extend_from_slice(&buf[..n]);
+    };
+    let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+    let chunked = head.contains("transfer-encoding: chunked");
+    let mut encoded = raw[head_end + 4..].to_vec();
+    let mut decoded = String::new();
+    loop {
+        if chunked {
+            decode_chunks(&mut encoded, &mut decoded);
+        } else {
+            decoded.push_str(&String::from_utf8_lossy(&encoded));
+            encoded.clear();
+        }
+        if let Some(found) = take_matching_frame(&mut decoded, &predicate) {
+            return found;
+        }
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut buf))
+            .await
+            .expect("SSE event timeout")
+            .unwrap();
+        assert!(n > 0, "SSE closed before matching event");
+        encoded.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn decode_chunks(encoded: &mut Vec<u8>, out: &mut String) {
+    loop {
+        let Some(size_end) = encoded.windows(2).position(|w| w == b"\r\n") else {
+            return;
+        };
+        let size_text = String::from_utf8_lossy(&encoded[..size_end]);
+        let size = usize::from_str_radix(size_text.trim(), 16).unwrap_or(0);
+        let data_start = size_end + 2;
+        if encoded.len() < data_start + size + 2 {
+            return;
+        }
+        out.push_str(&String::from_utf8_lossy(
+            &encoded[data_start..data_start + size],
+        ));
+        encoded.drain(..data_start + size + 2);
+    }
+}
+
+fn take_matching_frame(decoded: &mut String, predicate: &impl Fn(&Value) -> bool) -> Option<Value> {
+    while let Some(end) = decoded.find("\n\n") {
+        let frame: String = decoded.drain(..end + 2).collect();
+        let data: Vec<&str> = frame
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .collect();
+        if data.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = serde_json::from_str::<Value>(&data.join("\n"))
+            && predicate(&parsed)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
 #[tokio::test]
 async fn real_http_source_403_tries_plain_then_full_headers_then_returns_ac1() {
     let server = LocalHttpServer::start(Arc::new(|_| (403, Vec::new()))).await;
@@ -346,20 +424,14 @@ async fn real_http_source_403_tries_plain_then_full_headers_then_returns_ac1() {
     assert_eq!(status, 201, "{created}");
     let capture_id = created["id"].as_str().unwrap().to_owned();
 
-    // Wait for capture.return over the real SSE stream without polling GET /captures/{id}.
-    let mut stream_text = String::new();
-    let mut buf = [0_u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !stream_text.contains("capture.return") {
-        let n = tokio::time::timeout_at(deadline, sse.read(&mut buf))
-            .await
-            .expect("capture.return SSE timeout")
-            .unwrap();
-        assert!(n > 0);
-        stream_text.push_str(&String::from_utf8_lossy(&buf[..n]));
-    }
-    assert!(stream_text.contains(&capture_id), "{stream_text}");
-    assert!(stream_text.contains(&link), "{stream_text}");
+    // Wait for a complete capture.return SSE frame and parse its JSON without polling GET /captures/{id}.
+    let event = read_sse_event(&mut sse, |val| {
+        val["kind"] == "module" && val["name"] == "capture.return"
+    })
+    .await;
+    assert_eq!(event["version"], 1);
+    assert_eq!(event["subject"], capture_id);
+    assert_eq!(event["data"]["link"], link);
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let reqs = server.requests();
@@ -395,6 +467,7 @@ async fn real_http_source_403_without_referer_succeeds_on_second_try_ac2() {
     }))
     .await;
     let engine = HttpEngine::start().await;
+    let mut sse = engine.open_events().await;
 
     let link = server.url("/ok.bin");
     let body = json!({
@@ -409,29 +482,28 @@ async fn real_http_source_403_without_referer_succeeds_on_second_try_ac2() {
     assert_eq!(status, 201, "{created}");
     let capture_id = created["id"].as_str().unwrap().to_owned();
 
-    // Wait for the downloaded file to appear and capture to reach receiving.
-    let mut state = Value::Null;
-    for _ in 0..500 {
-        let (_, got) = engine
-            .call("GET", &format!("/captures/{capture_id}"), None)
-            .await;
-        if got["state"] == "receiving" {
-            state = got;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(state["state"], "receiving", "{state}");
+    // Wait for completion over SSE without polling GET /captures/{id} (so only the watcher can retry).
+    let completed = read_sse_event(&mut sse, |val| {
+        assert_ne!(
+            val["name"], "capture.return",
+            "capture.return must not be emitted when second try succeeds"
+        );
+        val["kind"] == "completed"
+    })
+    .await;
+    assert!(completed["id"].is_string());
 
-    // Wait until final file is published on disk with exact bytes.
+    // Final file is complete on disk with exact bytes.
     let target = engine.dir.path().join("downloads").join("ok.bin");
-    for _ in 0..500 {
-        if target.is_file() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     assert_eq!(std::fs::read(&target).unwrap(), expected);
+
+    // Query GET /captures/{id} once after completion.
+    let (get_status, got) = engine
+        .call("GET", &format!("/captures/{capture_id}"), None)
+        .await;
+    assert_eq!(get_status, 200);
+    assert_eq!(got["state"], "receiving", "{got}");
+    assert_eq!(got["reason"], Value::Null);
 
     let reqs = server.requests();
     assert!(reqs.len() >= 2, "{reqs:?}");
