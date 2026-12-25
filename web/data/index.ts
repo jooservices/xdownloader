@@ -19,3 +19,5 @@ export { expand } from "./pattern.ts";
 export type { Expanded, Words } from "./pattern.ts";
 export { moduleTarget, queueTarget, useSetting } from "./engine-settings.ts";
 export type { Setting, SettingsTarget } from "./engine-settings.ts";
+export { createQueue, putQueueOrder, removeQueue, useQueueBoard } from "./queues.ts";
+export type { Board, QueueInput } from "./queues.ts";

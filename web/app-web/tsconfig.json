@@ -9,6 +9,6 @@
     "jsx": "react-jsx",
     "lib": ["ES2024", "DOM", "DOM.Iterable"]
   },
-  "include": ["*.ts", "*.tsx", "e2e/*.ts", "../playwright.config.ts", "../views/add/*.ts", "../views/add/*.tsx", "../views/downloads/*.ts", "../views/downloads/*.tsx", "../views/detail/*.ts", "../views/detail/*.tsx", "../views/settings/*.ts", "../views/settings/*.tsx", "../views/settings/pages/*.tsx", "env.d.ts", "../data/env.d.ts", "../data/*.ts", "../api-client/index.ts", "../api-client/schema.ts"],
+  "include": ["*.ts", "*.tsx", "e2e/*.ts", "../playwright.config.ts", "../views/add/*.ts", "../views/add/*.tsx", "../views/downloads/*.ts", "../views/downloads/*.tsx", "../views/detail/*.ts", "../views/detail/*.tsx", "../views/settings/*.ts", "../views/settings/*.tsx", "../views/settings/pages/*.tsx", "../views/plan/*.ts", "../views/plan/*.tsx", "env.d.ts", "../data/env.d.ts", "../data/*.ts", "../api-client/index.ts", "../api-client/schema.ts"],
   "exclude": ["../data/*.test.ts", "../data/*.worker.ts"]
 }
