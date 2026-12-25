@@ -144,7 +144,7 @@ test("change sends one PATCH with If-Match of the revision it holds and keeps th
   const s = createStore();
   await s.ensure("a");
   expect(await s.change("a", { note: "x" })).toEqual({ kind: "saved" });
-  expect(engine.patches).toEqual([{ id: "a", ifMatch: "4", body: { note: "x" } }]);
+  expect(engine.patches).toEqual([{ id: "a", ifMatch: '"4"', body: { note: "x" } }]);
   expect(s.download("a")?.revision).toBe(5);
 });
 

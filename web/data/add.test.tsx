@@ -116,7 +116,7 @@ test("tags follow in one PATCH with the revision, and a lost tag does not undo t
   const into: { current: Added | undefined } = { current: undefined };
   render(<Adder into={into} tags={["3D"]} />);
   await press();
-  expect(engine.patches).toEqual([{ id: "new", ifMatch: "1", body: { tags: ["3D"] } }]);
+  expect(engine.patches).toEqual([{ id: "new", ifMatch: '"1"', body: { tags: ["3D"] } }]);
   engine.patchAnswers.push("down");
   await press();
   expect(into.current?.kind).toBe("added");

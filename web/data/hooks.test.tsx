@@ -83,7 +83,7 @@ test("useChange saves through the store; useLanes and useCredentials read the li
   render(<Tools id="t" />);
   const button = await screen.findByText("1-0");
   await act(async () => button.click());
-  expect(engine.patches[0]?.ifMatch).toBe("2");
+  expect(engine.patches[0]?.ifMatch).toBe('"2"');
 });
 
 function Many() {
@@ -97,5 +97,5 @@ test("useChanges saves a change of any id through the store", async () => {
   await store.ensure("m");
   render(<Many />);
   await act(async () => screen.getByText("pause").click());
-  expect(engine.patches[0]).toMatchObject({ id: "m", ifMatch: "4", body: { desired_state: "paused" } });
+  expect(engine.patches[0]).toMatchObject({ id: "m", ifMatch: '"4"', body: { desired_state: "paused" } });
 });

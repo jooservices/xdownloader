@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { ProblemError, api, preferencesAccentValues } from "../api-client/index.ts";
 import type { components } from "../api-client/schema.ts";
+import { ifMatch } from "./if-match.ts";
 import { subscribe } from "./events.ts";
 import { useConnection } from "./hooks.ts";
 import { useList } from "./lists.ts";
@@ -126,7 +127,7 @@ function failed(error: unknown): Saved {
 async function writeLimit(core: CoreSettings, refresh: () => Promise<void>, limit: number | null): Promise<Saved> {
   try {
     await api.PATCH("/modules/{id}/settings", {
-      params: { path: { id: "core" }, header: { "If-Match": core.etag ?? "" } },
+      params: { path: { id: "core" }, header: { "If-Match": ifMatch(core.etag ?? "") } },
       headers: { "Content-Type": "application/merge-patch+json" },
       body: { bytes_per_sec: limit },
       fetch: viaGlobal,

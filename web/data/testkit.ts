@@ -131,6 +131,11 @@ export function startEngine() {
 
   function patch(id: string, ifMatch: string | null, body: Record<string, unknown>): Response {
     patches.push({ id, ifMatch, body });
+    // Stand-in for the engine: If-Match must be a quoted integer, or the change is 428 revision.missing.
+    // The body is not applied, and a scripted answer stays queued for a later quoted request.
+    if (ifMatch === null || !/^"\d+"$/.test(ifMatch)) {
+      return replyProblem(428, "revision.missing");
+    }
     const answer = patchAnswers.shift();
     if (answer === "down") {
       throw new TypeError("no answer");
