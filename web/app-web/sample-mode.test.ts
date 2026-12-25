@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { installSampleData } from "./sample-mode.ts";
 
 describe("sample mode", () => {
-  test("answers locally and refuses an engine address without forwarding it", async () => {
+  test("AC2 refuses an engine address without forwarding a request", async () => {
     const engineFetch = vi.fn<typeof fetch>();
     const runtime = {
       location: { origin: "http://127.0.0.1:5173" },
