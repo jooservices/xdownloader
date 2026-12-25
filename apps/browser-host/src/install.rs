@@ -1,13 +1,8 @@
 //! Where Snap and Flatpak browsers read the native-messaging manifest, and what to do when the
 //! sandbox cannot start the host. The other way is a key of kind extension on the local API.
-//! That call does not start the engine: the user starts it, then pastes the key.
-use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+//! Pasting that key is the extension's job. This check does not start the engine.
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
-
-use serde_json::json;
 
 /// The code when a sandbox forbids native messaging.
 pub const SANDBOX: &str = "host.sandbox";
@@ -69,6 +64,42 @@ const PLACES: [Place; 10] = [
     },
 ];
 
+/// Which folder must already exist before that manifest may be written. `current` is its own
+/// check so register never creates the symlink snapd owns.
+#[derive(Clone, Copy)]
+enum Gate {
+    Always,
+    Snap(&'static str),
+    SnapCurrent(&'static str),
+    Flatpak(&'static str),
+}
+
+const GATES: [Gate; 10] = [
+    Gate::Always,
+    Gate::Always,
+    Gate::Always,
+    Gate::Always,
+    Gate::Snap("firefox"),
+    Gate::SnapCurrent("chromium"),
+    Gate::Flatpak("com.google.Chrome"),
+    Gate::Flatpak("org.chromium.Chromium"),
+    Gate::Flatpak("com.microsoft.Edge"),
+    Gate::Flatpak("org.mozilla.firefox"),
+];
+
+const _: () = assert!(PLACES.len() == GATES.len());
+
+/// Snap package, then the browser name the probe reports.
+const SNAPS: [&str; 2] = ["firefox", "chromium"];
+
+/// Flatpak id, then the browser name. A profile is `data` or `config` under the id.
+const FLATPAKS: [(&str, &str); 4] = [
+    ("org.mozilla.firefox", "firefox"),
+    ("org.chromium.Chromium", "chromium"),
+    ("com.google.Chrome", "chrome"),
+    ("com.microsoft.Edge", "edge"),
+];
+
 /// How the browser was installed. Snap and Flatpak are confined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -124,6 +155,30 @@ pub fn manifest_dirs(home: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+fn present(home: &Path, gate: Gate) -> bool {
+    match gate {
+        Gate::Always => true,
+        Gate::Snap(_) | Gate::SnapCurrent(_) | Gate::Flatpak(_) if home.as_os_str().is_empty() => {
+            false
+        }
+        Gate::Snap(name) => home.join("snap").join(name).exists(),
+        Gate::SnapCurrent(name) => home.join("snap").join(name).join("current").exists(),
+        Gate::Flatpak(id) => home.join(".var").join("app").join(id).exists(),
+    }
+}
+
+/// The manifests register may write. A Snap or Flatpak folder is included only when that sandbox
+/// is already installed, so register does not create `~/snap` or `~/.var/app`.
+#[must_use]
+pub(crate) fn writable_dirs(home: &Path) -> Vec<(String, PathBuf)> {
+    manifest_dirs(home)
+        .into_iter()
+        .zip(GATES)
+        .filter(|(_, gate)| present(home, *gate))
+        .map(|(place, _)| place)
+        .collect()
+}
+
 /// The limit a confined browser shows, with the key the user can paste.
 #[must_use]
 pub const fn limit() -> Limit {
@@ -163,101 +218,79 @@ pub fn explain(found: &Limit) -> String {
     )
 }
 
-/// `sandbox --allow` prints `ok`. `sandbox --forbid` prints the limit and fails.
-pub fn sandbox_command(args: &[String]) -> ExitCode {
-    match args.first().map(String::as_str) {
-        Some("--allow") => {
+/// True when `exe` is strictly inside `root` (a file that is the root itself is outside).
+fn inside(exe: &Path, root: &Path) -> bool {
+    let mut dir = exe.parent();
+    while let Some(path) = dir {
+        if path == root {
+            return true;
+        }
+        dir = path.parent();
+    }
+    false
+}
+
+fn confined(browser: &str, kind: Kind, may_start: bool) -> Confined {
+    Confined {
+        browser: browser.to_owned(),
+        kind,
+        may_start,
+    }
+}
+
+fn snaps(home: &Path, exe: &Path, found: &mut Vec<Confined>) {
+    for name in SNAPS {
+        let root = home.join("snap").join(name);
+        if root.join("current").exists() {
+            found.push(confined(name, Kind::Snap, inside(exe, &root)));
+        }
+    }
+}
+
+fn flatpaks(home: &Path, exe: &Path, found: &mut Vec<Confined>) {
+    for (id, name) in FLATPAKS {
+        let root = home.join(".var").join("app").join(id);
+        if root.join("data").is_dir() || root.join("config").is_dir() {
+            found.push(confined(name, Kind::Flatpak, inside(exe, &root)));
+        }
+    }
+}
+
+/// Installed Snap and Flatpak browsers on `home`, and whether `exe` lies inside each sandbox.
+/// An empty home is nobody's home: it does not look at `/snap`.
+#[must_use]
+pub fn probe(home: &Path, exe: &Path) -> Vec<Confined> {
+    let mut found = Vec::new();
+    if !home.as_os_str().is_empty() {
+        snaps(home, exe, &mut found);
+        flatpaks(home, exe, &mut found);
+    }
+    found
+}
+
+fn finish(outcome: Outcome) -> ExitCode {
+    match outcome {
+        Outcome::Connected => {
             println!("ok");
             ExitCode::SUCCESS
         }
-        Some("--forbid") => {
-            println!("{}", explain(&limit()));
+        Outcome::Limited(found) => {
+            println!("{}", explain(&found));
             ExitCode::FAILURE
         }
-        _ => {
+    }
+}
+
+/// No flag probes `home` with `exe`. `--allow` and `--forbid` override that probe.
+pub fn sandbox_command(args: &[String], home: &Path, exe: &Path) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("--allow") => finish(Outcome::Connected),
+        Some("--forbid") => finish(Outcome::Limited(limit())),
+        None => finish(judge(&probe(home, exe))),
+        Some(_) => {
             eprintln!("sandbox needs --allow or --forbid");
             ExitCode::FAILURE
         }
-    }
-}
-
-fn missed() -> io::Error {
-    io::Error::other("the engine did not answer")
-}
-
-fn unreadable() -> io::Error {
-    io::Error::other("the answer had no status")
-}
-
-fn is_zip(link: &str) -> bool {
-    link.to_ascii_lowercase().ends_with(".zip")
-}
-
-fn file_name(link: &str) -> &str {
-    match link.rfind('/') {
-        Some(cut) => &link[cut + 1..],
-        None => link,
-    }
-}
-
-/// The body of `POST /captures`. The page is the link: this way is used when only the file is known.
-fn prepare(key: &str, link: &str) -> io::Result<String> {
-    if key.is_empty() {
-        return Err(io::Error::other("a key is required"));
-    }
-    if !is_zip(link) {
-        return Err(io::Error::other("only a zip is caught this way"));
-    }
-    Ok(json!({
-        "link": link,
-        "method": "GET",
-        "page": link,
-        "headers": [],
-        "size": null,
-        "name": file_name(link),
-        "private": false
-    })
-    .to_string())
-}
-
-fn parse_status(text: &str) -> io::Result<u16> {
-    match text.split_whitespace().nth(1) {
-        Some(code) => code.parse().map_err(|_| unreadable()),
-        None => Err(unreadable()),
-    }
-}
-
-fn post(port: u16, key: &str, body: &str) -> io::Result<u16> {
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
-        Ok(stream) => stream,
-        Err(_) => return Err(missed()),
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let head = format!(
-        "POST /api/v1/captures HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-        len = body.len()
-    );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
-    let _ = stream.shutdown(Shutdown::Write);
-    let mut buffer = String::new();
-    let _ = stream.read_to_string(&mut buffer);
-    parse_status(&buffer)
-}
-
-/// Catches one ZIP on an engine that is already listening. The engine is not started.
-///
-/// # Errors
-/// A missing key, a link that is not a zip, an engine that does not answer, or a refusal.
-pub fn catch_zip(port: u16, key: &str, link: &str) -> io::Result<u16> {
-    let body = prepare(key, link)?;
-    let status = post(port, key, &body)?;
-    if (200..300).contains(&status) {
-        Ok(status)
-    } else {
-        Err(io::Error::other("the capture was refused"))
     }
 }
 
@@ -308,36 +341,100 @@ mod tests {
 
     #[test]
     fn the_command_allows_forbids_or_asks_for_the_word() {
-        assert_eq!(sandbox_command(&["--allow".into()]), ExitCode::SUCCESS);
-        assert_eq!(sandbox_command(&["--forbid".into()]), ExitCode::FAILURE);
-        assert_eq!(sandbox_command(&[]), ExitCode::FAILURE);
-        assert_eq!(sandbox_command(&["--no".into()]), ExitCode::FAILURE);
+        let home = Path::new("");
+        let exe = Path::new("/bin/xdownloader-host");
+        assert_eq!(
+            sandbox_command(&["--allow".into()], home, exe),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            sandbox_command(&["--forbid".into()], home, exe),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            sandbox_command(&["--no".into()], home, exe),
+            ExitCode::FAILURE
+        );
+        assert_eq!(sandbox_command(&[], home, exe), ExitCode::SUCCESS);
+    }
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
     }
 
     #[test]
-    fn a_name_without_a_slash_is_the_whole_link() {
-        assert_eq!(file_name("a.zip"), "a.zip");
-        assert_eq!(file_name("https://files.example/a.zip"), "a.zip");
+    fn no_sandbox_is_ok() {
+        let dir = temp();
+        let exe = dir.path().join("host");
+        assert!(probe(dir.path(), &exe).is_empty());
+        assert_eq!(judge(&probe(dir.path(), &exe)), Outcome::Connected);
+        assert_eq!(sandbox_command(&[], dir.path(), &exe), ExitCode::SUCCESS);
     }
 
     #[test]
-    fn a_key_and_a_zip_are_required_and_a_bad_answer_is_refused() {
-        assert!(catch_zip(1, "", "a.zip").is_err());
-        assert!(catch_zip(1, "k", "a.txt").is_err());
-        let body = prepare("k", "A.ZIP").unwrap();
-        assert!(body.contains("\"name\":\"A.ZIP\""));
-        assert!(parse_status("").is_err());
-        assert!(parse_status("HTTP/1.1").is_err());
-        assert!(parse_status("HTTP/1.1 nope").is_err());
-        assert_eq!(parse_status("HTTP/1.1 201 Created").unwrap(), 201);
+    fn snap_firefox_outside_the_root_is_host_sandbox() {
+        let dir = temp();
+        std::fs::create_dir_all(dir.path().join("snap/firefox/current")).unwrap();
+        let exe = dir.path().join("host");
+        let found = probe(dir.path(), &exe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].browser, "firefox");
+        assert!(!found[0].may_start);
+        assert_eq!(judge(&found), Outcome::Limited(limit()));
+        assert!(explain(&limit()).contains("host.sandbox"));
+        assert_eq!(sandbox_command(&[], dir.path(), &exe), ExitCode::FAILURE);
     }
 
     #[test]
-    fn a_stopped_engine_is_not_started() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let error = catch_zip(port, "k", "a.zip").unwrap_err();
-        assert_eq!(error.to_string(), "the engine did not answer");
+    fn an_exe_inside_the_snap_root_is_ok() {
+        let dir = temp();
+        let root = dir.path().join("snap/firefox");
+        std::fs::create_dir_all(root.join("current")).unwrap();
+        let exe = root.join("current").join("xdownloader-host");
+        let found = probe(dir.path(), &exe);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].may_start);
+        assert_eq!(judge(&found), Outcome::Connected);
+        assert_eq!(sandbox_command(&[], dir.path(), &exe), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_flatpak_outside_the_root_is_host_sandbox() {
+        let dir = temp();
+        std::fs::create_dir_all(dir.path().join(".var/app/org.mozilla.firefox/config")).unwrap();
+        let exe = dir.path().join("host");
+        let found = probe(dir.path(), &exe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, Kind::Flatpak);
+        assert!(!found[0].may_start);
+        assert_eq!(judge(&found), Outcome::Limited(limit()));
+        assert_eq!(sandbox_command(&[], dir.path(), &exe), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn an_exe_inside_the_flatpak_root_is_ok() {
+        let dir = temp();
+        let root = dir.path().join(".var/app/com.google.Chrome");
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let exe = root.join("data").join("xdownloader-host");
+        let found = probe(dir.path(), &exe);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].may_start);
+        assert_eq!(found[0].browser, "chrome");
+        assert_eq!(judge(&found), Outcome::Connected);
+        assert_eq!(sandbox_command(&[], dir.path(), &exe), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn an_empty_home_does_not_read_the_system_snap() {
+        let exe = Path::new("/usr/bin/xdownloader-host");
+        assert!(probe(Path::new(""), exe).is_empty());
+        assert_eq!(judge(&probe(Path::new(""), exe)), Outcome::Connected);
+        let dirs = writable_dirs(Path::new(""));
+        assert_eq!(dirs.len(), 4);
+        assert!(dirs.iter().all(|(_, folder)| {
+            let text = crate::place::show(folder);
+            !text.starts_with("/snap") && !text.starts_with("/.var")
+        }));
     }
 }

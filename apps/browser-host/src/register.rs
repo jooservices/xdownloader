@@ -125,12 +125,13 @@ fn windows_entry(home: &Path, exe: &Path, browser: &Browser, ids: &[String]) -> 
 }
 
 /// Every registration to make. A browser of the Chrome family without an id is left out: nobody
-/// would be allowed. On Linux the folders are the ordinary ones and those of Snap and Flatpak.
+/// would be allowed. On Linux the ordinary folders are always written. A Snap or Flatpak folder
+/// is written only when that sandbox is already installed.
 #[must_use]
 pub fn plan(host: Host, env: Env<'_>, home: &Path, exe: &Path, ids: &[String]) -> Vec<Entry> {
     let user = user_home(host, env);
     match host {
-        Host::Linux => listed(crate::install::manifest_dirs(&user), exe, ids),
+        Host::Linux => listed(crate::install::writable_dirs(&user), exe, ids),
         Host::Mac => listed(mac_dirs(&user), exe, ids),
         Host::Windows => BROWSERS
             .iter()
@@ -215,7 +216,7 @@ mod tests {
     fn linux_and_mac_get_a_manifest_in_the_folder_of_each_browser() {
         let exe = Path::new("/bin/xdownloader-host");
         let linux = plan(Host::Linux, &env, Path::new("/h"), exe, &ids());
-        assert_eq!(linux.len(), 10);
+        assert_eq!(linux.len(), 4);
         assert_eq!(
             show(&linux[0].manifest),
             "/u/.config/google-chrome/NativeMessagingHosts/com.jooservices.xdownloader.json"
@@ -234,23 +235,77 @@ mod tests {
         );
     }
 
+    fn home_of(place: &Path) -> impl Fn(&str) -> Option<String> {
+        let text = place.to_string_lossy().into_owned();
+        move |name| (name == "HOME" || name == "USERPROFILE").then(|| text.clone())
+    }
+
+    #[test]
+    fn a_home_without_a_sandbox_gets_only_ordinary_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = home_of(dir.path());
+        let linux = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert_eq!(linux.len(), 4);
+        apply(&linux).unwrap();
+        assert!(!dir.path().join("snap").exists());
+        assert!(!dir.path().join(".var").exists());
+    }
+
     #[test]
     fn linux_also_registers_snap_and_flatpak() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("snap/firefox")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".var/app/org.mozilla.firefox")).unwrap();
+        let at = home_of(dir.path());
         let linux = plan(
             Host::Linux,
-            &env,
+            &at,
             Path::new("/h"),
             Path::new("/bin/xdownloader-host"),
             &ids(),
         );
+        assert_eq!(linux.len(), 6);
         assert!(linux.iter().any(|item| {
-            show(&item.manifest)
-                == "/u/snap/firefox/common/.mozilla/native-messaging-hosts/com.jooservices.xdownloader.json"
+            show(&item.manifest).ends_with(
+                "snap/firefox/common/.mozilla/native-messaging-hosts/com.jooservices.xdownloader.json",
+            )
         }));
         assert!(
             linux
                 .iter()
                 .any(|item| show(&item.manifest).contains("/.var/app/org.mozilla.firefox/"))
+        );
+        assert!(
+            linux
+                .iter()
+                .all(|item| !show(&item.manifest).contains("snap/chromium"))
+        );
+        apply(&linux).unwrap();
+        assert!(
+            dir.path()
+                .join("snap/firefox/common/.mozilla/native-messaging-hosts")
+                .join("com.jooservices.xdownloader.json")
+                .is_file()
+        );
+        assert!(!dir.path().join("snap/chromium").exists());
+    }
+
+    #[test]
+    fn chromium_snap_is_written_only_when_current_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("snap/chromium")).unwrap();
+        let at = home_of(dir.path());
+        let without = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert!(
+            without
+                .iter()
+                .all(|item| !show(&item.manifest).contains("snap/chromium"))
+        );
+        std::fs::create_dir_all(dir.path().join("snap/chromium/current")).unwrap();
+        let with = plan(Host::Linux, &at, dir.path(), Path::new("/x"), &ids());
+        assert!(
+            with.iter()
+                .any(|item| show(&item.manifest).contains("snap/chromium/current/"))
         );
     }
 
@@ -271,7 +326,7 @@ mod tests {
     #[test]
     fn without_an_id_only_firefox_is_registered() {
         let only = plan(Host::Linux, &env, Path::new("/h"), Path::new("/x"), &[]);
-        assert_eq!(only.len(), 3);
+        assert_eq!(only.len(), 1);
         assert!(
             only.iter()
                 .all(|item| show(&item.manifest).contains("mozilla"))
@@ -339,11 +394,8 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert!(dir.path().join(".mozilla/native-messaging-hosts").is_dir());
-        assert!(
-            dir.path()
-                .join("snap/firefox/common/.mozilla/native-messaging-hosts")
-                .is_dir()
-        );
+        assert!(!dir.path().join("snap").exists());
+        assert!(!dir.path().join(".var").exists());
     }
 
     #[test]

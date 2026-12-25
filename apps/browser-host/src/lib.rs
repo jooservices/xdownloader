@@ -28,7 +28,9 @@ fn program(env: Env<'_>) -> PathBuf {
 /// session on stdin and stdout.
 pub fn start(args: &[String], env: Env<'_>) -> ExitCode {
     if args.first().is_some_and(|word| word == "sandbox") {
-        return install::sandbox_command(&args[1..]);
+        let home = place::user_home(Host::current(), env);
+        let exe = std::env::current_exe().unwrap_or_default();
+        return install::sandbox_command(&args[1..], &home, &exe);
     }
     let host = Host::current();
     let home = place::home_dir(host, env);

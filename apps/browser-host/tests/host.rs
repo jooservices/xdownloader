@@ -319,8 +319,10 @@ fn register_writes_the_manifests_and_refuses_a_bad_id() {
     assert!(
         shown.contains("com.jooservices.xdownloader.json") || shown.contains("native-messaging")
     );
-    assert!(shown.contains("snap/firefox/common/.mozilla/native-messaging-hosts/"));
-    assert!(shown.contains(".var/app/org.mozilla.firefox/"));
+    assert!(!shown.contains("snap/"));
+    assert!(!shown.contains(".var/"));
+    assert!(!home.path().join("snap").exists());
+    assert!(!home.path().join(".var").exists());
     assert!(!shown.contains('\\'));
     assert!(!run(&["register", "bad"]).status.success());
 }
