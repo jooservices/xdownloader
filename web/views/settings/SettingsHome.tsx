@@ -6,6 +6,7 @@ import { Page, Panel } from "@xdownloader/design/kit";
 import { useEffect, useState, type JSX } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { pages } from "./pages.tsx";
+import { PreferencesProvider } from "./pages/preferences.tsx";
 import { pageOf, search, type Hit } from "./search-model.ts";
 import type { SettingsPage } from "./types.ts";
 import "./SettingsHome.css";
@@ -100,14 +101,16 @@ export function SettingsHome(): JSX.Element {
     void navigate(addressOf(id, row));
   };
   return (
-    <Page wide title={t("settings.title")} hint={t("settings.hint")}>
-      <div className="side-by">
-        <div className="stack set-nav">
-          <TextInput aria-label={t("settings.search")} placeholder={t("settings.search")} leftSection={<IconSearch size={17} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
-          <Groups here={page.id} off={off} shown={hits === null} go={go} />
+    <PreferencesProvider>
+      <Page wide title={t("settings.title")} hint={t("settings.hint")}>
+        <div className="side-by">
+          <div className="stack set-nav">
+            <TextInput aria-label={t("settings.search")} placeholder={t("settings.search")} leftSection={<IconSearch size={17} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
+            <Groups here={page.id} off={off} shown={hits === null} go={go} />
+          </div>
+          <div className="stack">{hits === null ? <Body page={page} /> : <Results hits={hits} off={off} open={(hit) => go(hit.page.id, hit.row?.id)} />}</div>
         </div>
-        <div className="stack">{hits === null ? <Body page={page} /> : <Results hits={hits} off={off} open={(hit) => go(hit.page.id, hit.row?.id)} />}</div>
-      </div>
-    </Page>
+      </Page>
+    </PreferencesProvider>
   );
 }

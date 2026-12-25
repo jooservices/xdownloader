@@ -17,23 +17,6 @@ export interface PageDef {
 
 /** The settings of the design, one entry per page. The words are the ones of the sample data. */
 export const PAGE_DEFS: PageDef[] = [
-  { id: "general", title: "settings.general.title", words: ["settings.general.t2","settings.general.t25"], groups: [
-    { title: "settings.general.t2", rows: [
-      ["settings.general.t3", null, { kind: "choice", options: ["settings.general.t4", "settings.general.t5"], value: 0 }],
-      ["settings.general.t6", null, { kind: "choice", options: ["settings.general.t7", "settings.general.t8", "settings.general.t9"], value: 0 }],
-      ["settings.general.t10", null, { kind: "choice", options: ["settings.general.t11", "settings.general.t12", "settings.general.t13"], value: 0 }],
-      ["settings.general.t14", null, { kind: "choice", options: ["settings.general.t15", "settings.general.t16", "settings.general.t17"], value: 1 }],
-      ["settings.general.t18", null, { kind: "action", label: "settings.general.t19" }],
-      ["settings.general.t20", null, { kind: "choice", options: ["settings.general.t21", "settings.general.t22"], value: 0 }],
-      ["settings.general.t23", "settings.general.t24", { kind: "text", value: "Thêm link, Dừng tất cả" }],
-    ] },
-    { title: "settings.general.t25", rows: [
-      ["settings.general.t26", "settings.general.t27", { kind: "switch", on: true }],
-      ["settings.general.t28", null, { kind: "switch", on: true }],
-      ["settings.general.t29", null, { kind: "switch", on: false }],
-      ["settings.general.t30", null, { kind: "switch", on: true }],
-    ] },
-  ] },
   { id: "downloads", title: "settings.downloads.title", words: ["settings.downloads.t2","settings.downloads.t10","settings.downloads.t18","settings.downloads.t26","settings.downloads.t34"], groups: [
     { title: "settings.downloads.t2", rows: [
       ["settings.downloads.t3", null, { kind: "number", value: 3 }],

@@ -131,10 +131,14 @@ test("switch, number, text and choice controls are drawn and keep what is typed"
 test("a choice of two is a segmented control, an area is a text area, an action is a button", () => {
   open("/settings/general");
   expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
-  expect(screen.getByRole("button", { name: "Đơn giản hoặc đầy đủ" })).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Đơn giản" })).toBeTruthy();
   cleanup();
   open("/settings/capture");
   expect(screen.getByRole("textbox", { name: "Loại file" }).tagName).toBe("TEXTAREA");
+  expect(screen.getByRole("button", { name: "Xem" })).toBeTruthy();
+  cleanup();
+  open("/settings/about");
+  expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
 });
 
 test("a note is a tag and a secret is a password field", () => {
