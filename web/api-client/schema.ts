@@ -7151,7 +7151,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description access.denied */
+            /** @description gate.denied, access.denied */
             403: {
                 headers: {
                     [name: string]: unknown;

@@ -430,9 +430,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
-    let insight = http::insight(&pool, cx.downloads.clone(), module_ids)
-        .await
-        .map_err(StartError::Store)?;
+    let features = feature_routes(&pool, cx.downloads.clone(), module_ids).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);
@@ -447,7 +445,7 @@ pub async fn serve(
         http::status_routes(status),
         live,
     ];
-    extra.extend(insight);
+    extra.extend(features);
     let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
     extra.push(people);
     let router = api(app, modules, &backups, extra, state);
@@ -475,6 +473,19 @@ pub async fn serve(
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
+}
+
+/// Prepares the feature tables and returns the guarded routes of the mounted features.
+async fn feature_routes(
+    pool: &xd_store_kit::Pool,
+    downloads: Arc<dyn Downloads>,
+    module_ids: Vec<String>,
+) -> Result<Vec<xd_api_kit::Routes>, StartError> {
+    let mut routes = http::insight(pool, downloads, module_ids)
+        .await
+        .map_err(StartError::Store)?;
+    routes.extend(http::capture(pool).await.map_err(StartError::Store)?);
+    Ok(routes)
 }
 
 /// `GET /events`, and the task that follows the stored events for it until `stop` ends.
@@ -908,5 +919,61 @@ mod tests {
         os.show_in_folder(Path::new("two")).unwrap();
         os.open(Path::new("three")).unwrap();
         assert_eq!(opened(&os), ["one", "three"]);
+    }
+
+    #[tokio::test]
+    async fn feature_routes_stops_when_a_feature_schema_is_newer() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = xd_store_kit::open(&dir.path().join("engine.db"))
+            .await
+            .unwrap();
+        xd_store_kit::prepare(&pool).await.unwrap();
+        pool.write(|tx| {
+            tx.execute(
+                "INSERT INTO kit_migration(module, version, applied_at) VALUES ('insight', 99, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let downloads: Arc<dyn Downloads> = Arc::new(unready::stubs::NoDownloads);
+        let err = feature_routes(&pool, downloads, Vec::new())
+            .await
+            .err()
+            .expect("newer insight schema");
+        assert!(matches!(err, StartError::Store(StoreError::Newer { .. })));
+
+        let home = tempfile::tempdir().unwrap();
+        let db = xd_store_kit::open(&home.path().join("engine.db"))
+            .await
+            .unwrap();
+        xd_store_kit::prepare(&db).await.unwrap();
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO kit_migration(module, version, applied_at) VALUES ('capture', 99, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        drop(db);
+        let (_stop, rx) = watch::channel(false);
+        let options = Options {
+            home: home.path().to_path_buf(),
+            port: 17489,
+            open_browser: false,
+            web_dir: None,
+            listen: None,
+        };
+        let computer = Computer {
+            os: Arc::new(FakeOs::default()),
+            folder: home.path().join("downloads"),
+        };
+        let err = serve(options, Stop(rx), vec![], computer)
+            .await
+            .expect_err("newer capture schema");
+        assert!(matches!(err, StartError::Store(StoreError::Newer { .. })));
     }
 }

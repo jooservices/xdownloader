@@ -5132,6 +5132,7 @@ dependencies = [
  "xd-api-kit",
  "xd-core",
  "xd-feature-access",
+ "xd-feature-capture",
  "xd-feature-library",
  "xd-insight",
  "xd-lane-direct",

@@ -3235,7 +3235,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: access.denied
+          description: gate.denied, access.denied
           content:
             application/problem+json:
               schema:

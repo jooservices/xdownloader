@@ -1,4 +1,5 @@
 //! The routes of the Downloads API, called as a client calls them.
+mod capture;
 mod common;
 mod content;
 mod contract;

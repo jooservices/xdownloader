@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "fs"
 xd-api-kit = { path = "../kits/api-kit" }
 xd-core = { path = "../core" }
 xd-feature-access = { path = "../features/access" }
+xd-feature-capture = { path = "../features/capture" }
 xd-feature-library = { path = "../features/library" }
 xd-insight = { path = "../features/insight" }
 xd-store-kit = { path = "../kits/store-kit" }
