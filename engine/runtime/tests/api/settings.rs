@@ -123,9 +123,12 @@ async fn rig() -> Rig {
         files: Arc::new(crate::common::Disk { broken: false }),
         settings: idle,
     };
-    let wired = all.into_iter().map(|m| settings.wire(m)).collect();
-    let registry = Arc::new(RwLock::new(Registry::start(wired, cx).await));
-    let app = Arc::new(Modules::new(registry, manifests, settings.clone()));
+    let wired: Vec<Arc<dyn Module>> = all.into_iter().map(|m| settings.wire(m)).collect();
+    let registry = Arc::new(RwLock::new(
+        Registry::start(wired.clone(), cx.clone()).await,
+    ));
+    let switch = xd_runtime::modules::Modules::new(registry.clone(), wired, cx);
+    let app = Arc::new(Modules::new(registry, manifests, settings.clone()).switching(switch));
     let state = ApiState {
         downloads: fake,
         pool: pool.clone(),
@@ -446,6 +449,26 @@ async fn the_routes_say_what_the_approved_file_says() {
     assert!(report.is_empty(), "{}", report.join("\n"));
     let paths = code["paths"].as_object().unwrap();
     assert_eq!(paths.len(), 3);
+    let patch = &approved["paths"]["/modules/{id}"]["patch"]["responses"];
+    assert_eq!(patch["422"]["description"], "setting.invalid {field}");
+    assert_eq!(patch["503"]["description"], "engine.not_ready {part}");
+}
+
+#[tokio::test]
+async fn a_bad_body_on_the_switch_is_setting_invalid() {
+    let rig = rig().await;
+    let body = Some(bytes::Bytes::from(r#"{"enabled":"no"}"#.to_owned()));
+    let found = answer(
+        &rig.router,
+        request(
+            Method::PATCH,
+            "/api/v1/modules/x",
+            &[("content-type", "application/json")],
+            body,
+        ),
+    )
+    .await;
+    assert_eq!(found.problem(422, "setting.invalid")["field"], "enabled");
 }
 
 #[tokio::test]

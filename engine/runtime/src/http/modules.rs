@@ -209,6 +209,8 @@ pub(super) struct Stopped {
     responses(
         (status = 200, description = "Done", body = Stopped),
         (status = 404, description = "module.missing", body = ProblemBody),
+        (status = 422, description = "setting.invalid {field}", body = ProblemBody),
+        (status = 503, description = "engine.not_ready {part}", body = ProblemBody),
     ),
 )]
 pub(super) async fn switch(

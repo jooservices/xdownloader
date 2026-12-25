@@ -653,6 +653,18 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '422':
+          description: setting.invalid {field}
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: engine.not_ready {part}
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
       description: Modules that need it stop first and are named.
       requestBody:
         required: true
