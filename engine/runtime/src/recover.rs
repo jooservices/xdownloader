@@ -1,9 +1,13 @@
 //! After a restart everything goes on as the user left it: the list is rebuilt from the store,
-//! every resume mark is checked and the downloads are handed to the supervisor again.
+//! every resume mark is checked and the downloads are handed to the supervisor again. A file that
+//! got its final name before the engine could store that is complete.
 use xd_core::control::{Desired, Event, Snapshot, State};
+use xd_core::files::Files;
 use xd_core::resume::Mark;
 use xd_core::supervisor::Supervisor;
 use xd_test_kit::store_suite::{DownloadStore, StoreError};
+
+use crate::transfer::{final_place, partial_place};
 
 /// The state a stored download has when the engine starts again: what ran or waited waits again
 /// when the user wants it to run, and is paused otherwise; the other states stay.
@@ -72,6 +76,41 @@ fn step(mut snapshot: Snapshot, mark: Option<Mark>) -> Step {
     }
 }
 
+/// The size of the file, when the stored state says it ran, the mark holds every byte, the
+/// unfinished file is gone and the finished one has that size: it was published, and the engine
+/// ended before it stored that. A finished file of another size is somebody else's.
+async fn published(files: &dyn Files, snapshot: &Snapshot, mark: Option<&Mark>) -> Option<u64> {
+    let mark = mark.filter(|mark| mark_is_sane(mark))?;
+    let size = mark.size?;
+    let all = mark.pieces.iter().map(|piece| piece.done).sum::<u64>() == size;
+    if snapshot.state != State::Running || !all {
+        return None;
+    }
+    let partial = files.open(&partial_place(snapshot)).await;
+    if partial.err()?.code != "disk.folder_missing" {
+        return None;
+    }
+    let file = files.open(&final_place(snapshot)).await.ok()?;
+    let tail = file.read_at(size.saturating_sub(1), 2).await.ok()?;
+    (tail.len() as u64 == size.min(1)).then_some(size)
+}
+
+fn completed(mut snapshot: Snapshot, mark: Option<Mark>, size: u64) -> Step {
+    snapshot.state = State::Completed;
+    snapshot.done = size;
+    snapshot.size = Some(size);
+    snapshot.revision += 1;
+    let event = Some(Event::Completed {
+        id: snapshot.id.clone(),
+    });
+    Step {
+        snapshot,
+        mark,
+        event,
+        changed: true,
+    }
+}
+
 /// Rebuilds the list from the store, decides the new state of each download, checks each mark
 /// and hands each download to the supervisor, where what is queued gets its turn like every other.
 /// A change is stored before the hand-over. Returns how many downloads were handed over.
@@ -81,11 +120,15 @@ fn step(mut snapshot: Snapshot, mark: Option<Mark>) -> Step {
 pub async fn recover(
     store: &dyn DownloadStore,
     supervisor: &Supervisor,
+    files: &dyn Files,
 ) -> Result<usize, StoreError> {
     let stored = store.load().await?;
     let count = stored.len();
     for (snapshot, mark) in stored {
-        let step = step(snapshot, mark);
+        let step = match published(files, &snapshot, mark.as_ref()).await {
+            Some(size) => completed(snapshot, mark, size),
+            None => step(snapshot, mark),
+        };
         if step.changed {
             let event = step.event.as_ref();
             store
@@ -107,6 +150,7 @@ mod tests {
     use xd_core::resume::SavedPiece;
     use xd_core::source::{Probe, Request};
     use xd_core::supervisor::{Report, Work};
+    use xd_platform_files::DiskFiles;
 
     use super::*;
     use crate::store::SqliteDownloads;
@@ -177,6 +221,10 @@ mod tests {
         async fn publish(&self, _: &Snapshot) -> Result<(), Failure> {
             Ok(())
         }
+    }
+
+    fn no_files() -> DiskFiles {
+        DiskFiles::new(Default::default())
     }
 
     async fn store(dir: &std::path::Path) -> Arc<SqliteDownloads> {
@@ -258,7 +306,7 @@ mod tests {
         }
         let started = Arc::default();
         let supervisor = supervisor(&store, &started);
-        assert_eq!(recover(&*store, &supervisor).await, Ok(3));
+        assert_eq!(recover(&*store, &supervisor, &no_files()).await, Ok(3));
         let wait = std::time::Duration::from_secs(20);
         tokio::time::timeout(wait, started.notified())
             .await
@@ -284,7 +332,7 @@ mod tests {
         store.put(&one, None, None).await.unwrap();
         let started = Arc::default();
         let supervisor = supervisor(&store, &started);
-        assert_eq!(recover(&*store, &supervisor).await, Ok(1));
+        assert_eq!(recover(&*store, &supervisor, &no_files()).await, Ok(1));
         let now = store.one(&one.id).await.unwrap().unwrap();
         assert_eq!((now.state, now.revision), (State::Paused, 2));
         assert_eq!(supervisor.state(&one.id).await, Some(State::Paused));
@@ -303,7 +351,7 @@ mod tests {
         }
         let started = Arc::default();
         let supervisor = supervisor(&store, &started);
-        assert_eq!(recover(&*store, &supervisor).await, Ok(3));
+        assert_eq!(recover(&*store, &supervisor, &no_files()).await, Ok(3));
         let all = store.all().await.unwrap();
         let by = |n: u32| {
             let id = download(n, State::Queued, Desired::Running).id;
@@ -366,13 +414,19 @@ mod tests {
             load: true,
             saved: Mutex::new(0),
         };
-        assert_eq!(recover(&load, &supervisor).await, Err(StoreError::Busy));
+        assert_eq!(
+            recover(&load, &supervisor, &no_files()).await,
+            Err(StoreError::Busy)
+        );
         let save = Broken {
             rows,
             load: false,
             saved: Mutex::new(0),
         };
-        assert_eq!(recover(&save, &supervisor).await, Err(StoreError::Full));
+        assert_eq!(
+            recover(&save, &supervisor, &no_files()).await,
+            Err(StoreError::Full)
+        );
         assert_eq!(*save.saved.lock().unwrap(), 1);
         assert_eq!(
             save.list(&Query::default()).await.err(),
