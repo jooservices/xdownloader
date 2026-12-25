@@ -10,34 +10,55 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Stage 1: fast checks, each in parallel; one failure cancels the others and stage 2 never starts.
+  # The Rust gate runs as three jobs (tools/gates/rust/*.sh), the same files tools/gates/rust.sh runs locally.
+  # Rust cache keys: one shared-key per job that compiles, so no two jobs write the same key and every
+  # run restores the key its job saved before. "gates" is the key the clippy job inherits from the former
+  # single gates job, so its cache on main is reused. Caches are saved only by runs on main: a pull
+  # request cache can be read by no other branch and would evict the main caches from the 10 GB quota.
   check:
     name: check (${{ matrix.gate }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: true
       matrix:
-        gate: [rust, web, arch, api, errors]
+        include:
+          - { gate: rust/lint, rust: true, cache: gates }
+          - { gate: rust/deny, rust: true }
+          - { gate: rust/source, npm: true }
+          - { gate: web, npm: true }
+          - { gate: arch, rust: true, cache: check-arch }
+          - { gate: api, rust: true, cache: check-api }
+          - { gate: errors }
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the Rust toolchain of rust-toolchain.toml
+        if: matrix.rust
         run: rustup show active-toolchain || rustup toolchain install
       - name: Restore the Rust cache
+        if: matrix.cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: ${{ matrix.cache }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Node from .nvmrc
+        if: matrix.npm
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
       - name: Install the web packages
+        if: matrix.npm
         run: npm ci
-      - name: Install cargo-deny 0.22.3
-        if: matrix.gate == 'rust'
-        run: command -v cargo-deny || cargo install cargo-deny --version 0.22.3 --locked
+      - name: Install the released cargo-deny 0.22.3 binary, checked against its SHA-256
+        if: matrix.gate == 'rust/deny'
+        run: |
+          name=cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          curl -sSfLO "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$name.tar.gz"
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $name.tar.gz" | sha256sum -c -
+          tar -xzf "$name.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" "$name/cargo-deny"
       - name: Run the gate
         run: bash tools/gates/${{ matrix.gate }}.sh
   secrets:
@@ -76,6 +97,9 @@ jobs:
         if: matrix.part == 'rust'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # "test" is the key of the former test job, so the caches it saved on main per OS are reused;
+          # the OS is part of every rust-cache key, so ubuntu and windows never share one.
+          shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test the Rust workspace
         if: matrix.part == 'rust'
