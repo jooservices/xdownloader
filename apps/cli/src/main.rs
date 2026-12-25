@@ -3,6 +3,7 @@
 mod client;
 mod commands;
 mod completion;
+mod output;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -121,10 +122,10 @@ fn work(name: &str, words: &ArgMatches, out: &mut dyn Write, err: &mut dyn Write
         .expect("a runtime");
     let job = Job::read(name, words);
     let Err(error) = runtime.block_on(attempt(job, out, err)) else {
-        return 0;
+        return output::Exit::Done as u8;
     };
     let _ = writeln!(err, "{error}");
-    error.exit_code()
+    output::code_of(&error)
 }
 
 /// Runs the words; returns the exit code.
