@@ -48,15 +48,9 @@ fn program(name: &str) -> PathBuf {
     xdl.with_file_name(file)
 }
 
-/// The engine is a program of another package, and `cargo test -p xdl` does not build it: it is
-/// built beside `xdl` when it is not there.
-fn engine_program() -> PathBuf {
-    static BUILD: std::sync::Once = std::sync::Once::new();
-    let path = program("xdownloader");
-    BUILD.call_once(|| {
-        if path.exists() {
-            return;
-        }
+pub fn build_program(name: &str, package: &str) -> PathBuf {
+    let path = program(name);
+    if !path.exists() {
         let folder = path
             .parent()
             .and_then(Path::parent)
@@ -64,20 +58,27 @@ fn engine_program() -> PathBuf {
         let built = std::process::Command::new(env!("CARGO"))
             .args([
                 "build",
+                "--locked",
                 "--quiet",
                 "--package",
-                "xdownloader",
+                package,
                 "--target-dir",
             ])
             .arg(folder)
             .status();
         assert!(
             built.is_ok_and(|status| status.success()),
-            "build the engine"
+            "build {package}"
         );
-    });
-    assert!(path.exists(), "the engine program is missing: {path:?}");
+    }
+    assert!(path.exists(), "the program is missing: {path:?}");
     path
+}
+
+/// The engine is a program of another package, and `cargo test -p xdl` does not build it: it is
+/// built beside `xdl` when it is not there.
+pub fn engine_program() -> PathBuf {
+    build_program("xdownloader", "xdownloader")
 }
 
 async fn free_port() -> u16 {
@@ -111,13 +112,17 @@ impl World {
         self.dir.path().join("user").join("Downloads")
     }
 
+    pub fn user_home(&self) -> PathBuf {
+        self.dir.path().join("user")
+    }
+
     pub fn link(&self) -> String {
         format!("{}{PATH}", self.server.url)
     }
 
     /// The environment of both programs: nothing leaves the temporary folder.
     fn environment(&self, command: &mut Command) {
-        let user = self.dir.path().join("user");
+        let user = self.user_home();
         command
             .env("XDOWNLOADER_HOME", self.home())
             .env("HOME", &user)

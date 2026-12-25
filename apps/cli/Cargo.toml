@@ -26,6 +26,7 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 xd-test-kit = { path = "../../engine/kits/test-kit" }
 
 # The end-to-end test of the whole chain lives in tests/e2e, outside of the crates: it needs
@@ -37,6 +38,10 @@ path = "../../tests/e2e/first_file.rs"
 [[test]]
 name = "if_match"
 path = "../../tests/e2e/if_match.rs"
+
+[[test]]
+name = "one_engine"
+path = "../../tests/e2e/one_engine.rs"
 
 [lints]
 workspace = true
