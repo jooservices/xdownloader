@@ -1,5 +1,5 @@
 //! The host as the browser runs it: a program with messages on stdin and stdout, and an engine
-//! (examples/fake-engine.rs) that it starts when it does not run.
+//! (examples/host-fake-engine.rs) that it starts when it does not run.
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,12 +16,12 @@ fn fake_engine() -> PathBuf {
     PATH.get_or_init(|| {
         let bin = PathBuf::from(env!("CARGO_BIN_EXE_xdownloader-host"));
         let profile = bin.parent().unwrap();
-        let name = format!("fake-engine{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("host-fake-engine{}", std::env::consts::EXE_SUFFIX);
         let program = profile.join("examples").join(name);
         if !program.is_file() {
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
             let mut build = Command::new(std::env::var_os("CARGO").unwrap());
-            build.args(["build", "--example", "fake-engine", "--manifest-path"]);
+            build.args(["build", "--example", "host-fake-engine", "--manifest-path"]);
             build
                 .arg(manifest)
                 .arg("--target-dir")
