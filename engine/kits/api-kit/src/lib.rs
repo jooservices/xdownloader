@@ -19,7 +19,7 @@ use std::sync::Arc;
 use xd_core::control::{Downloads, Events};
 use xd_store_kit::Pool;
 
-pub use actor::{Actor, Guarded, Role, Via, may};
+pub use actor::{Actor, Guarded, Role, Via, guard, may};
 pub use compare::compare;
 pub use etag::{IfMatch, etag};
 pub use events::{Live, Progress, ProgressHub};
