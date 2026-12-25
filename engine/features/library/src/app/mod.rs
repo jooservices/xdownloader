@@ -2,3 +2,4 @@
 
 pub(crate) mod duplicates;
 pub(crate) mod folders;
+pub(crate) mod remove;

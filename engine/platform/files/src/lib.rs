@@ -16,11 +16,13 @@ use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
 use errors::classify;
 use reserve::{RESERVE, missing_space, starts_block};
 pub use space::space;
+pub use trash::{Disk, move_to_bin, purge, put_back};
 
 mod errors;
 mod publish;
 mod reserve;
 mod space;
+mod trash;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
