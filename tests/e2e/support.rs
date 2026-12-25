@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use xd_test_kit::FakeServer;
 pub const PATH: &str = "/a.bin";
 pub const SIZE: u64 = 200_000_000;
 const LIMIT: Duration = Duration::from_secs(180);
+static BUILD_PROGRAM: Mutex<()> = Mutex::new(());
 
 /// What a run of the command line said.
 pub struct Run {
@@ -49,6 +51,7 @@ fn program(name: &str) -> PathBuf {
 }
 
 pub fn build_program(name: &str, package: &str) -> PathBuf {
+    let _build = BUILD_PROGRAM.lock().expect("lock helper program builds");
     let path = program(name);
     if !path.exists() {
         let folder = path

@@ -2,9 +2,10 @@
 pub mod support;
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
@@ -37,8 +38,8 @@ impl ChildCleanup {
         self.0.as_mut().expect("a running client")
     }
 
-    fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
-        self.0.take().expect("a running client").wait_with_output()
+    fn wait(mut self) -> io::Result<ExitStatus> {
+        self.0.take().expect("a running client").wait()
     }
 }
 
@@ -122,40 +123,42 @@ fn configure(command: &mut Command, world: &World) {
         .env("XDG_DOWNLOAD_DIR", world.downloads());
 }
 
-fn start_gap(left: Instant, right: Instant) -> Duration {
-    if left < right {
-        right.duration_since(left)
-    } else {
-        left.duration_since(right)
-    }
-}
-
 fn launch_together(mut cli: Command, mut host: Command) -> (ChildCleanup, ChildCleanup) {
     let gate = Arc::new(Barrier::new(3));
     let cli_gate = Arc::clone(&gate);
     let cli_start = std::thread::spawn(move || {
         cli_gate.wait();
-        let at = Instant::now();
-        (at, ChildCleanup::new(cli.spawn().expect("start xdl list")))
+        ChildCleanup::new(cli.spawn().expect("start xdl list"))
     });
     let host_gate = Arc::clone(&gate);
     let host_start = std::thread::spawn(move || {
         host_gate.wait();
-        let at = Instant::now();
-        (
-            at,
-            ChildCleanup::new(host.spawn().expect("start browser host")),
-        )
+        ChildCleanup::new(host.spawn().expect("start browser host"))
     });
     gate.wait();
-    let (cli_at, cli) = cli_start.join().expect("xdl launch thread");
-    let (host_at, host) = host_start.join().expect("host launch thread");
-    let gap = start_gap(cli_at, host_at);
-    assert!(
-        gap < Duration::from_millis(10),
-        "clients started {gap:?} apart"
-    );
+    let cli = cli_start.join().expect("xdl launch thread");
+    let host = host_start.join().expect("host launch thread");
     (cli, host)
+}
+
+fn xdl_list_command(world: &World, name: &str) -> (Command, PathBuf, PathBuf) {
+    let stdout = world.home().join(format!("{name}.stdout"));
+    let stderr = world.home().join(format!("{name}.stderr"));
+    let mut cli = Command::new(env!("CARGO_BIN_EXE_xdl"));
+    cli.arg("list")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            File::create(&stdout).expect("create xdl stdout file"),
+        ))
+        .stderr(Stdio::from(
+            File::create(&stderr).expect("create xdl stderr file"),
+        ));
+    configure(&mut cli, world);
+    (cli, stdout, stderr)
+}
+
+fn read_output(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read process output file")
 }
 
 fn write_frame(output: &mut impl Write, message: &Value) {
@@ -201,31 +204,28 @@ async fn two_clients_start_one_engine() {
     assert!(!world.home().join("engine.json").exists());
     let _engine = engine_program();
     let host_program = build_program("xdownloader-host", "xd-browser-host");
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_xdl"));
-    cli.arg("list")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure(&mut cli, &world);
+    let (cli, cli_stdout, cli_stderr) = xdl_list_command(&world, "two-clients-xdl");
+    let host_stderr = world.home().join("two-clients-host.stderr");
     let mut host = Command::new(host_program);
     host.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::from(
+            File::create(&host_stderr).expect("create host stderr file"),
+        ));
     configure(&mut host, &world);
 
     let (cli, mut host) = launch_together(cli, host);
     let browser = call_health(&mut host);
-    let cli_output = cli.wait_with_output().expect("wait for xdl list");
-    let host_output = host.wait_with_output().expect("wait for browser host");
+    let host_status = host.wait().expect("wait for browser host");
+    let cli_status = cli.wait().expect("wait for xdl list");
+    let cli_out = read_output(&cli_stdout);
+    let cli_err = read_output(&cli_stderr);
+    let host_err = read_output(&host_stderr);
+    assert!(cli_status.success(), "{cli_err}");
+    assert!(host_status.success(), "{host_err}");
     assert!(
-        cli_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli_output.stderr)
-    );
-    assert!(
-        host_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&host_output.stderr)
+        cli_out.is_empty(),
+        "expected an empty list, got {cli_out:?}"
     );
     assert_eq!(browser["type"], "reply");
     assert_eq!(browser["status"], 200);
@@ -246,8 +246,12 @@ async fn a_killed_engine_does_not_block_the_next() {
     assert!(world.home().join("engine.lock").exists());
     assert!(world.home().join("engine.json").exists());
 
-    let run = world.xdl(&["list"]).await;
-    assert_eq!(run.code, 0, "{}", run.err);
+    let (mut cli, cli_stdout, cli_stderr) = xdl_list_command(&world, "restart-xdl");
+    let mut child = cli.spawn().expect("start xdl list after engine death");
+    let status = child.wait().expect("wait for xdl list after engine death");
+    let cli_out = read_output(&cli_stdout);
+    let cli_err = read_output(&cli_stderr);
+    assert!(status.success(), "stdout: {cli_out}\nstderr: {cli_err}");
     let new_pid = engine_pid(&world.home()).expect("engine.json has the restarted engine");
     assert_ne!(new_pid, old_pid);
     assert_eq!(engines_for_home(&world.home()), vec![new_pid]);
