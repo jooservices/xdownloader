@@ -39,3 +39,26 @@ export function addressOf(place: Place, pages: readonly PageEntry[]): string {
   }
   return pages.find((entry) => entry.id === place.id)?.path ?? LIST;
 }
+
+export type TabId = "downloads" | "schedule" | "add" | "devices" | "settings";
+
+/** The places of the bar of a phone, in the order of the picture. */
+export const TABS: readonly { id: TabId; to: string }[] = [
+  { id: "downloads", to: LIST },
+  { id: "schedule", to: "/schedule" },
+  { id: "add", to: `${LIST}/add` },
+  { id: "devices", to: "/devices" },
+  { id: "settings", to: "/settings/general" },
+];
+
+/** Which place of the bar is open at this address. */
+export function tabOf(pathname: string): TabId | undefined {
+  const exact = TABS.find((tab) => tab.to === pathname);
+  if (exact !== undefined) {
+    return exact.id;
+  }
+  if (pathname.startsWith(`${LIST}/`)) {
+    return "downloads";
+  }
+  return pathname.startsWith("/settings/") ? "settings" : undefined;
+}

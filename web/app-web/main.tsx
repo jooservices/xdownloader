@@ -2,9 +2,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router";
 import { Providers } from "./providers.tsx";
+import { registerShell } from "./pwa.ts";
 import { routes } from "./routes.tsx";
 
 const root = document.getElementById("root");
+
+void registerShell();
 
 if (root !== null) {
   createRoot(root).render(
