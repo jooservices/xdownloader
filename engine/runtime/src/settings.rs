@@ -221,12 +221,39 @@ impl Settings {
         patch: Value,
         if_revision: Option<u64>,
     ) -> Result<Value, Problem> {
-        let kit = self.kits.get(module).ok_or_else(missing)?;
+        if !self.kits.contains_key(module) {
+            return Err(missing());
+        }
         if !patch.is_object() {
             return Err(
                 Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "setting.invalid").with("field", ""),
             );
         }
+        self.revise(module, if_revision, move |_| patch).await
+    }
+
+    /// Puts `folder` first in `recent_folders` of the library module and saves it through this
+    /// store. An empty folder, or an engine that has no library module, changes nothing. A failure
+    /// of the store is ignored: the download that was added stays.
+    pub(crate) async fn note_recent_folder(&self, folder: &str) {
+        if folder.is_empty() || !self.kits.contains_key(xd_feature_library::MODULE) {
+            return;
+        }
+        let folder = folder.to_owned();
+        let recorded = self.revise(xd_feature_library::MODULE, None, move |now| {
+            xd_feature_library::remembered(now, &folder)
+        });
+        let _ = recorded.await;
+    }
+
+    /// Applies the patch that `patch_of` builds from the value that is stored now.
+    async fn revise(
+        &self,
+        module: &str,
+        if_revision: Option<u64>,
+        patch_of: impl FnOnce(&Value) -> Value + Send,
+    ) -> Result<Value, Problem> {
+        let kit = self.kits.get(module).ok_or_else(missing)?;
         let _one_at_a_time = self.busy.lock().await;
         let (revision, now) = Self::stored(&self.pool, module, &kit.schema).await?;
         if if_revision.is_some_and(|read| read != revision) {
@@ -235,6 +262,7 @@ impl Settings {
                     .with("current", revision),
             );
         }
+        let patch = patch_of(&now);
         let merged = merge(now, &patch);
         let all = Value::Object(
             defaults(&kit.schema)
@@ -333,6 +361,78 @@ mod tests {
         );
         assert_eq!(deeper, json!({ "a": { "d": 2 } }));
         assert_eq!(merge(json!({ "a": 1 }), &json!(7)), json!(7));
+    }
+
+    fn manifest() -> Manifest {
+        Manifest {
+            id: xd_feature_library::MODULE,
+            requires: &[],
+            capabilities: &[],
+            settings_schema: xd_feature_library::SETTINGS_SCHEMA,
+        }
+    }
+
+    async fn opened(manifests: &[Manifest]) -> (tempfile::TempDir, Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = xd_store_kit::open(&dir.path().join("engine.db"))
+            .await
+            .unwrap();
+        let vault = Arc::new(xd_platform_secrets::MemoryVault::new());
+        let settings = Settings::open(pool, vault, manifests).await.unwrap();
+        (dir, settings)
+    }
+
+    async fn folders(settings: &Settings) -> Vec<String> {
+        let (_, value, _) = settings
+            .read(xd_feature_library::MODULE)
+            .await
+            .expect("library");
+        value["recent_folders"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|item| item.as_str().expect("text").to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_folder_used_again_is_stored_once_at_the_front() {
+        let (_dir, settings) = opened(&[manifest()]).await;
+        let (schema, value, _) = settings.read(xd_feature_library::MODULE).await.unwrap();
+        assert_eq!(schema["properties"]["recent_folders"]["maxItems"], 10);
+        assert_eq!(value["recent_folders"], json!([]));
+        let seeded = json!({ "recent_folders": ["a", "b", "c"] });
+        settings
+            .change(xd_feature_library::MODULE, seeded, None)
+            .await
+            .expect("seed");
+        settings.note_recent_folder("b").await;
+        settings.note_recent_folder("").await;
+        assert_eq!(folders(&settings).await, ["b", "a", "c"]);
+    }
+
+    #[tokio::test]
+    async fn eleven_folders_keep_the_ten_newest() {
+        let (_dir, settings) = opened(&[manifest()]).await;
+        for number in 1..=11 {
+            settings.note_recent_folder(&format!("f{number:02}")).await;
+        }
+        let expected: Vec<_> = (2..=11)
+            .rev()
+            .map(|number| format!("f{number:02}"))
+            .collect();
+        assert_eq!(folders(&settings).await, expected);
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_not_recorded_without_the_library_module() {
+        let (_dir, settings) = opened(&[]).await;
+        settings.note_recent_folder("a").await;
+        let missed = settings
+            .revise(xd_feature_library::MODULE, None, |_| json!({}))
+            .await;
+        assert_eq!(missed.expect_err("missing").code, "module.missing");
+        assert!(settings.read(xd_feature_library::MODULE).await.is_err());
     }
 
     #[test]
