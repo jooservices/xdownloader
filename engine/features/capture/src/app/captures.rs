@@ -2,12 +2,14 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
-use xd_core::control::{ControlError, Downloads, New, State as Download};
+use xd_core::control::{ControlError, Downloads, Events, Failure, New, State as Download};
 use xd_core::files::Removal;
 use xd_store_kit::{Pool, StoreError};
 
+use crate::app::fallback;
 use crate::domain::capture::{Capture, State};
-use crate::store::{self, Claim};
+use crate::domain::fallback::plain_request;
+use crate::store::{self, Claim, RetryData};
 
 /// The same key within this time is one capture.
 pub const WINDOW_MS: i64 = 3_000;
@@ -36,8 +38,10 @@ async fn start(
     pool: &Pool,
     downloads: &dyn Downloads,
     id: String,
-    new: New,
+    mut new: New,
 ) -> Result<Capture, Offer> {
+    let retry = RetryData::from_new(&new);
+    new.request = plain_request(new.request);
     let (state, download_id, reason) = match downloads.add(new).await {
         Ok(download) => (State::Waiting, Some(download), None),
         Err(error) => (State::Refused, None, Some(error.code().to_owned())),
@@ -48,7 +52,8 @@ async fn start(
         download_id,
         reason,
     };
-    store::save(pool, &made).await?;
+    let saved_retry = (made.state == State::Waiting).then_some(&retry);
+    store::save_started(pool, &made, saved_retry).await?;
     refusal(made)
 }
 
@@ -82,32 +87,38 @@ pub async fn offer(
 async fn follow(
     pool: &Pool,
     downloads: &dyn Downloads,
+    events: &Events,
     mut capture: Capture,
 ) -> Result<Capture, StoreError> {
-    let Some(id) = capture.download_id.clone() else {
-        return Ok(capture);
-    };
-    let snapshot = downloads.get(&id).await;
-    match snapshot {
-        None => {
-            capture.state = State::Refused;
-            capture.reason = Some("download.missing".to_owned());
-        }
-        Some(found) if found.done > 0 || found.state == Download::Completed => {
+    loop {
+        let Some(id) = capture.download_id.clone() else {
+            return Ok(capture);
+        };
+        let Some(found) = downloads.get(&id).await else {
+            return Ok(Capture {
+                state: State::Refused,
+                reason: Some("download.missing".to_owned()),
+                ..capture
+            });
+        };
+        if found.done > 0 || found.state == Download::Completed {
             capture.state = State::Receiving;
             store::save(pool, &capture).await?;
+            return Ok(capture);
         }
-        Some(found) if found.state == Download::Failed => {
-            capture.state = State::Refused;
-            capture.reason = Some(
-                found
-                    .failure
-                    .map_or_else(|| "download.failed".to_owned(), |f| f.code),
-            );
+        if found.state != Download::Failed {
+            return Ok(capture);
         }
-        Some(_) => {}
+        let failure = found
+            .failure
+            .unwrap_or_else(|| Failure::new("download.failed"));
+        let next = fallback::step(pool, downloads, events, capture, &id, &failure).await?;
+        let retried = next.state == State::Waiting && next.download_id.as_deref() != Some(&id);
+        if !retried {
+            return Ok(next);
+        }
+        capture = next;
     }
-    Ok(capture)
 }
 
 /// The capture and how far its download is; `None` for an unknown id. Receiving is final.
@@ -117,14 +128,40 @@ async fn follow(
 pub async fn look(
     pool: &Pool,
     downloads: &dyn Downloads,
+    events: &Events,
     id: &str,
 ) -> Result<Option<Capture>, StoreError> {
     match store::find(pool, id).await? {
         Some(capture) if capture.state == State::Waiting => {
-            follow(pool, downloads, capture).await.map(Some)
+            follow(pool, downloads, events, capture).await.map(Some)
         }
         other => Ok(other),
     }
+}
+
+async fn is_confirmed(
+    pool: &Pool,
+    downloads: &dyn Downloads,
+    capture: &Capture,
+) -> Result<bool, StoreError> {
+    if capture.state == State::Receiving {
+        return Ok(true);
+    }
+    let Some(id) = &capture.download_id else {
+        return Ok(false);
+    };
+    let Some(found) = downloads.get(id).await else {
+        return Ok(false);
+    };
+    if found.done > 0 || found.state == Download::Completed {
+        let confirmed = Capture {
+            state: State::Receiving,
+            ..capture.clone()
+        };
+        store::save(pool, &confirmed).await?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Drops a capture that has no data yet, and its download. `Ok(false)` for an unknown id.
@@ -136,10 +173,10 @@ pub async fn drop_capture(
     downloads: &dyn Downloads,
     id: &str,
 ) -> Result<bool, Dropped> {
-    let Some(capture) = look(pool, downloads, id).await? else {
+    let Some(capture) = store::find(pool, id).await? else {
         return Ok(false);
     };
-    if capture.state == State::Receiving {
+    if is_confirmed(pool, downloads, &capture).await? {
         return Err(Dropped::Confirmed);
     }
     if let Some(download) = capture.download_id {

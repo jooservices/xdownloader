@@ -2,3 +2,4 @@
 
 pub mod alive;
 pub mod captures;
+pub mod fallback;
