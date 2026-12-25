@@ -7,6 +7,7 @@ mod home;
 pub mod http;
 mod lock;
 mod log;
+pub mod modules;
 pub mod recover;
 pub mod settings;
 pub mod store;
@@ -366,10 +367,10 @@ pub async fn serve(
     let secrets: Arc<dyn Secrets> = Arc::new(unready::NoSecrets);
     let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
     let settings = Arc::new(opened.map_err(StartError::Store)?);
-    let wired = all.into_iter().map(|m| settings.wire(m)).collect();
+    let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
     let (registry, cx, desk) = core(
-        wired,
+        wired.clone(),
         pool.clone(),
         &events,
         &folder,
@@ -378,8 +379,9 @@ pub async fn serve(
         hub.clone(),
     )
     .await?;
+    let switch = modules::Modules::new(registry.clone(), wired, cx.clone());
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder, desk));
-    let modules = http::Modules::new(registry.clone(), manifests, settings);
+    let modules = http::Modules::new(registry.clone(), manifests, settings).switching(switch);
     let folder = damaged::folder(&options.home);
     let backups = Arc::new(http::Backups::ready(
         pool.clone(),
