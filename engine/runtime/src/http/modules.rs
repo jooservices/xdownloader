@@ -262,7 +262,7 @@ mod tests {
     use xd_platform_secrets::MemoryVault;
 
     use super::*;
-    use crate::modules::tests::{Plain, Rig, plain, rig_with};
+    use crate::modules::tests::{Plain, Rig, crashy, plain, rig_with};
 
     struct Api {
         router: Router,
@@ -399,6 +399,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(wait + 100)).await;
         }
         let shown = api.shown("other").await;
+        assert_eq!(shown["state"], "failed");
+        assert_eq!(shown["failure"]["code"], "module.crashed");
+        assert_eq!(api.rig.fake.state(&download), (State::Queued, None));
+        assert_eq!(api.shown("http").await["state"], "running");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_module_whose_own_task_panics_four_times_shows_module_crashed() {
+        let api = api(true, vec![crashy(4)]).await;
+        let download = api.rig.fake.add("http://h/a");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(api.shown("crashy").await["state"], "failed");
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        let shown = api.shown("crashy").await;
         assert_eq!(shown["state"], "failed");
         assert_eq!(shown["failure"]["code"], "module.crashed");
         assert_eq!(api.rig.fake.state(&download), (State::Queued, None));

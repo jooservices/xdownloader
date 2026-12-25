@@ -8,7 +8,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinHandle};
 
 /// What a module says about itself.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +42,9 @@ pub struct Contributions {
     pub lane_policies: Vec<Arc<dyn LanePolicy>>,
     /// Rules for the place of a file.
     pub placers: Vec<Arc<dyn Placer>>,
+    /// The long-running tasks the module spawned. The runtime watches each one: when it panics the
+    /// module is marked failed and started again. A task that ends or is aborted is no crash.
+    pub tasks: Vec<JoinHandle<()>>,
 }
 /// Chooses the folder when the user did not. Asked once, after the source told the name and before the first byte is written.
 #[async_trait]
@@ -165,6 +168,16 @@ impl Registry {
             }
         }
         out
+    }
+    /// Hands over the tasks that the running modules declared in [`Contributions::tasks`], each
+    /// with the id of its module. Every task is handed over once.
+    pub fn take_tasks(&mut self) -> Vec<(&'static str, JoinHandle<()>)> {
+        let mut taken = Vec::new();
+        for running in &mut self.up {
+            let id = running.man.id;
+            taken.extend(running.adds.tasks.drain(..).map(|task| (id, task)));
+        }
+        taken
     }
     /// What the running modules say about themselves, in the order they started.
     pub fn manifests(&self) -> impl Iterator<Item = Manifest> + '_ {

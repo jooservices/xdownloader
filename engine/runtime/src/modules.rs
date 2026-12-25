@@ -70,6 +70,17 @@ impl Modules {
         })
     }
 
+    /// [`Modules::new`] for an engine whose modules have started: their tasks are watched.
+    pub async fn started(
+        registry: Arc<RwLock<Registry>>,
+        all: Vec<Arc<dyn Module>>,
+        cx: Context,
+    ) -> Arc<Self> {
+        let modules = Self::new(registry, all, cx);
+        modules.watch_all().await;
+        modules
+    }
+
     /// Switches a module off or on and returns the ids that stopped, the modules that need it
     /// first. Switching on returns none: a module that was stopped only because it needs this
     /// one stays off until it is switched on itself.
@@ -92,6 +103,7 @@ impl Modules {
             registry.add(module.clone(), self.cx.clone()).await;
         }
         drop(registry);
+        self.watch_all().await;
         self.release().await;
         Ok(Vec::new())
     }
@@ -105,6 +117,15 @@ impl Modules {
                 me.crashed(id).await;
             }
         });
+    }
+
+    /// Watches every task that the started modules declared and that nobody watches yet. Called
+    /// when the engine has started its modules, and after each switch on or start again.
+    pub async fn watch_all(&self) {
+        let tasks = self.registry.write().await.take_tasks();
+        for (id, task) in tasks {
+            self.watch(id, task);
+        }
     }
 
     /// Stops a module and those that need it; their downloads wait.
@@ -177,6 +198,7 @@ impl Modules {
             registry.add(module.clone(), self.cx.clone()).await;
         }
         drop(registry);
+        self.watch_all().await;
         self.release().await;
     }
 
@@ -302,6 +324,41 @@ pub(crate) mod tests {
 
         async fn stop(&self) {
             self.stops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A module with one task that panics soon after each of its first `crashes` starts. Later
+    /// starts leave the task running.
+    pub(crate) struct Crashy {
+        pub(crate) crashes: u32,
+        pub(crate) starts: AtomicU32,
+    }
+
+    pub(crate) fn crashy(crashes: u32) -> Arc<Crashy> {
+        Arc::new(Crashy {
+            crashes,
+            starts: AtomicU32::new(0),
+        })
+    }
+
+    #[async_trait]
+    impl Module for Crashy {
+        fn manifest(&self) -> Manifest {
+            plain("crashy", &[]).manifest()
+        }
+
+        async fn start(&self, _cx: Context) -> Result<Contributions, ModuleError> {
+            let start = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+            let crash = start <= self.crashes;
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                assert!(!crash, "the task crashed");
+                std::future::pending::<()>().await;
+            });
+            Ok(Contributions {
+                tasks: vec![task],
+                ..Contributions::default()
+            })
         }
     }
 
@@ -432,7 +489,7 @@ pub(crate) mod tests {
         all.extend(extra);
         let started = Registry::start(all.clone(), cx.clone()).await;
         let registry = Arc::new(RwLock::new(started));
-        let modules = Modules::new(registry.clone(), all.clone(), cx);
+        let modules = Modules::started(registry.clone(), all.clone(), cx).await;
         Rig {
             modules,
             registry,
@@ -586,6 +643,40 @@ pub(crate) mod tests {
         assert_eq!(fake.remove(&id, None, None).await, gone);
         assert_eq!(fake.get(&id).await.unwrap().id, id);
         assert!(fake.get("none").await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_task_of_a_started_module_that_panics_starts_the_module_again() {
+        let crashy = crashy(1);
+        let rig = rig_with(vec![crashy.clone()]).await;
+        let download = rig.fake.add("http://h/a");
+        assert!(rig.up().await.contains(&"crashy"));
+        pause(100).await;
+        assert!(!rig.up().await.contains(&"crashy"));
+        assert!(crashed_reason(&rig.failed().await, "crashy"));
+        assert_eq!(rig.fake.state(&download), (State::Queued, None));
+        pause(1000).await;
+        assert!(rig.up().await.contains(&"crashy"));
+        assert!(rig.failed().await.is_empty());
+        assert_eq!(crashy.starts.load(Ordering::SeqCst), 2);
+        // The task of the second start is watched too and stays alive.
+        pause(10_000).await;
+        assert!(rig.up().await.contains(&"crashy"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_task_of_a_module_that_is_switched_on_is_watched() {
+        let crashy = crashy(2);
+        let rig = rig_with(vec![crashy.clone()]).await;
+        rig.modules.switch("crashy", false).await.unwrap();
+        pause(5000).await;
+        assert!(!rig.up().await.contains(&"crashy"));
+        assert_eq!(crashy.starts.load(Ordering::SeqCst), 1);
+        rig.modules.switch("crashy", true).await.unwrap();
+        pause(100).await;
+        assert!(crashed_reason(&rig.failed().await, "crashy"));
+        pause(1000).await;
+        assert!(rig.up().await.contains(&"crashy"));
     }
 
     fn crashed_reason(failed: &[(&'static str, String)], id: &str) -> bool {
