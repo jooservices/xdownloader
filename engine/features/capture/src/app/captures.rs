@@ -32,13 +32,6 @@ fn new_id() -> String {
     format!("cap_{:016x}{:010x}", part(), part() & 0xff_ffff_ffff)
 }
 
-fn reason(error: ControlError) -> String {
-    match error {
-        ControlError::Denied { code } => code,
-        _ => "capture.failed".to_owned(),
-    }
-}
-
 async fn start(
     pool: &Pool,
     downloads: &dyn Downloads,
@@ -47,7 +40,7 @@ async fn start(
 ) -> Result<Capture, Offer> {
     let (state, download_id, reason) = match downloads.add(new).await {
         Ok(download) => (State::Waiting, Some(download), None),
-        Err(error) => (State::Refused, None, Some(reason(error))),
+        Err(error) => (State::Refused, None, Some(error.code().to_owned())),
     };
     let made = Capture {
         id,
@@ -150,11 +143,14 @@ pub async fn drop_capture(
         return Err(Dropped::Confirmed);
     }
     if let Some(download) = capture.download_id {
-        // A download that is already gone is what is wanted.
-        downloads
+        match downloads
             .remove(&download, Some(Removal::Delete), None)
             .await
-            .ok();
+        {
+            // A download that is already gone is what is wanted.
+            Ok(()) | Err(ControlError::NotFound) => {}
+            Err(error) => return Err(Dropped::Control(error)),
+        }
     }
     store::remove(pool, id).await?;
     Ok(true)
@@ -165,6 +161,8 @@ pub async fn drop_capture(
 pub enum Dropped {
     /// The engine owns the download now.
     Confirmed,
+    /// The core could not remove the download; the capture stays.
+    Control(ControlError),
     /// The store failed.
     Store(StoreError),
 }

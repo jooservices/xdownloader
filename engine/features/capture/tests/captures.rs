@@ -169,7 +169,7 @@ async fn a_gate_that_says_no_refuses_the_capture_once() {
 }
 
 #[tokio::test]
-async fn any_other_failure_of_the_core_refuses_too() {
+async fn a_failure_of_the_core_refuses_with_its_own_code() {
     let world = world().await;
     *world.fake.refuse.lock().unwrap() = Some(ControlError::NotFound);
     let answer = call(
@@ -181,7 +181,7 @@ async fn any_other_failure_of_the_core_refuses_too() {
     )
     .await;
     assert_eq!(code(&answer), (403, "capture.refused"));
-    assert_eq!(answer.1["values"]["reason"], "capture.failed");
+    assert_eq!(answer.1["values"]["reason"], "download.missing");
 }
 
 #[tokio::test]
@@ -470,4 +470,91 @@ async fn the_feature_asks_the_core_for_nothing_but_add_get_and_remove() {
     call(&world, Method::GET, &path, None, None).await;
     call(&world, Method::DELETE, &path, None, None).await;
     assert!(world.fake.other.lock().unwrap().is_empty());
+}
+
+fn known_codes() -> Vec<String> {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../api/errors.toml");
+    std::fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("[\"")?.strip_suffix("\"]"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn every_reason_of_a_refusal_is_a_code_of_the_error_file() {
+    let known = known_codes();
+    let mut reasons = Vec::new();
+    for error in [
+        ControlError::NotFound,
+        ControlError::NotResumable,
+        ControlError::Conflict { current: 2 },
+    ] {
+        let world = world().await;
+        *world.fake.refuse.lock().unwrap() = Some(error);
+        let body = input("https://a.test/f.zip");
+        let answer = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
+        reasons.push(answer.1["values"]["reason"].as_str().unwrap().to_owned());
+    }
+    let world = world().await;
+    let body = input("https://a.test/f.zip");
+    let made = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
+    let path = format!("/captures/{}", made.1["id"].as_str().unwrap());
+    world.fake.set("dl_1", State::Failed, 0, None);
+    reasons.push(
+        call(&world, Method::GET, &path, None, None).await.1["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
+    *world.fake.gone.lock().unwrap() = true;
+    reasons.push(
+        call(&world, Method::GET, &path, None, None).await.1["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    );
+    assert_eq!(reasons.len(), 5);
+    for reason in reasons {
+        assert!(
+            known.contains(&reason),
+            "{reason} is not in api/errors.toml"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_cannot_be_removed_keeps_the_capture_and_answers_the_error() {
+    for (error, status, wanted) in [
+        (ControlError::NotResumable, 409, "download.not_resumable"),
+        (
+            ControlError::Denied { code: "x.y".into() },
+            403,
+            "gate.denied",
+        ),
+        (ControlError::Conflict { current: 4 }, 412, "revision.old"),
+    ] {
+        let world = world().await;
+        let body = input("https://a.test/f.zip");
+        let made = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
+        let path = format!("/captures/{}", made.1["id"].as_str().unwrap());
+        *world.fake.remove_error.lock().unwrap() = Some(error);
+        let answer = call(&world, Method::DELETE, &path, None, None).await;
+        assert_eq!(code(&answer), (status, wanted));
+        assert_eq!(rows(&world).await, 1);
+        // The wish is still there: without the fault the same call drops it.
+        assert_eq!(call(&world, Method::DELETE, &path, None, None).await.0, 204);
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_is_gone_already_does_not_stop_the_drop() {
+    let world = world().await;
+    let body = input("https://a.test/f.zip");
+    let made = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
+    let path = format!("/captures/{}", made.1["id"].as_str().unwrap());
+    *world.fake.remove_error.lock().unwrap() = Some(ControlError::NotFound);
+    assert_eq!(call(&world, Method::DELETE, &path, None, None).await.0, 204);
+    assert_eq!(rows(&world).await, 0);
 }

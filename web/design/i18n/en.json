@@ -306,6 +306,8 @@
   "error.dns.unreachable.text": "The server name could not be resolved. Check the network or the name server in settings.",
   "error.download.completed.title": "Download already completed",
   "error.download.completed.text": "This download is already complete, so it cannot be changed like that.",
+  "error.download.failed.title": "Download failed",
+  "error.download.failed.text": "This download stopped without a specific reason. Try resuming it.",
   "error.download.missing.title": "Download not found",
   "error.download.missing.text": "This download is no longer in the list.",
   "error.download.not_resumable.title": "Cannot resume this download",

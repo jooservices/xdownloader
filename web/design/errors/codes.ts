@@ -45,6 +45,7 @@ export const CODES = [
   "disk.outside",
   "dns.unreachable",
   "download.completed",
+  "download.failed",
   "download.missing",
   "download.not_resumable",
   "engine.not_ready",

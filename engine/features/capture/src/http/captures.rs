@@ -43,6 +43,7 @@ impl From<Dropped> for Problem {
     fn from(error: Dropped) -> Self {
         match error {
             Dropped::Confirmed => Self::new(StatusCode::CONFLICT, "capture.confirmed"),
+            Dropped::Control(error) => error.into(),
             Dropped::Store(error) => error.into(),
         }
     }

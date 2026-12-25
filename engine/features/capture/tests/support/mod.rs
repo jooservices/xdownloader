@@ -30,6 +30,8 @@ pub struct Fake {
     pub refuse: Mutex<Option<ControlError>>,
     pub gone: Mutex<bool>,
     pub other: Mutex<Vec<String>>,
+    /// The answer of the next `remove`; `None` removes.
+    pub remove_error: Mutex<Option<ControlError>>,
 }
 
 impl Fake {
@@ -102,7 +104,10 @@ impl Downloads for Fake {
         _: Option<u64>,
     ) -> Result<(), ControlError> {
         self.removed.lock().unwrap().push((id.into(), files));
-        Err(ControlError::NotFound)
+        match self.remove_error.lock().unwrap().take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
     async fn get(&self, id: &str) -> Option<Snapshot> {
         if *self.gone.lock().unwrap() {

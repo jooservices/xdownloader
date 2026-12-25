@@ -65,6 +65,17 @@ pub enum ControlError {
         code: String,
     },
 }
+impl ControlError {
+    /// The stable code of the error, listed in `api/errors.toml`. A denial has the code of its gate.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::NotFound => "download.missing",
+            Self::NotResumable => "download.not_resumable",
+            Self::Conflict { .. } => "revision.old",
+            Self::Denied { code } => code,
+        }
+    }
+}
 /// Where the finished file goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {

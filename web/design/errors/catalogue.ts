@@ -58,6 +58,7 @@ export const errors: Record<Code, ErrorEntry> = {
   "disk.outside": entry("disk.outside", ["close"]),
   "dns.unreachable": entry("dns.unreachable", ["open_settings"]),
   "download.completed": entry("download.completed", ["resume"]),
+  "download.failed": entry("download.failed", ["resume"]),
   "download.missing": entry("download.missing", ["resume"]),
   "download.not_resumable": entry("download.not_resumable", ["resume"]),
   "engine.not_ready": entry("engine.not_ready", ["report"]),

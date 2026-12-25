@@ -11,7 +11,7 @@ use serde_json::json;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{ObjectBuilder, Schema, SchemaType, Type};
 use utoipa::{PartialSchema, ToSchema};
-use xd_core::control::Failure;
+use xd_core::control::{ControlError, Failure};
 use xd_store_kit::StoreError;
 
 /// The error of every route: `application/problem+json` with a stable code and its values.
@@ -66,6 +66,25 @@ impl From<StoreError> for Problem {
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, error.code())
+    }
+}
+
+/// What the core refused, as the problem that the Downloads API answers with. A denial is 403
+/// `gate.denied` and names the code of the gate in its value `code`.
+impl From<ControlError> for Problem {
+    fn from(error: ControlError) -> Self {
+        let status = match error {
+            ControlError::NotFound => StatusCode::NOT_FOUND,
+            ControlError::NotResumable => StatusCode::CONFLICT,
+            ControlError::Conflict { .. } => StatusCode::PRECONDITION_FAILED,
+            ControlError::Denied { .. } => StatusCode::FORBIDDEN,
+        };
+        let made = Self::from_failure(status, Failure::new(error.code()));
+        match error {
+            ControlError::Conflict { current } => made.with("current", current),
+            ControlError::Denied { code } => Self::new(status, "gate.denied").with("code", code),
+            _ => made,
+        }
     }
 }
 

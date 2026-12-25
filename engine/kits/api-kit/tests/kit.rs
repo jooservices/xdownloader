@@ -724,3 +724,29 @@ fn test_a_page_is_items_and_next() {
         json!({"items": ["a"], "next": "c"})
     );
 }
+
+#[test]
+fn every_error_of_the_core_is_a_problem_with_its_code_and_values() {
+    use xd_core::control::ControlError;
+    let cases = [
+        (ControlError::NotFound, 404, "download.missing"),
+        (ControlError::NotResumable, 409, "download.not_resumable"),
+        (ControlError::Conflict { current: 7 }, 412, "revision.old"),
+        (
+            ControlError::Denied { code: "x.y".into() },
+            403,
+            "gate.denied",
+        ),
+    ];
+    for (error, status, code) in cases {
+        let made = Problem::from(error);
+        assert_eq!((made.status.as_u16(), made.code.as_ref()), (status, code));
+    }
+    assert_eq!(
+        Problem::from(ControlError::Conflict { current: 7 }).values["current"],
+        "7"
+    );
+    let denied = Problem::from(ControlError::Denied { code: "x.y".into() });
+    assert_eq!(denied.values["code"], "x.y");
+    assert!(Problem::from(ControlError::NotFound).values.is_empty());
+}

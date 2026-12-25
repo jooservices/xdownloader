@@ -34,16 +34,7 @@ pub(super) fn unreachable() -> Problem {
 
 /// What the core refused, as a problem.
 pub(super) fn control(error: ControlError) -> Problem {
-    match error {
-        ControlError::NotFound => missing(),
-        ControlError::NotResumable => Problem::new(StatusCode::CONFLICT, "download.not_resumable"),
-        ControlError::Conflict { current } => {
-            Problem::new(StatusCode::PRECONDITION_FAILED, "revision.old").with("current", current)
-        }
-        ControlError::Denied { code } => {
-            Problem::new(StatusCode::FORBIDDEN, "gate.denied").with("code", code)
-        }
-    }
+    Problem::from(error)
 }
 
 #[cfg(test)]
