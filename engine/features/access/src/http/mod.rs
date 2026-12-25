@@ -1,6 +1,7 @@
-//! The routes `/sessions`, `/sessions/current` and `/me/password`, and the guard in front of
+//! The routes `/sessions`, `/sessions/current`, `/me/password` and `/clients`, and the guard in front of
 //! every route of the engine.
 
+mod clients;
 mod guard;
 mod password;
 mod sessions;
@@ -14,7 +15,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use xd_api_kit::{Problem, Routes};
 
-use crate::sessions::{Accounts, Refused};
+use crate::sessions::{Accounts, Current, Refused};
 
 pub use guard::guard;
 
@@ -30,8 +31,17 @@ pub fn routes(accounts: Arc<Accounts>) -> Routes {
             .routes(routes!(sessions::sign_in))
             .routes(routes!(sessions::sign_out))
             .routes(routes!(password::change))
+            .routes(routes!(clients::list, clients::create))
+            .routes(routes!(clients::delete))
             .layer(Extension(accounts)),
     }
+}
+
+/// The session of the request. A request with a key has none: what needs a session is not for it.
+pub(crate) fn session(current: Option<Extension<Current>>) -> Result<Current, Refused> {
+    current
+        .map(|Extension(current)| current)
+        .ok_or(Refused::Denied)
 }
 
 impl IntoResponse for Refused {
@@ -49,6 +59,13 @@ impl IntoResponse for Refused {
                 xd_core::control::Failure::new(&code),
             )
             .into_response(),
+            Self::NoKey => Problem::new(StatusCode::UNAUTHORIZED, "access.no_key").into_response(),
+            Self::Denied => Problem::new(StatusCode::FORBIDDEN, "access.denied").into_response(),
+            Self::Invalid => {
+                Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "configuration.invalid")
+                    .into_response()
+            }
+            Self::Missing => Problem::new(StatusCode::NOT_FOUND, "client.missing").into_response(),
             Self::Wait(seconds) => {
                 let mut response = Problem::new(StatusCode::TOO_MANY_REQUESTS, "session.wait")
                     .with("seconds", seconds)
