@@ -120,12 +120,14 @@ test("AC3 when the engine does not answer actions stop and the typed text stays"
 
 test("switch, number, text and choice controls are drawn and keep what is typed", async () => {
   const user = userEvent.setup();
-  open("/settings/downloads");
-  expect(screen.getByRole("textbox", { name: "Thư mục" })).toHaveValue("/volume1/Tai ve");
-  expect(screen.getByRole("textbox", { name: "Kết nối mỗi file" })).toBeTruthy();
-  expect(screen.getByLabelText("Trùng tên", { selector: "input" })).toBeTruthy();
-  await user.click(screen.getByRole("switch", { name: "Giữ ngày giờ của server" }));
-  expect(screen.getByRole("switch", { name: "Giữ ngày giờ của server" })).not.toBeChecked();
+  open("/settings/capture");
+  expect(screen.getByRole("textbox", { name: "Bỏ qua file nhỏ hơn" })).toBeTruthy();
+  expect(screen.getByLabelText("Phím bỏ qua một lần", { selector: "input" })).toBeTruthy();
+  await user.click(screen.getByRole("switch", { name: "Bắt download của trình duyệt" }));
+  expect(screen.getByRole("switch", { name: "Bắt download của trình duyệt" })).not.toBeChecked();
+  cleanup();
+  open("/settings/sites");
+  expect(screen.getByRole("textbox", { name: "User-Agent" })).toHaveValue("Mozilla/5.0");
 });
 
 test("a choice of two is a segmented control, an area is a text area, an action is a button", () => {
@@ -168,7 +170,7 @@ test("AC4 with a keyboard every control gets a focus and axe reports nothing", a
 });
 
 test("AC4 axe reports nothing on a page of settings", async () => {
-  open("/settings/downloads");
+  open("/settings/capture");
   const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
   expect(result.violations.map((v) => v.id)).toEqual([]);
 });

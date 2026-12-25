@@ -17,39 +17,6 @@ export interface PageDef {
 
 /** The settings of the design, one entry per page. The words are the ones of the sample data. */
 export const PAGE_DEFS: PageDef[] = [
-  { id: "downloads", title: "settings.downloads.title", words: ["settings.downloads.t2","settings.downloads.t10","settings.downloads.t18","settings.downloads.t26","settings.downloads.t34"], groups: [
-    { title: "settings.downloads.t2", rows: [
-      ["settings.downloads.t3", null, { kind: "number", value: 3 }],
-      ["settings.downloads.t4", "settings.downloads.t5", { kind: "number", value: 0 }],
-      ["settings.downloads.t6", "settings.downloads.t7", { kind: "number", value: 0, unit: "settings.downloads.t8" }],
-      ["settings.downloads.t9", null, { kind: "switch", on: true }],
-    ] },
-    { title: "settings.downloads.t10", rows: [
-      ["settings.downloads.t11", null, { kind: "number", value: 10 }],
-      ["settings.downloads.t12", null, { kind: "number", value: 30, unit: "settings.downloads.t13" }],
-      ["settings.downloads.t14", null, { kind: "switch", on: true }],
-      ["settings.downloads.t15", null, { kind: "switch", on: true }],
-      ["settings.downloads.t16", "settings.downloads.t17", { kind: "switch", on: true }],
-    ] },
-    { title: "settings.downloads.t18", rows: [
-      ["settings.downloads.t19", null, { kind: "text", value: "/volume1/Tai ve" }],
-      ["settings.downloads.t20", null, { kind: "choice", options: ["settings.downloads.t21", "settings.downloads.t22", "settings.downloads.t23"], value: 0 }],
-      ["settings.downloads.t24", null, { kind: "switch", on: true }],
-      ["settings.downloads.t25", null, { kind: "text", value: ".dang-tai" }],
-    ] },
-    { title: "settings.downloads.t26", rows: [
-      ["settings.downloads.t27", null, { kind: "switch", on: true }],
-      ["settings.downloads.t28", null, { kind: "choice", options: ["settings.downloads.t29", "settings.downloads.t30", "settings.downloads.t31"], value: 0 }],
-      ["settings.downloads.t32", null, { kind: "switch", on: true }],
-      ["settings.downloads.t33", null, { kind: "switch", on: false }],
-    ] },
-    { title: "settings.downloads.t34", rows: [
-      ["settings.downloads.t35", null, { kind: "switch", on: true }],
-      ["settings.downloads.t36", null, { kind: "switch", on: false }],
-      ["settings.downloads.t37", "settings.downloads.t38", { kind: "switch", on: true }],
-      ["settings.downloads.t39", null, { kind: "switch", on: true }],
-    ] },
-  ] },
   { id: "capture", title: "settings.capture.title", words: ["settings.capture.t3","settings.capture.t10","settings.capture.t16","settings.capture.hint"], groups: [
     { title: "settings.capture.t3", rows: [
       ["settings.capture.t4", null, { kind: "switch", on: true }],
