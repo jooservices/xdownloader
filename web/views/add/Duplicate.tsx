@@ -1,7 +1,7 @@
 import { Button, Checkbox } from "@mantine/core";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { useAdd, useCapabilities, useConnection, useDownload, useOpenExisting, useProbe, useQueues, useRoots, type Probe } from "@xdownloader/data";
+import { useAdd, useCapabilities, useConnection, useDownload, useOpenExisting, useProbe, useQueues, useRoots, type Probe, type Probing } from "@xdownloader/data";
 import { KindIcon } from "@xdownloader/blocks/KindIcon.tsx";
 import { useLanguage, useText } from "@xdownloader/design/i18n";
 import { Choice, Dialog } from "@xdownloader/design/kit";
@@ -63,25 +63,17 @@ function Ways(p: { ways: Way[]; way: Way; name: string; off: boolean; set(way: W
   );
 }
 
-/** The dialog for a link whose file is already there: /downloads/add/duplicate?link=... */
-export function Duplicate(): JSX.Element {
-  const t = useText();
+type Carry = { busy: boolean; failed: string | undefined; run(found: Probe): void };
+
+// Does what the person chose: opens the earlier file, or sends the new download with on_duplicate.
+function useCarry(link: string, way: Way, same: boolean): Carry {
   const navigate = useNavigate();
-  const link = (useSearchParams()[0].get("link") ?? "").trim();
-  const probing = useProbe(link);
-  const caps = useCapabilities()?.capabilities ?? [];
-  const [picked, setPicked] = useState<Way>(() => recall() ?? "open");
-  const [same, setSame] = useState(() => recall() !== undefined);
   const [failed, setFailed] = useState<string>();
   const [busy, setBusy] = useState(false);
   const roots = useRoots().filter((root) => root.writable);
   const queues = useQueues();
   const add = useAdd();
   const openExisting = useOpenExisting();
-  const off = useConnection().state !== "open";
-  const probe = probing.state === "ready" ? probing.probe : undefined;
-  const ways = waysOf(caps.includes("downloads.content") && probe !== undefined && probe.duplicate_of !== null);
-  const way = pickWay(ways, picked);
   const key = useMemo(() => crypto.randomUUID(), [way]);
 
   async function carryOn(found: Probe): Promise<string | undefined> {
@@ -94,7 +86,7 @@ export function Duplicate(): JSX.Element {
     return added.kind === "failed" ? added.code : undefined;
   }
 
-  async function carry(found: Probe) {
+  async function run(found: Probe) {
     setBusy(true);
     setFailed(undefined);
     remember(same ? way : undefined);
@@ -107,8 +99,65 @@ export function Duplicate(): JSX.Element {
     }
   }
 
+  return { busy, failed, run: (found) => void run(found) };
+}
+
+function Checking(p: { probing: Probing }) {
+  const t = useText();
+  if (p.probing.state === "loading") {
+    return (
+      <p role="status" className="quiet">
+        {t("add.checking")}
+      </p>
+    );
+  }
+  if (p.probing.state !== "failed") {
+    return null;
+  }
+  return (
+    <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("add.failed_title")}>
+      {t("add.probe_failed", { code: p.probing.code })}
+    </Message>
+  );
+}
+
+type Choice = { caps: string[]; ways: Way[]; way: Way; same: boolean; pick(way: Way): void; mark(same: boolean): void };
+
+function useChoice(probe: Probe | undefined): Choice {
+  const caps = useCapabilities()?.capabilities ?? [];
+  const [picked, pick] = useState<Way>(() => recall() ?? "open");
+  const [same, mark] = useState(() => recall() !== undefined);
+  const ways = waysOf(caps.includes("downloads.content") && probe !== undefined && probe.duplicate_of !== null);
+  return { caps, ways, way: pickWay(ways, picked), same, pick, mark };
+}
+
+function Chosen(p: { probe: Probe; choice: Choice; off: boolean }) {
+  const t = useText();
+  const { choice } = p;
+  return (
+    <>
+      <Earlier probe={p.probe} />
+      <Ways ways={choice.ways} way={choice.way} name={p.probe.name} off={p.off} set={choice.pick} />
+      {choice.caps.includes("me.preferences") && (
+        <Checkbox checked={choice.same} disabled={p.off} onChange={(e) => choice.mark(e.currentTarget.checked)} label={t("dup.same")} />
+      )}
+    </>
+  );
+}
+
+/** The dialog for a link whose file is already there: /downloads/add/duplicate?link=... */
+export function Duplicate(): JSX.Element {
+  const t = useText();
+  const navigate = useNavigate();
+  const link = (useSearchParams()[0].get("link") ?? "").trim();
+  const probing = useProbe(link);
+  const off = useConnection().state !== "open";
+  const probe = probing.state === "ready" ? probing.probe : undefined;
+  const choice = useChoice(probe);
+  const carry = useCarry(link, choice.way, choice.same);
+
   const footer = (
-    <Button disabled={probe === undefined || off || busy} onClick={() => probe && void carry(probe)}>
+    <Button disabled={probe === undefined || off || carry.busy} onClick={() => probe && carry.run(probe)}>
       {t("dup.go")}
     </Button>
   );
@@ -116,20 +165,9 @@ export function Duplicate(): JSX.Element {
   return (
     <Dialog title={t("dup.title")} size={WIDTH} onClose={() => void navigate(LIST)} footer={footer}>
       {off && <Lost />}
-      <Failed code={failed} />
-      {probing.state === "loading" && (
-        <p role="status" className="quiet">
-          {t("add.checking")}
-        </p>
-      )}
-      {probing.state === "failed" && (
-        <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("add.failed_title")}>
-          {t("add.probe_failed", { code: probing.code })}
-        </Message>
-      )}
-      {probe && <Earlier probe={probe} />}
-      {probe && <Ways ways={ways} way={way} name={probe.name} off={off} set={setPicked} />}
-      {probe && caps.includes("me.preferences") && <Checkbox checked={same} disabled={off} onChange={(e) => setSame(e.currentTarget.checked)} label={t("dup.same")} />}
+      <Failed code={carry.failed} />
+      <Checking probing={probing} />
+      {probe && <Chosen probe={probe} choice={choice} off={off} />}
     </Dialog>
   );
 }
