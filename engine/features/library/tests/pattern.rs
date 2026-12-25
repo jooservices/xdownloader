@@ -19,13 +19,21 @@ fn words(value: &Value) -> Words {
     }
 }
 
+fn expected_path(case: &Value) -> String {
+    #[cfg(windows)]
+    if let Some(path) = case["windowsPath"].as_str() {
+        return path.to_owned();
+    }
+    text(&case["path"])
+}
+
 fn expected(case: &Value) -> Result<String, PatternError> {
     if let Some(word) = case["unknownWord"].as_str() {
         Err(PatternError::UnknownWord(word.to_owned()))
     } else if case["outside"] == true {
         Err(PatternError::Outside)
     } else {
-        Ok(text(&case["path"]))
+        Ok(expected_path(case))
     }
 }
 

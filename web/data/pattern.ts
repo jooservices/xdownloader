@@ -20,11 +20,46 @@ const WORDS = new Map<string, keyof Words>(
   }).flatMap(([key, names]) => names.map((name): [string, keyof Words] => [name, key as keyof Words])),
 );
 
-// The rules of names::legal for every system. The Windows names and the length limit stay with the engine.
+const LONGEST = 255;
+const UNFINISHED = ".dang-tai";
+const ENCODER = new TextEncoder();
+
+function byteLength(text: string): number {
+  return ENCODER.encode(text).length;
+}
+
+const ROOM = LONGEST - byteLength(UNFINISHED);
+
+function trimEnd(name: string): string {
+  return name.replace(/(?<![. ])[. ]+$/, "");
+}
+
+function orDownload(name: string): string {
+  return name || "download";
+}
+
+function shortened(name: string): string {
+  if (byteLength(name) <= ROOM) return name;
+  const dot = name.lastIndexOf(".");
+  const hasEnding = dot > 0 && byteLength(name.slice(dot)) <= ROOM / 2;
+  const stem = hasEnding ? name.slice(0, dot) : name;
+  const ending = hasEnding ? name.slice(dot) : "";
+  let left = ROOM - byteLength(ending);
+  let cut = "";
+  for (const ch of stem) {
+    const width = byteLength(ch);
+    if (width > left) break;
+    cut += ch;
+    left -= width;
+  }
+  return `${orDownload(trimEnd(cut))}${ending}`;
+}
+
+// The rules of names::legal for macOS and Linux; Windows-only name rules stay with the engine.
 function legal(name: string): string {
   let text = name.normalize("NFC").replace(/[/\\\p{Cc}]/gu, "_");
   if (text.startsWith("..")) text = text.replace(/^\.+/, "");
-  return text.replace(/(?<![. ])[. ]+$/, "") || "download";
+  return shortened(orDownload(trimEnd(text)));
 }
 
 export function expand(pattern: string, words: Words): Expanded {
