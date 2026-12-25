@@ -8,7 +8,7 @@
     "build:chrome": "node build.mjs chrome",
     "build:edge": "node build.mjs edge",
     "build:firefox": "node build.mjs firefox",
-    "test": "vitest run --coverage && node build.mjs chrome && playwright test && playwright test -c ../sample-mode.playwright.config.mts"
+    "test": "vitest run --coverage && node build.mjs chrome && playwright test"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

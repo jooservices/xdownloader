@@ -5,7 +5,7 @@ import { freePort } from "./tools/check-views/runner.mjs";
 
 const webRoot = import.meta.dirname;
 const repositoryRoot = resolve(webRoot, "..");
-const samplePortEnv = "XDWL_508_SAMPLE_E2E_PORT";
+const samplePortEnv = "XD_SAMPLE_E2E_PORT";
 const port = Number(process.env[samplePortEnv] ?? (await freePort()));
 process.env[samplePortEnv] = String(port);
 const origin = `http://127.0.0.1:${String(port)}`;
