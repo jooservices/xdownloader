@@ -1,7 +1,8 @@
 //! What a signed webhook sends: the body, the signature and the times of the tries.
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use xd_core::control::{Event, Secret};
@@ -9,39 +10,24 @@ use xd_core::control::{Event, Secret};
 /// The names of the events that are not a fact of a module.
 const BASIC: [&str; 4] = ["completed", "failed", "changed", "removed"];
 
-const BLOCK: usize = 64;
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A key as long as one block of the hash: a longer key is hashed first.
-fn padded(key: &[u8]) -> [u8; BLOCK] {
-    let mut block = [0_u8; BLOCK];
-    let short = if key.len() > BLOCK {
-        Sha256::digest(key).to_vec()
-    } else {
-        key.to_vec()
-    };
-    block[..short.len()].copy_from_slice(&short);
-    block
-}
-
-fn hashed(pad: u8, key: &[u8; BLOCK], parts: [&[u8]; 2]) -> Vec<u8> {
-    let mut hash = Sha256::new().chain_update(key.map(|byte| byte ^ pad));
-    for part in parts {
-        hash.update(part);
-    }
-    hash.finalize().to_vec()
+/// The hexadecimal HMAC-SHA256 of `data`, with `key`.
+#[must_use]
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac.update(data);
+    hex(&mac.finalize().into_bytes())
 }
 
 /// The hexadecimal HMAC-SHA256 of `<at>.<body>`, with the secret as the key.
 #[must_use]
 pub fn signature(secret: &Secret, at: i64, body: &[u8]) -> String {
-    let key = padded(secret.0.as_bytes());
-    let text = format!("{at}.");
-    let inner = hashed(0x36, &key, [text.as_bytes(), body]);
-    hex(&hashed(0x5c, &key, [&inner, &[]]))
+    let mut message = format!("{at}.").into_bytes();
+    message.extend_from_slice(body);
+    hmac_sha256(secret.0.as_bytes(), &message)
 }
 
 /// The time as text: `2026-12-23T07:30:00Z`.

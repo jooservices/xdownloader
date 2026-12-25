@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use axum::http::Method;
 use serde_json::{Value, json};
 use xd_core::control::{Event, Secret};
-use xd_feature_automation::app::webhook::{event_name, is_event_name, payload, wait_after};
+use xd_feature_automation::app::webhook::{
+    event_name, hmac_sha256, is_event_name, payload, wait_after,
+};
 use xd_feature_automation::{FAILED, deliver_due, signature};
 use xd_store_kit::{Pool, StoredEvent, append, stored_events};
 
@@ -85,6 +87,15 @@ fn a_key_longer_than_a_block_is_hashed_first() {
     assert_eq!(
         signature(&secret, 5, b"x"),
         "32ae5b0fbc158e21baf1bce34b983fb362d24bbd9c393c0fd69ac02a1024c2da"
+    );
+}
+
+/// RFC 4231 test case 2, through the same HMAC-SHA256 the webhook signature uses.
+#[test]
+fn rfc_4231_case_2_is_the_published_hmac_sha256() {
+    assert_eq!(
+        hmac_sha256(b"Jefe", b"what do ya want for nothing?"),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
 }
 
