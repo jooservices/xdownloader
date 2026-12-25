@@ -123,6 +123,31 @@ describe("the bridge to the host", () => {
       { type: "listen", kinds: [] },
     ]);
   });
+
+  it("tracks whether the host had to start the engine from hello and replies", async () => {
+    const { bridge, ports } = setup();
+    expect(bridge.engineReady()).toBe(false);
+    expect(bridge.startedEngine()).toBe(false);
+
+    const first = bridge.call<string>("GET", "/health");
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "" });
+    expect(bridge.startedEngine()).toBe(true);
+    expect(bridge.engineReady()).toBe(false);
+    ports[0]?.say({ type: "reply", id: 1, status: 200, body: "ok" });
+    expect(await first).toBe("ok");
+    expect(bridge.engineReady()).toBe(true);
+
+    ports[0]?.close();
+    expect(bridge.engineReady()).toBe(false);
+    expect(bridge.startedEngine()).toBe(false);
+
+    const second = bridge.call<string>("GET", "/health");
+    ports[1]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0" });
+    expect(bridge.startedEngine()).toBe(false);
+    expect(bridge.engineReady()).toBe(true);
+    ports[1]?.say({ type: "reply", id: 2, status: 200, body: "ok" });
+    expect(await second).toBe("ok");
+  });
 });
 
 describe("the shared bridge", () => {

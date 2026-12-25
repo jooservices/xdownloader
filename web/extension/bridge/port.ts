@@ -41,6 +41,10 @@ export interface Bridge {
   call<T>(method: string, path: string, body?: unknown, headers?: [string, string][]): Promise<T>;
   /** Passes the events of these kinds (all when empty) on to `onEvent`. */
   listen(kinds: string[], onEvent: (event: unknown) => void): void;
+  /** True once the open host session has reported a known engine or answered a call. */
+  engineReady(): boolean;
+  /** True when the open host session's hello reported no running engine (empty version). */
+  startedEngine(): boolean;
 }
 
 function problemCode(status: number, body: unknown): string {
@@ -51,6 +55,8 @@ function problemCode(status: number, body: unknown): string {
 export function createBridge(connect: () => HostPort): Bridge {
   let port: HostPort | undefined;
   let greeted = false;
+  let warm = false;
+  let startedOnConnect = false;
   let nextId = 1;
   const pending = new Map<number, Pending>();
   const listeners: ((event: unknown) => void)[] = [];
@@ -72,17 +78,25 @@ export function createBridge(connect: () => HostPort): Bridge {
       if (message.id === 0) failAll(message.code);
       else settle(message.id, (waiting) => waiting.reject(new BridgeError(message.code)));
     } else if (message.status >= 200 && message.status < 300) {
+      warm = true;
       settle(message.id, (waiting) => waiting.resolve(message.body));
     } else {
+      warm = true;
       const code = problemCode(message.status, message.body);
       settle(message.id, (waiting) => waiting.reject(new BridgeError(code)));
     }
   }
 
   function receive(message: FromHost): void {
-    if (message.type === "hello") greeted = true;
-    else if (message.type === "event") for (const listener of listeners) listener(message.event);
-    else answer(message);
+    if (message.type === "hello") {
+      greeted = true;
+      startedOnConnect = message.engine === "";
+      if (!startedOnConnect) warm = true;
+    } else if (message.type === "event") {
+      for (const listener of listeners) listener(message.event);
+    } else {
+      answer(message);
+    }
   }
 
   function open(): HostPort {
@@ -90,9 +104,13 @@ export function createBridge(connect: () => HostPort): Bridge {
     const fresh = connect();
     port = fresh;
     greeted = false;
+    warm = false;
+    startedOnConnect = false;
     fresh.onMessage.addListener(receive);
     fresh.onDisconnect.addListener(() => {
       port = undefined;
+      warm = false;
+      startedOnConnect = false;
       failAll(greeted ? "engine.not_started" : "host.missing");
     });
     fresh.postMessage({ type: "hello", version: PROTOCOL_VERSION });
@@ -111,6 +129,8 @@ export function createBridge(connect: () => HostPort): Bridge {
       listeners.push(onEvent);
       open().postMessage({ type: "listen", kinds });
     },
+    engineReady: () => warm,
+    startedEngine: () => startedOnConnect,
   };
 }
 
