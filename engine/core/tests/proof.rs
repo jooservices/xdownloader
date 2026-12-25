@@ -418,3 +418,29 @@ fn an_event_survives_the_database() {
         );
     }
 }
+// ---- tasks of a module, handed to the runtime to be watched ----
+fn tasked(_: &Context) -> Result<Contributions, ModuleError> {
+    Ok(Contributions {
+        tasks: vec![tokio::spawn(async {})],
+        ..Default::default()
+    })
+}
+#[tokio::test]
+async fn the_tasks_of_the_modules_are_handed_over_once_with_the_id_of_their_module() {
+    let mut r = Registry::start(
+        vec![
+            Arc::new(M("first", &[], tasked)),
+            Arc::new(M("second", &[], alpha)),
+            Arc::new(M("third", &[], tasked)),
+        ],
+        cx().0,
+    )
+    .await;
+    let taken = r.take_tasks();
+    let ids: Vec<_> = taken.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, ["first", "third"]);
+    for (_, task) in taken {
+        task.await.unwrap();
+    }
+    assert!(r.take_tasks().is_empty());
+}

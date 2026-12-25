@@ -257,12 +257,14 @@ fn disk(folder: &Path) -> Result<Arc<dyn Files>, StartError> {
     Ok(Arc::new(DiskFiles::new(roots)))
 }
 
-/// What the core gives to the assembly.
+/// What the core gives to the assembly: the modules, what they are lent, the desk, the scheduler
+/// of the downloads and the switch of the modules.
 type Core = (
     Arc<RwLock<Registry>>,
     Context,
     http::Desk,
     schedule::Scheduler,
+    Arc<modules::Modules>,
 );
 
 /// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
@@ -289,12 +291,13 @@ async fn core(
     ));
     let commands = Arc::new(commands::Commands::new(store.clone(), work, events.clone()));
     let (cx, _settings) = context(events, commands.clone(), files.clone(), secrets);
-    *registry.write().await = Registry::start(all, cx.clone()).await;
+    *registry.write().await = Registry::start(all.clone(), cx.clone()).await;
+    let switch = modules::Modules::started(registry.clone(), all, cx.clone()).await;
     let adopted = commands.adopt_stored(&*files).await;
     adopted.map_err(StartError::Store)?;
     let desk = desk(&pool, store, os, hub).await?;
     let turns = commands.scheduler();
-    Ok((registry, cx, desk, turns))
+    Ok((registry, cx, desk, turns, switch))
 }
 
 /// The routes of every part of the API, put under `/api/v1`.
@@ -381,7 +384,7 @@ pub async fn serve(
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
-    let (registry, cx, desk, turns) = core(
+    let (registry, cx, desk, turns, switch) = core(
         wired.clone(),
         pool.clone(),
         &events,
@@ -391,7 +394,6 @@ pub async fn serve(
         hub.clone(),
     )
     .await?;
-    let switch = modules::Modules::new(registry.clone(), wired, cx.clone());
     let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder, desk));
     let modules = http::Modules::new(registry.clone(), manifests, settings).switching(switch);
     let folder = damaged::folder(&options.home);
