@@ -27,6 +27,8 @@ struct State {
     items: Vec<Value>,
     log: Vec<String>,
     root: String,
+    root_default: bool,
+    main_queue: bool,
     /// While this file exists, every answer has a shape that no client expects.
     broken: PathBuf,
     /// While this file exists, the engine hangs up on every request but the one for `/health`.
@@ -57,9 +59,15 @@ fn add(state: &mut State, body: &Value) -> (u16, Vec<(&'static str, String)>, Va
         return problem(403, "access.denied");
     }
     let id = format!("d{}", state.items.len() + 1);
+    let name = body["target"]["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| url.rsplit('/').next().unwrap_or_default(), |name| name);
+    let desired_state = body["desired_state"].as_str().unwrap_or("running");
     let item = json!({
-        "id": id, "name": url.rsplit('/').next().unwrap_or_default(), "url": url,
-        "target": body["target"], "plan": body["plan"], "state": "running", "desired_state": "running",
+        "id": id, "name": name, "url": url,
+        "target": body["target"], "plan": body["plan"], "extras": body["extras"],
+        "on_duplicate": body["on_duplicate"], "state": desired_state, "desired_state": desired_state,
         "done": 0, "size": SIZE, "failure": null, "revision": 1,
     });
     state.items.push(item.clone());
@@ -201,8 +209,16 @@ fn answer(state: &mut State, request: &Parsed) -> (u16, Vec<(&'static str, Strin
     }
     match (request.method.as_str(), route) {
         ("GET", "/storage/roots") => {
-            let root = json!({"id": "r1", "path": state.root, "free_bytes": 1, "total_bytes": 2, "writable": true, "default": true});
+            let root = json!({"id": "r1", "path": state.root, "free_bytes": 1, "total_bytes": 2, "writable": true, "default": state.root_default});
             (200, vec![], json!([root]))
+        }
+        ("GET", "/queues") => {
+            let queues = if state.main_queue {
+                json!([{"id": "main", "revision": 1}])
+            } else {
+                json!([])
+            };
+            (200, vec![], queues)
         }
         ("GET", "/downloads") => list(state, &request.query),
         ("POST", "/downloads") => add(state, &request.body),
@@ -298,7 +314,13 @@ async fn main() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let port = listener.local_addr().expect("an address").port();
     let state: Shared = Arc::new(Mutex::new(State {
-        root: shown(&home.join("downloads")),
+        root: std::env::var("XDL_TEST_ROOT").unwrap_or_else(|_| shown(&home.join("downloads"))),
+        root_default: std::env::var("XDL_TEST_DEFAULT_ROOT")
+            .map(|value| value != "false")
+            .unwrap_or(true),
+        main_queue: std::env::var("XDL_TEST_MAIN_QUEUE")
+            .map(|value| value != "false")
+            .unwrap_or(true),
         broken: home.join("broken"),
         cut: home.join("cut"),
         items: Vec::new(),

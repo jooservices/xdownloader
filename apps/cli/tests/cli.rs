@@ -63,6 +63,29 @@ impl Home {
         capture(&mut self.command(words))
     }
 
+    fn idman(&self, words: &[&str]) -> Output {
+        self.idman_with_engine_flags(words, true, true)
+    }
+
+    fn idman_with_engine_flags(
+        &self,
+        words: &[&str],
+        default_root: bool,
+        main_queue: bool,
+    ) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_idman"));
+        command
+            .env("XDOWNLOADER_HOME", self.path())
+            .env("XDL_ENGINE", fake_engine())
+            .env("XDL_TEST_DEFAULT_ROOT", default_root.to_string())
+            .env("XDL_TEST_MAIN_QUEUE", main_queue.to_string())
+            .args(words);
+        if cfg!(windows) {
+            command.env("XDL_TEST_ROOT", "C:\\");
+        }
+        capture(&mut command)
+    }
+
     fn port(&self) -> Option<u16> {
         let text = std::fs::read_to_string(self.path().join("engine.json")).ok()?;
         let file: Value = serde_json::from_str(&text).ok()?;
@@ -129,6 +152,129 @@ fn err(output: &Output) -> String {
 
 fn code(output: &Output) -> i32 {
     output.status.code().unwrap()
+}
+
+fn idman_allowed_folder(home: &Home) -> (String, &'static str) {
+    if cfg!(windows) {
+        ("C:\\Temp".to_owned(), "Temp")
+    } else {
+        (
+            home.path().join("downloads").to_string_lossy().into_owned(),
+            "",
+        )
+    }
+}
+
+fn assert_idman_download(item: &Value, expected_folder: &str) {
+    assert_eq!(item["url"], "https://a.com/x.zip");
+    assert_eq!(item["desired_state"], "paused");
+    assert_eq!(item["state"], "paused");
+    assert_eq!(item["on_duplicate"], "skip");
+    assert_eq!(item["target"]["root"], "r1");
+    assert_eq!(item["target"]["name"], "y.zip");
+    assert_eq!(item["target"]["folder"], expected_folder);
+}
+
+#[test]
+fn test_ac1_idman_adds_a_paused_download_with_its_folder_and_name() {
+    let home = Home::new();
+    let (folder, expected_folder) = idman_allowed_folder(&home);
+    let output = home.idman(&[
+        "/d",
+        "https://a.com/x.zip",
+        "/p",
+        &folder,
+        "/f",
+        "y.zip",
+        "/n",
+        "/a",
+    ]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let page = home.fetch("/api/v1/downloads?limit=100");
+    assert_idman_download(&page["items"][0], expected_folder);
+}
+
+#[test]
+fn test_ac1_idman_quits_the_engine_after_success() {
+    let home = Home::new();
+    let output = home.idman(&["/d", "https://a.com/x.zip", "/q"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let page = home.fetch("/api/v1/downloads?limit=100");
+    assert_eq!(page["items"][0]["extras"]["when_done"], "quit");
+}
+
+#[test]
+fn test_ac1_idman_sets_a_name_in_the_default_allowed_folder() {
+    let home = Home::new();
+    let output = home.idman(&["/d", "https://a.com/x.zip", "/f", "y.zip"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let page = home.fetch("/api/v1/downloads?limit=100");
+    assert_eq!(page["items"][0]["target"]["root"], "r1");
+    assert_eq!(page["items"][0]["target"]["folder"], "");
+    assert_eq!(page["items"][0]["target"]["name"], "y.zip");
+}
+
+#[test]
+fn test_ac1_idman_starts_the_main_queue() {
+    let home = Home::new();
+    let output = home.idman(&["/s"]);
+    assert_eq!(code(&output), 0, "{}", err(&output));
+    let seen = home.seen();
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("GET /api/v1/queues?")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|line| line.starts_with("PATCH /api/v1/queues/main?")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn test_ac2_idman_rejects_a_missing_default_root_without_adding() {
+    let home = Home::new();
+    let output =
+        home.idman_with_engine_flags(&["/d", "https://a.com/x.zip", "/f", "y.zip"], false, true);
+    assert_eq!(code(&output), 2, "{}", err(&output));
+    assert!(err(&output).contains("no default allowed folder"));
+    assert_eq!(home.fetch("/api/v1/downloads?limit=100")["total"], 0);
+}
+
+#[test]
+fn test_ac2_idman_reports_a_missing_main_queue_without_patching() {
+    let home = Home::new();
+    let output = home.idman_with_engine_flags(&["/s"], true, false);
+    assert_eq!(code(&output), 4, "{}", err(&output));
+    let seen = home.seen();
+    assert!(
+        !seen
+            .iter()
+            .any(|line| line.starts_with("PATCH /api/v1/queues/main?")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn test_ac2_idman_names_the_unsupported_switch_without_adding() {
+    let home = Home::new();
+    let output = home.idman(&["/d", "https://a.com/x.zip", "/h"]);
+    assert_eq!(code(&output), 2);
+    assert!(err(&output).contains("/h"), "{}", err(&output));
+    assert!(home.port().is_none(), "the engine was started for /h");
+}
+
+#[test]
+fn test_ac1_idman_rejects_a_folder_outside_allowed_roots_with_code_2() {
+    let home = Home::new();
+    let folder = home.path().parent().unwrap().join("outside");
+    let folder = folder.to_string_lossy().into_owned();
+    let output = home.idman(&["/d", "https://a.com/x.zip", "/p", &folder]);
+    assert_eq!(code(&output), 2, "{}", err(&output));
+    assert!(err(&output).contains("not inside an allowed folder"));
+    let page = home.fetch("/api/v1/downloads?limit=100");
+    assert_eq!(page["total"], 0);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 mod client;
 mod commands;
 mod completion;
+mod idm;
 mod output;
 
 use std::ffi::OsString;
@@ -32,6 +33,31 @@ fn add() -> Command {
                 .long("to")
                 .value_name("DIR")
                 .help("The folder for the file; it must be inside an allowed folder"),
+        )
+        .arg(
+            Arg::new("name")
+                .long("name")
+                .value_name("NAME")
+                .help("The name for the file"),
+        )
+        .arg(
+            Arg::new("no_questions")
+                .long("no-questions")
+                .action(ArgAction::SetTrue)
+                .help("Skip an existing file without asking"),
+        )
+        .arg(
+            Arg::new("paused")
+                .long("paused")
+                .action(ArgAction::SetTrue)
+                .help("Add the download paused"),
+        )
+        .arg(
+            Arg::new("when_done")
+                .long("when-done")
+                .value_name("ACTION")
+                .value_parser(["quit"])
+                .help("Quit the engine when this download is complete"),
         )
         .arg(
             Arg::new("connections")
@@ -183,12 +209,42 @@ fn explain(error: &clap::Error, out: &mut dyn Write, err: &mut dyn Write) -> u8 
 }
 
 fn main() -> ExitCode {
-    completion::hook(tree);
-    ExitCode::from(run(
-        std::env::args_os().collect(),
-        &mut io::stdout(),
-        &mut io::stderr(),
-    ))
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    if option_env!("CARGO_BIN_NAME") == Some("idman") {
+        ExitCode::from(run_idman(
+            std::env::args_os().skip(1).collect(),
+            &mut out,
+            &mut err,
+        ))
+    } else {
+        completion::hook(tree);
+        ExitCode::from(run(std::env::args_os().collect(), &mut out, &mut err))
+    }
+}
+
+/// Translates IDM switches, then sends each resulting argument list through the xdl parser.
+fn run_idman(args: Vec<OsString>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let words: Vec<String> = args
+        .iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    let commands = match idm::translate(&words) {
+        Ok(commands) => commands,
+        Err(idm::UnknownSwitch(switch)) => {
+            let _ = writeln!(err, "idman: unsupported switch {switch}");
+            return 2;
+        }
+    };
+    for command in commands {
+        let args = std::iter::once(OsString::from("xdl"))
+            .chain(command.into_iter().map(OsString::from))
+            .collect();
+        let code = run(args, out, err);
+        if code != 0 {
+            return code;
+        }
+    }
+    0
 }
 
 #[cfg(test)]
@@ -299,6 +355,30 @@ mod tests {
         let args = words(&["xdl", "completion", "bash"]);
         assert_eq!(run(args, &mut completion::Broken, &mut err), 1);
         assert_eq!(String::from_utf8(err).unwrap(), "xdl: broken pipe\n");
+    }
+
+    #[test]
+    fn test_ac2_idman_unknown_switch_is_named_and_exits_with_2() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_idman(
+            words(&["/d", "https://a.com/x.zip", "/h"]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 2);
+        assert_eq!(String::from_utf8(out).unwrap(), "");
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "idman: unsupported switch /h\n"
+        );
+    }
+
+    #[test]
+    fn test_ac1_idman_without_switches_does_nothing() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run_idman(Vec::new(), &mut out, &mut err), 0);
+        assert!(out.is_empty());
+        assert!(err.is_empty());
     }
 
     #[test]

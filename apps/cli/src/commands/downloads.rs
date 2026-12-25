@@ -43,6 +43,18 @@ struct Page {
 struct Root {
     id: String,
     path: String,
+    default: bool,
+}
+
+pub(super) struct Options {
+    pub(super) link: String,
+    pub(super) to: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) connections: Option<u16>,
+    pub(super) no_questions: bool,
+    pub(super) paused: bool,
+    pub(super) when_done: Option<String>,
+    pub(super) wait: bool,
 }
 
 pub(super) fn encoded(text: &str) -> String {
@@ -70,15 +82,32 @@ fn locate(roots: &[Root], wanted: &Path) -> Option<(String, String)> {
 }
 
 /// `--to DIR` as a `Target`: the allowed folder that holds it, else a usage error.
-async fn target(client: &Client, dir: &str) -> Result<Value, CliError> {
-    let wrong = || CliError::Usage(format!("--to {dir} is not inside an allowed folder"));
+async fn target(client: &Client, dir: Option<&str>, name: Option<&str>) -> Result<Value, CliError> {
+    let wrong = || {
+        dir.map_or_else(
+            || CliError::Usage("--name has no default allowed folder".into()),
+            |dir| CliError::Usage(format!("--to {dir} is not inside an allowed folder")),
+        )
+    };
     let roots: Vec<Root> = client
         .send(Method::GET, "/storage/roots", &[], None)
         .await?
         .read()?;
-    let wanted = std::path::absolute(dir).map_err(|_| wrong())?;
-    let (root, folder) = locate(&roots, &wanted).ok_or_else(wrong)?;
-    Ok(json!({"root": root, "folder": folder, "name": null}))
+    let (root, folder) = match dir {
+        Some(dir) => {
+            let wanted = std::path::absolute(dir).map_err(|_| wrong())?;
+            locate(&roots, &wanted).ok_or_else(wrong)?
+        }
+        None => (
+            roots
+                .iter()
+                .find(|root| root.default)
+                .map(|root| root.id.clone())
+                .ok_or_else(wrong)?,
+            String::new(),
+        ),
+    };
+    Ok(json!({"root": root, "folder": folder, "name": name}))
 }
 
 /// Writes the line of a download that is waited for over the line before it.
@@ -137,16 +166,25 @@ async fn follow(client: &Client, id: &str, err: &mut dyn Write) -> Result<(), Cl
 
 pub(super) async fn add(
     client: &Client,
-    (link, to, connections, wait): (String, Option<String>, Option<u16>, bool),
+    options: Options,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CliError> {
-    let mut body = json!({"url": link, "desired_state": "running"});
-    if let Some(dir) = to {
-        body["target"] = target(client, &dir).await?;
+    let mut body = json!({
+        "url": options.link,
+        "desired_state": if options.paused { "paused" } else { "running" }
+    });
+    if options.to.is_some() || options.name.is_some() {
+        body["target"] = target(client, options.to.as_deref(), options.name.as_deref()).await?;
     }
-    if let Some(count) = connections {
+    if let Some(count) = options.connections {
         body["plan"] = json!({"connections": count});
+    }
+    if options.no_questions {
+        body["on_duplicate"] = json!("skip");
+    }
+    if let Some(when_done) = options.when_done {
+        body["extras"] = json!({"when_done": when_done});
     }
     let key = [("Idempotency-Key", new_idempotency_key())];
     let item: Item = client
@@ -154,7 +192,7 @@ pub(super) async fn add(
         .await?
         .read()?;
     let _ = writeln!(out, "{}", item.id);
-    if wait {
+    if options.wait {
         return follow(client, &item.id, err).await;
     }
     Ok(())
@@ -263,6 +301,7 @@ mod tests {
         Root {
             id: id.into(),
             path: path.into(),
+            default: false,
         }
     }
 
