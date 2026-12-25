@@ -198,8 +198,7 @@ async fn input_that_is_not_a_capture_is_refused() {
         (json!({"link": 1}), "body"),
     ] {
         let answer = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
-        assert_eq!(code(&answer), (403, "capture.refused"), "{field}");
-        assert_eq!(answer.1["values"]["reason"], "link.invalid");
+        assert_eq!(code(&answer), (422, "link.invalid"), "{field}");
         assert_eq!(answer.1["values"]["field"], field);
     }
     assert_eq!(rows(&world).await, 0);
@@ -273,12 +272,12 @@ async fn a_finished_download_is_receiving() {
 }
 
 #[tokio::test]
-async fn an_unknown_capture_is_missing_and_is_dropped_already() {
+async fn an_unknown_capture_is_missing_for_get_and_for_delete() {
     let world = world().await;
     let answer = call(&world, Method::GET, "/captures/cap_nothing", None, None).await;
     assert_eq!(code(&answer), (404, "capture.missing"));
     let dropped = call(&world, Method::DELETE, "/captures/cap_nothing", None, None).await;
-    assert_eq!(dropped.0, 204);
+    assert_eq!(code(&dropped), (404, "capture.missing"));
 }
 
 #[tokio::test]

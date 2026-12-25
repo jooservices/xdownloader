@@ -134,13 +134,17 @@ pub async fn look(
     }
 }
 
-/// Drops a capture that has no data yet, and its download. An unknown id is dropped already.
+/// Drops a capture that has no data yet, and its download. `Ok(false)` for an unknown id.
 ///
 /// # Errors
 /// [`Dropped::Confirmed`] after the state receiving, or the error of the store.
-pub async fn drop_capture(pool: &Pool, downloads: &dyn Downloads, id: &str) -> Result<(), Dropped> {
+pub async fn drop_capture(
+    pool: &Pool,
+    downloads: &dyn Downloads,
+    id: &str,
+) -> Result<bool, Dropped> {
     let Some(capture) = look(pool, downloads, id).await? else {
-        return Ok(());
+        return Ok(false);
     };
     if capture.state == State::Receiving {
         return Err(Dropped::Confirmed);
@@ -153,7 +157,7 @@ pub async fn drop_capture(pool: &Pool, downloads: &dyn Downloads, id: &str) -> R
             .ok();
     }
     store::remove(pool, id).await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Why a capture was not dropped.

@@ -17,11 +17,8 @@ fn missing() -> Problem {
     Problem::new(StatusCode::NOT_FOUND, "capture.missing")
 }
 
-/// The API file knows one refusal for a click that is not taken: 403 with the reason.
 fn invalid(field: &str) -> Problem {
-    Problem::new(StatusCode::FORBIDDEN, "capture.refused")
-        .with("reason", "link.invalid")
-        .with("field", field)
+    Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid").with("field", field)
 }
 
 fn now() -> i64 {
@@ -61,6 +58,7 @@ impl From<Dropped> for Problem {
     responses(
         (status = 201, description = "Created", body = Capture),
         (status = 403, description = "capture.refused {reason}", body = Problem),
+        (status = 422, description = "link.invalid", body = Problem),
     )
 )]
 pub(crate) async fn post(
@@ -98,13 +96,13 @@ pub(crate) async fn get(
 }
 
 /// Drops a capture before its data is on the disk: the engine forgets it and the browser goes on.
-/// An unknown capture is dropped already.
 #[utoipa::path(
     delete,
     path = "/captures/{id}",
     params(("id" = String, Path)),
     responses(
         (status = 204, description = "Done"),
+        (status = 404, description = "capture.missing", body = Problem),
         (status = 409, description = "capture.confirmed", body = Problem),
     )
 )]
@@ -112,8 +110,10 @@ pub(crate) async fn delete(
     State(api): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
-    drop_capture(&api.pool, api.downloads.as_ref(), &id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    match drop_capture(&api.pool, api.downloads.as_ref(), &id).await? {
+        true => Ok(StatusCode::NO_CONTENT),
+        false => Err(missing()),
+    }
 }
 
 /// The routes of this part: a viewer reads, a member offers and drops.
