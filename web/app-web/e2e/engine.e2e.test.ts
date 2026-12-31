@@ -41,6 +41,14 @@ async function until<T>(what: string, read: () => Promise<T | undefined> | T | u
   throw new Error(`timeout: ${what}`);
 }
 
+async function stop(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const ended = new Promise((ok) => child.once("exit", ok));
+    child.kill();
+    await ended;
+  }
+}
+
 async function firstLine(child: ChildProcess): Promise<string> {
   let text = "";
   child.stdout?.on("data", (chunk: Buffer) => (text += chunk.toString()));
@@ -117,11 +125,9 @@ test("the page of the real engine has no console error, shows no lost connection
     expect(missing.filter((path) => !NOT_BUILT_YET.includes(path))).toEqual([]);
     await context.close();
   } finally {
-    engine.kill();
-    fake.kill();
-    second.kill();
-    big.kill();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(user, { recursive: true, force: true });
+    // A process that is still running holds its folder (Windows refuses to delete it), so each one is waited for.
+    await Promise.all([engine, fake, second, big].map(stop));
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    rmSync(user, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
