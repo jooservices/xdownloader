@@ -16,6 +16,7 @@ pub mod recover;
 mod schedule;
 pub mod settings;
 pub mod store;
+pub mod tidy;
 mod transfer;
 mod unready;
 mod web;
@@ -450,6 +451,12 @@ pub async fn serve(
     )
     .await?;
     let (challenges, resolutions) = http::capture_shared(&registry).await;
+    let tidy = Arc::new(xd_feature_library::Tidy::new(
+        pool.clone(),
+        files.clone(),
+        library_settings.clone(),
+    ));
+    tidy::kick(&tidy, &cx.downloads);
     let app = download_app(
         &registry,
         cx.files,
@@ -457,6 +464,7 @@ pub async fn serve(
         desk,
         supervisor,
         resolutions.clone(),
+        tidy,
     );
     let runner = checksum::after_runner(
         pool.clone(),
@@ -558,10 +566,12 @@ fn download_app(
     desk: http::Desk,
     supervisor: Arc<xd_core::supervisor::Supervisor>,
     resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
+    tidy: Arc<xd_feature_library::Tidy>,
 ) -> Arc<http::App> {
     let app = http::App::new(registry.clone(), files, folder, desk)
         .with_supervisor(supervisor)
-        .with_resolutions(resolutions);
+        .with_resolutions(resolutions)
+        .with_tidy(tidy);
     Arc::new(app)
 }
 

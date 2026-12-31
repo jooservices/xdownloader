@@ -112,8 +112,9 @@ impl Conditions {
             "size_from" => self.bound("size >= ?", text, true),
             "size_to" => self.bound("size <= ?", text, false),
             "added_within" => self.recent(text),
-            "duplicate" => self.duplicate(text),
-            "tag" | "kind" | "missing" => self.add("0", []),
+            "duplicate" => self.flag("library_duplicate", "", text),
+            "missing" => self.flag("library_presence", " AND presence = 'gone'", text),
+            "tag" | "kind" => self.add("0", []),
             _ => self.add("0", []),
         }
     }
@@ -139,17 +140,15 @@ impl Conditions {
         }
     }
 
-    fn duplicate(&mut self, text: &str) {
+    /// `true` wants a row in `table` (with `extra` true) for the download, `false` wants none.
+    fn flag(&mut self, table: &str, extra: &str, text: &str) {
+        let found = format!("SELECT 1 FROM {table} WHERE download_id = core_download.id{extra}");
         let clause = match text {
-            "true" => {
-                "EXISTS (SELECT 1 FROM library_duplicate WHERE download_id = core_download.id)"
-            }
-            "false" => {
-                "NOT EXISTS (SELECT 1 FROM library_duplicate WHERE download_id = core_download.id)"
-            }
-            _ => "0",
+            "true" => format!("EXISTS ({found})"),
+            "false" => format!("NOT EXISTS ({found})"),
+            _ => "0".to_owned(),
         };
-        self.add(clause, []);
+        self.add(&clause, []);
     }
 
     fn of(query: &Query) -> Self {

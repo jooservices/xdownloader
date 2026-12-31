@@ -846,7 +846,7 @@ async fn filters_without_a_module_and_bad_values_are_refused() {
 async fn known_filters_are_passed_to_the_query() {
     let rig = rig().await;
     let answer = rig
-        .get("/api/v1/downloads?filter=site:a.com,state:running,queue:q,group:g,size_from:2,size_to:9,added_within:7d,duplicate:true")
+        .get("/api/v1/downloads?filter=site:a.com,state:running,queue:q,group:g,size_from:2,size_to:9,added_within:7d,duplicate:true,missing:true")
         .await;
     assert_eq!(answer.status, 200, "{}", answer.body);
     let query = rig.fake.last_query();
@@ -861,6 +861,7 @@ async fn known_filters_are_passed_to_the_query() {
             ("size_to".into(), "9".into()),
             ("added_within".into(), "604800".into()),
             ("duplicate".into(), "true".into()),
+            ("missing".into(), "true".into()),
         ]
     );
 }
@@ -877,7 +878,7 @@ async fn an_unknown_filter_field_is_refused_by_its_name() {
 #[tokio::test]
 async fn filters_without_backing_data_are_refused_by_name() {
     let rig = rig().await;
-    for field in ["tag:x", "kind:video", "missing:true", "meaning:video"] {
+    for field in ["tag:x", "kind:video", "meaning:video"] {
         let answer = rig.get(&format!("/api/v1/downloads?filter={field}")).await;
         let values = answer.problem(422, "filter.invalid");
         assert_eq!(values["name"], field.split(':').next().unwrap());
@@ -1036,4 +1037,32 @@ async fn a_pattern_past_the_limit_adds_nothing() {
     let values = answer.problem(422, "batch.too_many");
     assert_eq!(values["limit"], "10000");
     assert!(rig.fake.all.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ac1_a_file_that_is_gone_is_shown_as_gone_and_a_new_one_as_here() {
+    let rig = rig().await;
+    let gone = rig.fake.seed("/gone.bin", 1);
+    let here = rig.fake.seed("/here.bin", 1);
+    xd_feature_library::prepare(&rig.state.pool).await.unwrap();
+    rig.state
+        .pool
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO library_presence(download_id, presence, finished_at) \
+                 VALUES ('dl_00000000000000000000000001', 'gone', 1700000000000)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let one = rig.get(&format!("{DOWNLOADS}/{gone}")).await;
+    assert_eq!(one.body["presence"], "gone");
+    assert_eq!(one.body["finished_at"], "2023-11-14T22:13:20.000Z");
+    let other = rig.get(&format!("{DOWNLOADS}/{here}")).await;
+    assert_eq!(other.body["presence"], "here");
+    assert_eq!(other.body["finished_at"], Value::Null);
+    let page = rig.get(DOWNLOADS).await;
+    assert_eq!(page.body["items"][0]["presence"], "gone");
 }

@@ -11,7 +11,7 @@ use utoipa::IntoParams;
 use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag};
 use xd_core::control::{ControlError, Downloads, New, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
-use xd_feature_library::{result_of, save_text, text_of};
+use xd_feature_library::{presence_of, result_of, save_text, text_of};
 
 use super::convert::{check_names, download};
 use super::filter::{ListQuery, core_limit};
@@ -24,7 +24,8 @@ use super::{App, DEFAULT_ROOT, PREFIX};
 async fn render(api: &ApiState, snapshot: &Snapshot) -> Result<Download, Problem> {
     let text = text_of(&api.pool, &snapshot.id).await?;
     let step = result_of(&api.pool, &snapshot.id).await?;
-    Ok(download(snapshot, text, step))
+    let seen = presence_of(&api.pool, &snapshot.id).await?;
+    Ok(download(snapshot, text, step, seen))
 }
 
 async fn shown(
@@ -85,9 +86,11 @@ async fn total(downloads: &dyn Downloads, query: &Asked, page: &Page) -> u64 {
 )]
 pub(super) async fn list(
     State(api): State<ApiState>,
+    Extension(app): Extension<Arc<App>>,
     Query(params): Query<ListQuery>,
 ) -> Result<Json<DownloadPage>, Problem> {
     let query = params.query()?;
+    app.tidy_if_due(&api.downloads);
     let page = api.downloads.list(query.clone()).await;
     let total = total(api.downloads.as_ref(), &query, &page).await;
     let mut items = Vec::with_capacity(page.items.len());

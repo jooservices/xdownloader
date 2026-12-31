@@ -20,3 +20,4 @@ mod start_code;
 mod status;
 mod summary;
 mod tags;
+mod tidy;

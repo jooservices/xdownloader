@@ -112,6 +112,7 @@ pub struct App {
     channels: Channels,
     undo: Kept<operations::Undone>,
     resolutions: Option<Arc<Resolutions>>,
+    tidy: Option<Arc<xd_feature_library::Tidy>>,
 }
 
 impl App {
@@ -133,6 +134,7 @@ impl App {
             channels: Channels::default(),
             undo: Kept::new(operations::UNDO_LIFE),
             resolutions: None,
+            tidy: None,
         }
     }
 
@@ -141,6 +143,20 @@ impl App {
     pub fn with_resolutions(mut self, resolutions: Arc<Resolutions>) -> Self {
         self.resolutions = Some(resolutions);
         self
+    }
+
+    /// Connects the check of the finished files; a list that is read starts it when it is due.
+    #[must_use]
+    pub fn with_tidy(mut self, tidy: Arc<xd_feature_library::Tidy>) -> Self {
+        self.tidy = Some(tidy);
+        self
+    }
+
+    /// Starts the check of the finished files in the background when it is due.
+    fn tidy_if_due(&self, downloads: &Arc<dyn xd_core::control::Downloads>) {
+        if let Some(tidy) = &self.tidy {
+            crate::tidy::kick(tidy, downloads);
+        }
     }
 
     /// Gives `link` (a download added from a resolution) the page and the headers of the
