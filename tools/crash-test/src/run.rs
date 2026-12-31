@@ -100,7 +100,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn check(job: &Job, dir: &Path) -> Result<(), String> {
-    let path = dir.join("user").join("Downloads").join(NAME);
+    // A file of an unknown type is sorted into the category "Khác".
+    let path = dir.join("user").join("Downloads").join("Khác").join(NAME);
     let found = sha256_of(&path)?;
     if found == job.source.sha256 {
         return Ok(());
