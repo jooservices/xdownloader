@@ -282,7 +282,7 @@ async fn many(pool: &Pool, n: u32) {
              \"headers\":[],\"body\":null,\"credential\":null,\"from_page\":false,\"options\":{{}}}}', \
              'running', 'queued', NULL, NULL, 0, 1000, NULL, 0, \
              '{{\"connections\":null,\"bytes_per_sec\":null,\"queue\":null,\"priority\":0}}', \
-             NULL, 1, i * 1000 FROM n"
+             NULL, 1, i * 1000, 'https://example.com/f' FROM n"
         ),
     )
     .await;
@@ -531,5 +531,55 @@ async fn opening_twice_keeps_the_data_and_the_tables_belong_to_the_core() {
         )
         .await,
         1
+    );
+}
+
+#[tokio::test]
+async fn normal_link_is_stored_indexed_and_backfilled_ac3() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("engine.db");
+    let (pool, store) = store_on(&path).await;
+
+    let mut older = download(1, 10);
+    older.request.link = "http://A.example:80/x#first".into();
+    let mut newer = download(2, 20);
+    newer.request.link = "HTTP://a.example/x".into();
+    store.save(&older, None, None).await.expect("save older");
+    store.save(&newer, None, None).await.expect("save newer");
+
+    assert_eq!(
+        store.duplicate_of("http://a.example/x").await.unwrap(),
+        Some(id(2))
+    );
+    assert_eq!(store.duplicate_of("").await.unwrap(), None);
+    assert_eq!(
+        store.duplicate_of("http://other.example/x").await.unwrap(),
+        None
+    );
+
+    let plan: String = pool
+        .read(|c| {
+            Ok(c.query_row(
+                "EXPLAIN QUERY PLAN SELECT id FROM core_download WHERE normal_link = ?1 \
+                 ORDER BY added_at DESC, id DESC LIMIT 1",
+                ["http://a.example/x"],
+                |r| r.get::<_, String>(3),
+            )?)
+        })
+        .await
+        .expect("plan");
+    assert!(
+        plan.contains("core_download_normal_link"),
+        "expected index usage, got: {plan}"
+    );
+
+    // Clearing normal_link simulates rows written before migration v4; reopen backfills them.
+    run(&pool, "UPDATE core_download SET normal_link = ''").await;
+    drop(store);
+    drop(pool);
+    let (_, reopened) = store_on(&path).await;
+    assert_eq!(
+        reopened.duplicate_of("http://a.example/x").await.unwrap(),
+        Some(id(2))
     );
 }

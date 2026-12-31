@@ -17,7 +17,7 @@ use xd_test_kit::store_suite::{DownloadStore, StoreError};
 use super::page::{Key, build, place_key, token};
 use super::row::{COLUMNS, Raw, mark_of, mark_text, state_of};
 
-const MIGRATIONS: [Migration; 3] = [
+const MIGRATIONS: [Migration; 4] = [
     Migration {
         module: "core",
         version: 1,
@@ -32,6 +32,11 @@ const MIGRATIONS: [Migration; 3] = [
         module: "core",
         version: 3,
         sql: include_str!("queues.sql"),
+    },
+    Migration {
+        module: "core",
+        version: 4,
+        sql: include_str!("normal_link.sql"),
     },
 ];
 
@@ -78,6 +83,7 @@ impl SqliteDownloads {
         migrate(&pool, "core", &MIGRATIONS).await?;
         xd_feature_library::prepare(&pool).await?;
         rebuild_search(&pool).await?;
+        rebuild_normal_links(&pool).await?;
         Ok(Self(pool))
     }
 
@@ -125,6 +131,7 @@ impl SqliteDownloads {
     {
         let row = Raw::of(s);
         let id = s.id.clone();
+        let normal_link = xd_core::dedupe::normal(&s.request.link);
         let folded = xd_feature_library::fold(&format!("{} {}", s.name, s.request.site()));
         let mark = mark.map(mark_text);
         let events = events.to_vec();
@@ -140,10 +147,10 @@ impl SqliteDownloads {
                 let previous = before.as_deref().map(state_of).transpose()?;
                 tx.execute(
                     &format!(
-                        "INSERT OR REPLACE INTO core_download({COLUMNS}) VALUES ({})",
+                        "INSERT OR REPLACE INTO core_download({COLUMNS}, normal_link) VALUES ({})",
                         marks()
                     ),
-                    row.values(),
+                    row.values(normal_link),
                 )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO library_search(download_id, folded) VALUES (?1, ?2)",
@@ -350,6 +357,56 @@ impl SqliteDownloads {
             .await?;
         text.as_deref().map(mark_of).transpose()
     }
+
+    /// Id of the newest stored download whose normalised link matches `link`.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub async fn duplicate_of(&self, link: &str) -> Result<Option<String>, Error> {
+        let normal = xd_core::dedupe::normal(link);
+        if normal.is_empty() {
+            return Ok(None);
+        }
+        self.0
+            .read(move |c| {
+                c.query_row(
+                    "SELECT id FROM core_download WHERE normal_link = ?1 \
+                     ORDER BY added_at DESC, id DESC LIMIT 1",
+                    params![normal],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(Error::from)
+            })
+            .await
+    }
+}
+
+async fn rebuild_normal_links(pool: &Pool) -> Result<(), Error> {
+    let rows = pool
+        .read(|db| {
+            let mut statement = db.prepare(
+                "SELECT id, COALESCE(json_extract(request_json, '$.link'), '') \
+                 FROM core_download WHERE normal_link = ''",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Error::from)
+        })
+        .await?;
+    pool.write(move |tx| {
+        for (id, link) in rows {
+            let normal = xd_core::dedupe::normal(&link);
+            tx.execute(
+                "UPDATE core_download SET normal_link = ?1 WHERE id = ?2",
+                params![normal, id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn rebuild_search(pool: &Pool) -> Result<(), Error> {
@@ -381,7 +438,7 @@ async fn rebuild_search(pool: &Pool) -> Result<(), Error> {
 }
 
 fn marks() -> String {
-    vec!["?"; 20].join(", ")
+    vec!["?"; 21].join(", ")
 }
 
 fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {
