@@ -1,4 +1,5 @@
 {
+  "V02": { "path": "/downloads/palette", "ready": ".palette-row" },
   "V08": { "path": "/setup" },
   "V10": { "path": "/sign-in" },
   "V13": { "path": "/downloads" },

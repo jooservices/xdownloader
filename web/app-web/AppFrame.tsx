@@ -8,6 +8,7 @@ import { useEffect, useState, type JSX } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { addressOf, placeOf, visiblePages } from "./frame-model.ts";
 import { pages } from "./pages.ts";
+import { PALETTE } from "./PaletteRoute.tsx";
 import { PhoneFrame } from "./PhoneFrame.tsx";
 import "./AppFrame.css";
 
@@ -51,6 +52,20 @@ function useEscape(on: boolean, close: () => void): void {
   }, [on, close]);
 }
 
+/** Ctrl+K (Command+K on a Mac) opens the command palette from every page. */
+function usePaletteKey(open: () => void): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        open();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+}
+
 function Bar(p: { lost: boolean; busy: boolean }): JSX.Element {
   const t = useText();
   const navigate = useNavigate();
@@ -90,6 +105,8 @@ export function AppFrame(): JSX.Element {
   const mode: Mode = preferences?.mode ?? "simple";
   const close = () => setMenu(false);
   useEscape(menu, close);
+  const palette = here.pathname === PALETTE;
+  usePaletteKey(() => !palette && navigate(PALETTE));
   const go = (place: Place) => {
     close();
     navigate(addressOf(place, pages));

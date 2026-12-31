@@ -35,6 +35,14 @@ test("the first read asks for the newest first, 100 rows, with no cursor and no 
   expect(list.at(3)).toBeUndefined();
 });
 
+test("a limit of the query replaces the page size", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(0, 1, 1));
+  createListing({ q: "", filter: "", sort: "-added", limit: 8 }).need(0);
+  await settled();
+  expect(new URLSearchParams(reads(engine)[0]?.query).get("limit")).toBe("8");
+});
+
 test("q and filter are sent along when they are not empty", async () => {
   const engine = startEngine();
   engine.listing(() => page(0, 1, 1));
@@ -170,6 +178,14 @@ test("the hook reads the first page and reads again when the query changes", asy
   view.rerender(<Probe query={{ ...ALL, q: "x" }} />);
   await waitFor(() => expect(screen.getByTestId("out").textContent).toContain("ready:1:d7"));
   expect(reads(engine)).toHaveLength(2);
+});
+
+test("the hook passes the limit of the query on to the read", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(0, 1, 1));
+  render(<Probe query={{ ...ALL, limit: 8 }} />);
+  await waitFor(() => expect(reads(engine)).toHaveLength(1));
+  expect(new URLSearchParams(reads(engine)[0]?.query).get("limit")).toBe("8");
 });
 
 test("the hook reads again once the engine is back after it was away", async () => {

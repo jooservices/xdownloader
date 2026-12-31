@@ -4,7 +4,7 @@ import { getClient } from "./events.ts";
 import { useConnection } from "./hooks.ts";
 import { store, type Download } from "./store.ts";
 
-export type ListQuery = { q: string; filter: string; sort: string };
+export type ListQuery = { q: string; filter: string; sort: string; limit?: number };
 export type Listing = { status: "loading" | "ready" | "failed"; total: number; code: string; version: number };
 export type DownloadList = Listing & {
   at(index: number): Download | undefined;
@@ -63,7 +63,7 @@ export function createListing(query: ListQuery) {
     asked.add(start);
     const place = cursor === undefined ? (start > 0 ? { skip: String(start) } : {}) : { cursor };
     try {
-      const reply = await api.GET("/downloads", { params: { query: { ...wanted(query), limit: PAGE, ...place } }, fetch: viaGlobal });
+      const reply = await api.GET("/downloads", { params: { query: { ...wanted(query), limit: query.limit ?? PAGE, ...place } }, fetch: viaGlobal });
       if (reply.data === undefined) {
         asked.delete(start);
         publish({ status: "failed", code: "answer.empty" });
@@ -100,9 +100,9 @@ export function createListing(query: ListQuery) {
 
 // The list of downloads for the view: reads when the query changes and again when the engine is back.
 export function useDownloadList(query: ListQuery): DownloadList {
-  const { q, filter, sort } = query;
+  const { q, filter, sort, limit } = query;
   const [epoch, setEpoch] = useState(0);
-  const listing = useMemo(() => createListing({ q, filter, sort }), [q, filter, sort, epoch]);
+  const listing = useMemo(() => createListing({ q, filter, sort, ...(limit === undefined ? {} : { limit }) }), [q, filter, sort, limit, epoch]);
   const seen = useSyncExternalStore(listing.watch, listing.snapshot);
   const open = useConnection().state === "open";
   const wasOff = useRef(false);
