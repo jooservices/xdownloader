@@ -1,4 +1,5 @@
 import { languageOf, schemeOf } from "../capture/notice.ts";
+import { relayVerify } from "../capture/relay.ts";
 import { startCaught, type NoticeEnv } from "./caught.content.tsx";
 
 function pageEnv(): NoticeEnv {
@@ -20,4 +21,9 @@ function boot(): void {
   }
 }
 
+function relay(): void {
+  relayVerify({ page: window, send: (message) => void chrome.runtime.sendMessage(message) });
+}
+
+relay();
 boot();

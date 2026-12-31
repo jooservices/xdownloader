@@ -2,14 +2,14 @@ import { ActionIcon, Menu } from "@mantine/core";
 import {
   IconArrowsMove, IconCopy, IconDeviceDesktopDown, IconDots, IconExternalLink, IconFileText, IconFlame,
   IconFolderOpen, IconInfoCircle, IconPlayerPause, IconPlayerPlay, IconRefresh, IconSend, IconSettings,
-  IconStack2, IconTrash,
+  IconShieldCheck, IconStack2, IconTrash,
 } from "@tabler/icons-react";
 import { useState, type JSX, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { actionsFor } from "@xdownloader/blocks/RowMenu.tsx";
 import type { RowAction } from "@xdownloader/blocks/types.ts";
 import {
-  useCapabilities, useChange, useConnection, useQueues, useRowActions,
+  askToVerify, useCapabilities, useChange, useConnection, useQueues, useRowActions,
   type Download, type DownloadChange, type Outcome,
 } from "@xdownloader/data";
 import { useText } from "@xdownloader/design/i18n";
@@ -37,6 +37,7 @@ const ICONS: Record<Exclude<RowAction, "queue">, ReactNode> = {
   move: <IconArrowsMove size={SIZE} />,
   send: <IconSend size={SIZE} />,
   remove: <IconTrash size={SIZE} />,
+  verify: <IconShieldCheck size={SIZE} />,
 };
 
 async function copy(text: string): Promise<Outcome> {
@@ -70,6 +71,7 @@ export function DownloadMenu(p: { item: Download; open?: boolean; onAsk?(kind: A
   const send = useChange(p.item.id);
   const off = useConnection().state !== "open";
   const [problem, setProblem] = useState<string>();
+  const [noExtension, setNoExtension] = useState(false);
   const patch = async (change: DownloadChange) => outcomeOf(await send(change));
   const ask = (kind: Ask): Run => (item) => void p.onAsk?.(kind, item);
   const RUNS: Record<Exclude<RowAction, "queue">, Run> = {
@@ -87,6 +89,11 @@ export function DownloadMenu(p: { item: Download; open?: boolean; onAsk?(kind: A
     move: ask("move"),
     send: ask("send"),
     remove: ask("remove"),
+    verify: async (i) => {
+      const asked = await askToVerify(i.id);
+      setNoExtension(asked === "no_extension");
+      return DONE;
+    },
   };
   async function run(start: () => Promise<Outcome> | void) {
     setProblem(undefined);
@@ -140,6 +147,7 @@ export function DownloadMenu(p: { item: Download; open?: boolean; onAsk?(kind: A
         </Menu.Dropdown>
       </Menu>
       {off && <Lost />}
+      {noExtension && <p role="status">{`${t("verify.no_extension_title")}. ${t("verify.no_extension_text")}`}</p>}
       {problem !== undefined && <p role="alert">{problem}</p>}
     </>
   );

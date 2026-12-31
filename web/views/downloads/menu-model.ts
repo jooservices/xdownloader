@@ -3,7 +3,7 @@ import type { Outcome, Saved } from "@xdownloader/data";
 
 // The order of the picture: this file, then the download, then the queues, then remove.
 export const GROUPS: RowAction[][] = [
-  ["open", "open_folder", "download_here", "details", "urgent", "settings", "pause", "resume"],
+  ["verify", "open", "open_folder", "download_here", "details", "urgent", "settings", "pause", "resume"],
   ["copy_link", "open_page", "again", "move", "send"],
   ["queue"],
   ["remove"],

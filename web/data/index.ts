@@ -1,6 +1,8 @@
 export { UNREACHABLE, WAIT_MS, useAdd, useOpenExisting, useProbe, useQueues, useRoots } from "./add.ts";
 export type { Added, NewDownload, Opened, Probe, Probing } from "./add.ts";
 export { useRowActions } from "./actions.ts";
+export { askToVerify } from "./verify.ts";
+export type { Asked } from "./verify.ts";
 export { allGoing, removeFiles, runOperation, undoOperation } from "./operations.ts";
 export type { Item, Keep, Ran, Scope } from "./operations.ts";
 export type { Outcome, RowActions } from "./actions.ts";

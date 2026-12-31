@@ -305,3 +305,30 @@ test("the address of an unknown download shows nothing", async () => {
   expect(screen.queryByRole("menu")).toBeNull();
   expect(screen.queryByRole("button", { name: /Thao tác khác/ })).toBeNull();
 });
+
+test("AC1 a download held for a human check has 'Mở để xác minh' first in its menu", async () => {
+  await opened(make({ state: "held", hold: { code: "source.human_check", values: {} } }));
+  expect(words()[0]).toBe("Mở để xác minh");
+});
+
+test("AC2 with no extension the item tells the user to install or open it", async () => {
+  const user = await opened(make({ state: "held", hold: { code: "source.human_check", values: {} } }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mở để xác minh" }));
+  expect((await screen.findByRole("status", {}, { timeout: 4000 })).textContent).toContain("Hãy cài hoặc mở tiện ích");
+});
+
+test("with the extension connected the item shows no notice", async () => {
+  const hear = (event: MessageEvent) => {
+    const row = event.data as { channel?: string; downloadId?: string };
+    if (row.channel === "xdownloader-page") {
+      const data = { channel: "xdownloader-extension", type: "verify-human-check", downloadId: row.downloadId };
+      window.dispatchEvent(new MessageEvent("message", { data, source: window }));
+    }
+  };
+  window.addEventListener("message", hear);
+  const user = await opened(make({ state: "held", hold: { code: "source.human_check", values: {} } }));
+  await user.click(await screen.findByRole("menuitem", { name: "Mở để xác minh" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(screen.queryByRole("status")).toBeNull();
+  window.removeEventListener("message", hear);
+});

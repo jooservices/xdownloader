@@ -2,7 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Glyph } from "@xdownloader/blocks/Glyph.tsx";
 import { ListRow } from "@xdownloader/blocks/ListRow.tsx";
 import type { Fix, ListActions, ListMode } from "@xdownloader/blocks/types.ts";
-import { allGoing, runOperation, useChanges, useConnection, useDownload, useDownloadList, usePreferences, useProgress, type Download, type DownloadList as Page, type Ran, type Scope } from "@xdownloader/data";
+import { allGoing, askToVerify, runOperation, useChanges, useConnection, useDownload, useDownloadList, usePreferences, useProgress, type Download, type DownloadList as Page, type Ran, type Scope } from "@xdownloader/data";
 import { useLanguage, useText, type SpeedUnit } from "@xdownloader/design/i18n";
 import { Message } from "@xdownloader/design/Message";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type JSX, type KeyboardEvent, type RefObject } from "react";
@@ -87,7 +87,7 @@ function Head(p: { fields: Field[]; sort: string; all: boolean | "some"; picker:
   );
 }
 
-function useActions(list: Page, say: (code: string) => void, pick: (id: string, range: boolean) => void): ListActions {
+function useActions(list: Page, say: (code: string) => void, noExtension: (on: boolean) => void, pick: (id: string, range: boolean) => void): ListActions {
   const navigate = useNavigate();
   const change = useChanges();
   return useMemo(() => {
@@ -97,6 +97,7 @@ function useActions(list: Page, say: (code: string) => void, pick: (id: string, 
       relink: (id) => void navigate(`${LIST}/${id}/settings`),
       choose_folder: (id) => void navigate(`${LIST}/${id}/settings`),
       approve: (id) => save(id, "running"),
+      verify: (id) => void askToVerify(id).then((asked) => noExtension(asked === "no_extension")),
     };
     return {
       toggle: pick,
@@ -106,7 +107,7 @@ function useActions(list: Page, say: (code: string) => void, pick: (id: string, 
       saveHere: (id) => window.open(`/api/v1/downloads/${id}/content`, "_self"),
       menu: (id) => void navigate(`${LIST}/${id}/menu`),
     };
-  }, [navigate, change, say, pick, list]);
+  }, [navigate, change, say, noExtension, pick, list]);
 }
 
 function useWindow(list: Page, box: RefObject<HTMLDivElement | null>, narrow: boolean) {
@@ -184,13 +185,13 @@ function Foot(p: { total: number; chosen: Selection }) {
   return <footer className="list-foot num" aria-live="polite">{text}</footer>;
 }
 
-function Grid(p: { list: Page; mode: ListMode; layout: Layout; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void; onColumns(): void }) {
+function Grid(p: { list: Page; mode: ListMode; layout: Layout; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
   const box = useRef<HTMLDivElement>(null);
   const { list } = p;
   const chosen = useSelection(list, p.byFilter);
   const { selection } = chosen;
   const t = useText();
-  const act = useActions(list, p.say, chosen.click);
+  const act = useActions(list, p.say, p.noExtension, chosen.click);
   const { rows, items, head } = useWindow(list, box, p.narrow);
   const commands = useCommands(list, chosen, p.filter, p.say);
   const at = list.indexOf(selection.cursor ?? "");
@@ -238,12 +239,12 @@ function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void, c
   return undefined;
 }
 
-function Body(p: { list: Page; mode: ListMode; layout: Layout; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void; onColumns(): void }) {
+function Body(p: { list: Page; mode: ListMode; layout: Layout; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
   const instead = insteadOf(p.list, useConnection(), p.filtered, p.add, p.clear);
   if (instead !== undefined) {
     return <div className="list-state">{instead}</div>;
   }
-  return <Grid list={p.list} mode={p.mode} layout={p.layout} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} onColumns={p.onColumns} />;
+  return <Grid list={p.list} mode={p.mode} layout={p.layout} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} noExtension={p.noExtension} onColumns={p.onColumns} />;
 }
 
 /** V13: the downloads, 100 to a page, only the rows in view in the page. */
@@ -255,6 +256,7 @@ export function DownloadList(): JSX.Element {
   const filter = params.get("filter") ?? "";
   const [sort, setSort] = useState(DEFAULT_SORT);
   const [failed, setFailed] = useState<string>();
+  const [missing, setMissing] = useState(false);
   const list = useDownloadList({ q, filter, sort });
   const narrow = useNarrow();
   const { preferences } = usePreferences();
@@ -273,7 +275,12 @@ export function DownloadList(): JSX.Element {
           {t("list.change_failed", { code: failed })}
         </Message>
       )}
-      <Body list={list} mode={mode} layout={layout} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} onColumns={() => setPicker(true)} />
+      {missing && (
+        <Message icon={<Glyph name="warn" size={28} />} title={t("verify.no_extension_title")}>
+          {t("verify.no_extension_text")}
+        </Message>
+      )}
+      <Body list={list} mode={mode} layout={layout} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} noExtension={setMissing} onColumns={() => setPicker(true)} />
       {picker && <ColumnDialog onClose={() => setPicker(false)} />}
     </div>
   );

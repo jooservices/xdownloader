@@ -16,9 +16,10 @@ function completedActions(can: string[]): RowAction[] {
 }
 
 /** The actions of the menu of one download, in the order they are shown. */
-export function actionsFor(d: Pick<Download, "state" | "page_url">, can: string[]): RowAction[] {
+export function actionsFor(d: Pick<Download, "state" | "page_url"> & { hold?: Download["hold"] }, can: string[]): RowAction[] {
   const own = d.state === "completed" ? completedActions(can) : BY_STATE[d.state];
   return [
+    ...(d.hold?.code === "source.human_check" ? (["verify"] as const) : []),
     ...own,
     ...(can.includes("fleet.move") ? (["send"] as const) : []),
     ...(d.page_url === null ? [] : (["open_page"] as const)),
