@@ -1,0 +1,14 @@
+.filter-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 14px; }
+.filter-cols > * { min-width: 0; }
+.filter-delete { margin-right: auto; }
+.filter-panel .mantine-TagsInput-inputField:focus { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+@media (min-width: 761px) {
+  .filter-panel .setting { grid-template-columns: minmax(0, 1fr) auto; }
+  .filter-panel .setting-control { justify-self: end; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .filter-panel .mantine-Button-root, .filter-sheet .mantine-Button-root, .mantine-Modal-close { min-height: 44px; min-width: 44px; }
+  .filter-panel .mantine-Input-input, .filter-sheet .mantine-Input-input { min-height: 44px; }
+  .filter-panel .mantine-TagsInput-inputField { min-height: 44px; }
+  .filter-panel .mantine-Switch-body, .filter-sheet .mantine-Switch-body { min-height: 44px; min-width: 44px; justify-content: flex-end; align-items: center; }
+}

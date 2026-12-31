@@ -4,7 +4,7 @@ import type { components } from "../api-client/schema.ts";
 import { subscribe } from "./events.ts";
 import { moduleTarget, useSetting } from "./engine-settings.ts";
 import { useConnection } from "./hooks.ts";
-import { useList } from "./lists.ts";
+import { watchSavedFilters } from "./filters.ts";
 import { useModules } from "./modules.ts";
 import type { Saved } from "./store.ts";
 
@@ -98,8 +98,25 @@ async function readSavedFilters(): Promise<SavedFilter[]> {
   return (await api.GET("/saved-filters", { fetch: viaGlobal })).data ?? [];
 }
 
-/** Named filters; empty while the engine has no such route (XDWL-215 builds it later). */
-export const useSavedFilters = (): SavedFilter[] => useList(readSavedFilters);
+/** Named filters; empty while the engine has no such route. Reloads when any view changes them. */
+export function useSavedFilters(): SavedFilter[] {
+  const [items, setItems] = useState<SavedFilter[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      void readSavedFilters().then(
+        (list) => alive && setItems(list),
+        () => undefined,
+      );
+    load();
+    const stop = watchSavedFilters(load);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+  return items;
+}
 
 function failed(error: unknown): Saved {
   return error instanceof ProblemError ? { kind: "failed", code: error.code } : { kind: "failed", code: "engine.unreachable" };

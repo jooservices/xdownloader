@@ -240,7 +240,7 @@ function Grid(p: { list: Page; mode: ListMode; narrow: boolean; sort: string; fi
 type Link = ReturnType<typeof useConnection>;
 
 // What shows instead of the rows: the engine is away, the list cannot be read, is being read, or has no row.
-function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void): JSX.Element | undefined {
+function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void, clear: () => void): JSX.Element | undefined {
   if (link.state !== "open") {
     return <Offline retry={link.retry} />;
   }
@@ -251,13 +251,13 @@ function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void): 
     return <Ghosts />;
   }
   if (list.total === 0) {
-    return filtered ? <NoMatch /> : <Empty add={add} />;
+    return filtered ? <NoMatch clear={clear} /> : <Empty add={add} />;
   }
   return undefined;
 }
 
-function Body(p: { list: Page; mode: ListMode; filtered: boolean; filter: string; byFilter: boolean; add(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
-  const instead = insteadOf(p.list, useConnection(), p.filtered, p.add);
+function Body(p: { list: Page; mode: ListMode; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
+  const instead = insteadOf(p.list, useConnection(), p.filtered, p.add, p.clear);
   if (instead !== undefined) {
     return <div className="list-state">{instead}</div>;
   }
@@ -284,7 +284,7 @@ export function DownloadList(): JSX.Element {
           {t("list.change_failed", { code: failed })}
         </Message>
       )}
-      <Body list={list} mode={mode} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} />
+      <Body list={list} mode={mode} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} />
     </div>
   );
 }
