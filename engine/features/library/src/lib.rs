@@ -25,7 +25,8 @@ pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
 pub use http::{
     DesiredState, Group, Local, Preferences, Remotes, Storage, categories_routes, groups_routes,
-    preferences_routes, progress, routes, saved_filter_routes, storage_routes, tags_routes,
+    open_group, preferences_routes, progress, routes, saved_filter_routes, storage_routes,
+    tags_routes,
 };
 pub use store::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 

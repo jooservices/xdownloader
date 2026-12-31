@@ -812,6 +812,41 @@ fn it_shows_a_download_and_its_parts() {
 }
 
 #[test]
+fn it_renames_finished_files_and_puts_the_names_back() {
+    let home = Home::new();
+    let output = home.xdl(&["rename", "--dry-run", "clip-{n}", "d1", "d2"]);
+    assert_eq!(
+        (code(&output), out(&output).as_str()),
+        (
+            0,
+            "old-0.bin -> new-0.bin\nold-1.bin -> new-1.bin\nop_RENAME\n"
+        ),
+        "{}",
+        err(&output)
+    );
+    assert!(
+        home.seen()
+            .iter()
+            .any(|line| line.starts_with("POST /api/v1/operations?"))
+    );
+    let undone = home.xdl(&["rename", "--undo", "op_RENAME"]);
+    assert_eq!(
+        (code(&undone), out(&undone).as_str()),
+        (
+            0,
+            "old-0.bin -> new-0.bin\nold-1.bin -> new-1.bin\nop_UNDO\n"
+        ),
+        "{}",
+        err(&undone)
+    );
+    assert!(
+        home.seen()
+            .iter()
+            .any(|line| line.starts_with("POST /api/v1/operations/op%5FRENAME/reversals?"))
+    );
+}
+
+#[test]
 fn it_opens_the_file_or_the_folder() {
     let home = Home::new();
     for (words, seen) in [

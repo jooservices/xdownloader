@@ -280,7 +280,7 @@ pub struct ProbeIn {
 }
 
 /// A download to add.
-#[derive(Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewDownload {
     pub url: String,

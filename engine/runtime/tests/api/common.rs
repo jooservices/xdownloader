@@ -487,6 +487,19 @@ pub struct Rig {
     pub _dir: TempDir,
 }
 
+/// The three downloads that one pattern added, and the group they share.
+pub fn one_new_group(rig: &Rig) -> String {
+    let all = rig.fake.all.lock().expect("the downloads");
+    assert_eq!(all.len(), 3);
+    let group = all[0].group.clone().expect("a group");
+    assert!(group.starts_with("grp_"), "{group}");
+    assert!(
+        all.iter()
+            .all(|item| item.group.as_deref() == Some(group.as_str()))
+    );
+    group
+}
+
 pub async fn rig() -> Rig {
     rig_with(Parts::default()).await
 }

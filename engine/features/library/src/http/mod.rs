@@ -54,7 +54,7 @@ pub fn saved_filter_routes() -> Routes {
 }
 
 pub use categories::categories_routes;
-pub use groups::{DesiredState, Group, groups_routes, progress};
+pub use groups::{DesiredState, Group, groups_routes, open_group, progress};
 pub use preferences::{Preferences, preferences_routes};
 pub use storage::{Local, Storage, storage_routes};
 pub use tags::tags_routes;

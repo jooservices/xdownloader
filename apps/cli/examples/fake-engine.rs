@@ -148,6 +148,34 @@ fn one(state: &mut State, request: &Parsed, id: &str) -> (u16, Vec<(&'static str
     }
 }
 
+fn reversal(route: &str) -> bool {
+    let Some(rest) = route.strip_prefix("/operations/") else {
+        return false;
+    };
+    let Some(id) = rest.strip_suffix("/reversals") else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
+}
+
+/// A rename plan the command line can print. `rows` follows the ids in the body.
+fn renamed(id: &str, body: &Value) -> (u16, Vec<(&'static str, String)>, Value) {
+    let rows = body["ids"].as_array().map_or(1, Vec::len).max(1);
+    let plan: Vec<_> = (0..rows)
+        .map(|index| {
+            json!({"from": format!("old-{index}.bin"), "to": format!("new-{index}.bin"), "conflict": false})
+        })
+        .collect();
+    let results: Vec<_> = (0..rows)
+        .map(|index| json!({"id": format!("dl_{index}"), "ok": true, "problem": null}))
+        .collect();
+    (
+        202,
+        vec![],
+        json!({"id": id, "state": "done", "total": rows, "results": results, "undo_until": null, "plan": plan}),
+    )
+}
+
 /// Every route that the stand-in does not know says what it was asked, so a test can read it.
 /// `/events` is a stream that ends after two events; `/modules/*/settings` has a revision.
 fn echo(request: &Parsed, route: &str) -> (u16, Vec<(&'static str, String)>, Value) {
@@ -221,6 +249,8 @@ fn answer(state: &mut State, request: &Parsed) -> (u16, Vec<(&'static str, Strin
         }
         ("GET", "/downloads") => list(state, &request.query),
         ("POST", "/downloads") => add(state, &request.body),
+        ("POST", "/operations") => renamed("op_RENAME", &request.body),
+        ("POST", other) if reversal(other) => renamed("op_UNDO", &json!({"ids": ["a", "b"]})),
         (_, other) => match other.strip_prefix("/downloads/") {
             Some(id) if !id.contains('/') => one(state, request, id),
             _ => echo(request, route),

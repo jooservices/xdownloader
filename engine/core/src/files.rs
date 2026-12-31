@@ -55,4 +55,61 @@ pub trait Files: Send + Sync {
     async fn remove(&self, at: &Place, how: Removal) -> Result<(), Failure>;
     /// Free bytes in an allowed folder.
     async fn free(&self, root: &str) -> Result<u64, Failure>;
+    /// Renames finished files in one step. A stand-in with no disk answers `engine.not_ready`.
+    async fn rename_finished(&self, pairs: Vec<(Place, Place)>) -> Result<(), Failure> {
+        let _ = pairs;
+        Err(Failure::new("engine.not_ready").with("part", "files"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nowhere;
+
+    #[async_trait]
+    impl Files for Nowhere {
+        async fn create(
+            &self,
+            _at: &Place,
+            _size: Option<u64>,
+        ) -> Result<Box<dyn FileHandle>, Failure> {
+            Err(Failure::new("engine.not_ready"))
+        }
+
+        async fn open(&self, _at: &Place) -> Result<Box<dyn FileHandle>, Failure> {
+            Err(Failure::new("engine.not_ready"))
+        }
+
+        async fn publish(
+            &self,
+            _from: &Place,
+            _to: &Place,
+            _rule: OnExisting,
+        ) -> Result<Place, Failure> {
+            Err(Failure::new("engine.not_ready"))
+        }
+
+        async fn remove(&self, _at: &Place, _how: Removal) -> Result<(), Failure> {
+            Err(Failure::new("engine.not_ready"))
+        }
+
+        async fn free(&self, _root: &str) -> Result<u64, Failure> {
+            Err(Failure::new("engine.not_ready"))
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_finished_is_not_ready_until_a_disk_provides_it() {
+        let failure = Nowhere
+            .rename_finished(Vec::new())
+            .await
+            .expect_err("no disk");
+        assert_eq!(failure.code, "engine.not_ready");
+        assert_eq!(
+            failure.values.get("part").map(String::as_str),
+            Some("files")
+        );
+    }
 }

@@ -28,6 +28,9 @@ use super::time::rfc3339;
 use super::wire::{NewDownload, ProblemBody, Target, nullable_string};
 use super::{App, PREFIX};
 
+#[path = "rename_action.rs"]
+mod rename_action;
+
 /// How long after the end an operation can be undone.
 pub(super) const UNDO_LIFE: Duration = Duration::from_secs(8);
 /// How long the answer of an operation can be read.
@@ -154,6 +157,8 @@ enum Undo {
     Restore(Box<New>),
     /// Remove the new download; its files stay.
     Added(String),
+    /// Put a finished file's name back.
+    Rename(rename_action::Restore),
 }
 
 /// What is needed to undo an operation, and until when.
@@ -412,6 +417,13 @@ async fn take_back(undo: Undo, place: usize, downloads: &dyn Downloads) -> Done 
             let done = downloads.remove(&id, None, None).await;
             (id, done.map(|()| None).map_err(control))
         }
+        Undo::Rename(item) => (
+            item.id,
+            Err(
+                Problem::new(StatusCode::SERVICE_UNAVAILABLE, "engine.not_ready")
+                    .with("part", "files"),
+            ),
+        ),
     }
 }
 
@@ -439,7 +451,7 @@ fn missing() -> Problem {
 }
 
 /// What to do.
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 enum Verb {
     Pause,
@@ -483,7 +495,7 @@ pub(super) struct OperationBody {
 }
 
 impl OperationBody {
-    /// Renaming, and the fields that only a rename or a move to a folder uses, are not built yet.
+    /// A folder `target` is not built. Rename is handled before this, so a pattern or `dry_run` here is refused.
     fn supported(&self) -> Result<(), Problem> {
         let not_yet = [
             ("action", matches!(self.action, Verb::Rename)),
@@ -508,23 +520,78 @@ impl OperationBody {
             Verb::Resume => Ok(Action::Resume),
             Verb::Remove => Ok(Action::Remove(files)),
             Verb::Add => Ok(Action::Add),
-            Verb::Move | Verb::Rename => self
+            Verb::Move => self
                 .queue
                 .clone()
                 .map(Action::Move)
                 .ok_or_else(|| invalid("queue")),
+            Verb::Rename => Err(invalid("action")),
+        }
+    }
+
+    /// `Some` when this body is a rename. Pattern and `dry_run` belong to rename; a folder `target` does not.
+    fn rename_job(&self) -> Result<Option<rename_action::Job>, Problem> {
+        if self.action != Verb::Rename {
+            return Ok(None);
+        }
+        self.reject_rename_fields()?;
+        let (ids, filter) = self.rename_selector()?;
+        Ok(Some(rename_action::Job {
+            pattern: self.rename_pattern()?,
+            dry_run: self.dry_run.unwrap_or(false),
+            ids,
+            filter,
+        }))
+    }
+
+    fn reject_rename_fields(&self) -> Result<(), Problem> {
+        if self.target.is_some() {
+            return Err(invalid("target"));
+        }
+        if self.files.is_some() {
+            return Err(invalid("files"));
+        }
+        if self.queue.is_some() {
+            return Err(invalid("queue"));
+        }
+        if self.links.is_some() {
+            return Err(invalid("links"));
+        }
+        Ok(())
+    }
+
+    fn rename_pattern(&self) -> Result<String, Problem> {
+        self.pattern
+            .clone()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| invalid("pattern"))
+    }
+
+    fn rename_selector(&self) -> Result<(Option<Vec<String>>, Option<String>), Problem> {
+        match (&self.ids, &self.filter) {
+            (Some(ids), None) => Ok((Some(ids.clone()), None)),
+            (None, Some(filter)) => {
+                matching(filter).map_err(|_| invalid("filter"))?;
+                Ok((None, Some(filter.clone())))
+            }
+            _ => Err(invalid("target")),
         }
     }
 
     /// The items; exactly one of the three ways to name them, and `links` only for `add`.
-    async fn items(self, adding: bool, app: &App) -> Result<OperationTarget, Problem> {
+    async fn items(
+        self,
+        adding: bool,
+        api: &ApiState,
+        app: &App,
+    ) -> Result<OperationTarget, Problem> {
         let items = match (self.ids, self.filter, self.links) {
             (Some(ids), None, None) => OperationTarget::Ids(ids),
             (None, Some(filter), None) => {
                 matching(&filter).map_err(|_| invalid("filter"))?;
                 OperationTarget::Filter(filter)
             }
-            (None, None, Some(links)) => OperationTarget::Links(built(links, app).await?),
+            (None, None, Some(links)) => OperationTarget::Links(built(links, api, app).await?),
             _ => return Err(invalid("target")),
         };
         match (&items, adding) {
@@ -535,24 +602,43 @@ impl OperationBody {
         }
     }
 
-    async fn input(self, app: &App) -> Result<OperationInput, Problem> {
+    async fn input(self, api: &ApiState, app: &App) -> Result<OperationInput, Problem> {
         self.supported()?;
         let action = self.action()?;
         let adding = action == Action::Add;
-        let target = self.items(adding, app).await?;
+        let target = self.items(adding, api, app).await?;
         Ok(OperationInput { action, target })
     }
 }
 
-/// The downloads of the links, each in an allowed folder.
-async fn built(links: Vec<NewDownload>, app: &App) -> Result<Vec<New>, Problem> {
+/// The downloads of the links, each in an allowed folder. A numbered link becomes several,
+/// in one new bundle when the client did not name one.
+async fn built(links: Vec<NewDownload>, api: &ApiState, app: &App) -> Result<Vec<New>, Problem> {
     let mut all = Vec::new();
     for link in links {
-        let new = link.build().map_err(|_| invalid("links"))?;
-        app.allow(&new.target).await.map_err(|_| invalid("links"))?;
-        all.push(new);
+        let urls = super::batch::expand_urls(&link.url)?;
+        let group = super::batch::shared_group(&api.pool, &link.group, &urls, &link.url).await?;
+        for url in urls {
+            all.push(prepared(&link, &url, group.as_deref(), app).await?);
+        }
     }
     Ok(all)
+}
+
+async fn prepared(
+    link: &NewDownload,
+    url: &str,
+    group: Option<&str>,
+    app: &App,
+) -> Result<New, Problem> {
+    let mut one = link.clone();
+    one.url = url.to_owned();
+    if let Some(group) = group {
+        one.group = Some(group.to_owned());
+    }
+    let new = one.build().map_err(|_| invalid("links"))?;
+    app.allow(&new.target).await.map_err(|_| invalid("links"))?;
+    Ok(new)
 }
 
 /// The row of an operation: when it was made and what it answered.
@@ -617,9 +703,31 @@ async fn finished(
     Ok(answer)
 }
 
+fn pack(id: String, ready: rename_action::Ready, remember: bool) -> Ended {
+    let items: Vec<Undo> = ready.restores.into_iter().map(Undo::Rename).collect();
+    let until = (remember && !items.is_empty()).then(|| now_ms() + UNDO_LIFE.as_millis() as i64);
+    Ended {
+        operation: Operation {
+            id,
+            state: Phase::Done,
+            total: ready.results.len() as u64,
+            results: ready.results,
+            undo_until: until.map(rfc3339),
+            plan: Some(ready.plan),
+        },
+        undo: until.map(|until| Undone { until, items }),
+    }
+}
+
 async fn make(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Problem> {
     let body: OperationBody = serde_json::from_slice(body).map_err(|_| invalid("body"))?;
-    let input = body.input(app).await?;
+    if let Some(job) = body.rename_job()? {
+        let id = new_id("op_");
+        let dry_run = job.dry_run;
+        let ready = rename_action::perform(api, app, &job, &id).await?;
+        return finished(api, app, pack(id, ready, !dry_run), true).await;
+    }
+    let input = body.input(api, app).await?;
     let ended = execute(input, api.downloads.as_ref()).await;
     finished(api, app, ended, true).await
 }
@@ -633,7 +741,10 @@ async fn make(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Proble
     responses(
         (status = 202, description = "Accepted, still running", body = Operation,
             headers(("Location" = String))),
-        (status = 422, description = "operation.invalid", body = ProblemBody),
+        (status = 404, description = "download.missing, file.missing", body = ProblemBody),
+        (status = 409, description = "file.exists, file.in_use", body = ProblemBody),
+        (status = 422, description = "operation.invalid, rename.conflict, rename.unfinished, batch.too_many, batch.line", body = ProblemBody),
+        (status = 503, description = "engine.not_ready", body = ProblemBody),
     ),
 )]
 pub(super) async fn start(
@@ -688,7 +799,13 @@ pub(super) async fn reverse(
         .take(&id)
         .filter(|undone| undone.until > now_ms())
         .ok_or_else(final_)?;
-    let ended = reversed(undone, api.downloads.as_ref()).await;
+    let ended = if rename_action::only_renames(&undone.items) {
+        let id = new_id("op_");
+        let ready = rename_action::undo(&api, &app, &undone.items).await?;
+        pack(id, ready, false)
+    } else {
+        reversed(undone, api.downloads.as_ref()).await
+    };
     finished(&api, &app, ended, false).await
 }
 

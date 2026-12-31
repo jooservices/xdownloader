@@ -8,6 +8,7 @@
 //! the key of this computer, and the own Web UI, may call the engine.
 mod assets;
 mod backups;
+mod batch;
 mod capture;
 mod categories;
 mod content;

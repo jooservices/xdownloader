@@ -121,6 +121,28 @@ fn new_id() -> String {
     format!("grp_{:016x}{:016x}", part(), part())
 }
 
+/// Stores a new bundle for `owner` and returns its id.
+///
+/// # Errors
+/// The error of the store.
+pub async fn open_group(
+    pool: &xd_store_kit::Pool,
+    owner: &str,
+    name: &str,
+) -> Result<String, xd_store_kit::StoreError> {
+    let id = new_id();
+    insert_group(
+        pool,
+        &GroupRow {
+            id: id.clone(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        },
+    )
+    .await?;
+    Ok(id)
+}
+
 fn missing() -> Problem {
     Problem::new(StatusCode::NOT_FOUND, "group.missing")
 }

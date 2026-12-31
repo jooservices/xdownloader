@@ -38,7 +38,7 @@ pub enum CliError {
 }
 
 /// One sentence for each code that a command can meet; the catalogue of XDWL-224 replaces it.
-const SENTENCES: [(&str, &str); 12] = [
+const SENTENCES: [(&str, &str); 16] = [
     (
         "source.missing",
         "The link does not lead to a file any more.",
@@ -69,6 +69,16 @@ const SENTENCES: [(&str, &str); 12] = [
         "source.interrupted",
         "The connection to the server broke; resume the download to go on.",
     ),
+    (
+        "batch.too_many",
+        "This pattern makes more than the allowed number of links, so split the list.",
+    ),
+    ("batch.line", "A line of the pasted list is not one link."),
+    (
+        "rename.conflict",
+        "Two files would get the same name, so change the pattern.",
+    ),
+    ("rename.unfinished", "Only a finished file can be renamed."),
 ];
 
 fn sentence(code: &str, status: u16) -> String {

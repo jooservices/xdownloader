@@ -3821,7 +3821,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description link.invalid, folder.not_allowed */
+            /** @description link.invalid, folder.not_allowed, batch.too_many, batch.line */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4600,8 +4600,35 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description operation.invalid */
+            /** @description download.missing, file.missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description file.exists, file.in_use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description operation.invalid, rename.conflict, rename.unfinished, batch.too_many, batch.line */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description engine.not_ready */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

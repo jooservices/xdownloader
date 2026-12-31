@@ -17,7 +17,7 @@ use xd_core::control::{
 };
 use xd_core::files::Removal;
 use xd_core::source::Request as SourceRequest;
-use xd_feature_library::{groups_routes, prepare, progress};
+use xd_feature_library::{groups_routes, open_group, prepare, progress};
 use xd_store_kit::Pool;
 
 #[derive(Default)]
@@ -1002,4 +1002,16 @@ fn openapi_describes_the_four_group_operations() {
         }
     });
     assert_eq!(compare(&doc, &approved), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn open_group_stores_a_bundle_the_list_shows() {
+    let app = harness(vec![]).await;
+    let id = open_group(&app.pool, "local", "Batch").await.unwrap();
+    assert!(id.starts_with("grp_"));
+    let (status, list) = send(&app, "local", Role::Viewer, Method::GET, "/groups", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["id"], id);
+    assert_eq!(list[0]["name"], "Batch");
+    assert_eq!(list[0]["files"], 0);
 }
