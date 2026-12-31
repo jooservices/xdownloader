@@ -21,6 +21,9 @@ pub use app::after::{
 pub use app::duplicates::{Record, groups};
 pub use app::move_file::{MOVE_SUFFIX, move_file, sweep_moves};
 pub use app::remove::{Removed, TrashedFile, remove_files, restore};
+pub use app::tidy::{
+    Presence, Record as TidyRecord, TIDY_EVERY, Tidy, expired, presence, presence_of,
+};
 pub use domain::category::{Categories, CategoryRow, Clock, choose};
 pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
@@ -34,7 +37,7 @@ pub use store::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 11] = [
+const MIGRATIONS: [Migration; 12] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -96,6 +99,11 @@ INSERT INTO library_category VALUES
         module: MODULE,
         version: 11,
         sql: "CREATE TABLE library_group(id TEXT PRIMARY KEY, owner TEXT, name TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 12,
+        sql: "CREATE TABLE library_presence(download_id TEXT PRIMARY KEY, presence TEXT, finished_at INTEGER)",
     },
 ];
 

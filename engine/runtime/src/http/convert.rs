@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use xd_core::control::{self, New, Patch, Snapshot};
 use xd_core::source::Request;
-use xd_feature_library::{StepResult, Text, TextChange, clean_tag};
+use xd_feature_library::{Presence, StepResult, Text, TextChange, clean_tag};
 
 use super::problem::{invalid, not_allowed};
 use super::time::rfc3339;
@@ -437,7 +437,12 @@ fn wire_failure(failure: &control::Failure) -> Failure {
 
 /// One download as a client sees it, with the tags, note, source page and post-download step
 /// results of the library. The page the library keeps wins over the one of the request.
-pub(super) fn download(s: &Snapshot, text: Text, step: Option<StepResult>) -> Download {
+pub(super) fn download(
+    s: &Snapshot,
+    text: Text,
+    step: Option<StepResult>,
+    (presence, finished_at): (Presence, Option<i64>),
+) -> Download {
     let (verified, scan, step_failure) = match step {
         Some(result) => (result.verified, result.scan, result.failure),
         None => ("unchecked".to_owned(), "none".to_owned(), None),
@@ -466,7 +471,7 @@ pub(super) fn download(s: &Snapshot, text: Text, step: Option<StepResult>) -> Do
         resumable: false,
         verified,
         scan,
-        presence: "here",
+        presence: presence.as_str(),
         tags: text.tags,
         note: text.note,
         page_url: text
@@ -476,7 +481,7 @@ pub(super) fn download(s: &Snapshot, text: Text, step: Option<StepResult>) -> Do
         owner: s.owner.clone(),
         by: s.by.clone(),
         added_at: rfc3339(s.added_at),
-        finished_at: None,
+        finished_at: finished_at.map(rfc3339),
         revision: s.revision,
     }
 }

@@ -583,3 +583,36 @@ async fn normal_link_is_stored_indexed_and_backfilled_ac3() {
         Some(id(2))
     );
 }
+
+#[tokio::test]
+async fn ac1_the_missing_filter_finds_the_gone_files_and_leaves_disk_away_alone() {
+    let (_dir, pool, store) = fresh().await;
+    xd_feature_library::prepare(&pool)
+        .await
+        .expect("library tables");
+    for number in 1..=4 {
+        store
+            .save(&download(number, 10), None, None)
+            .await
+            .expect("save");
+    }
+    run(
+        &pool,
+        format!(
+            "INSERT INTO library_presence VALUES ('{}', 'gone', 1), ('{}', 'disk_away', 1), ('{}', 'here', 1)",
+            id(1),
+            id(2),
+            id(3)
+        ),
+    )
+    .await;
+    let asked = |value: &str| Query {
+        filter: vec![("missing".into(), value.into())],
+        ..Query::default()
+    };
+    assert_eq!(listed(&store, asked("true")).await, vec![id(1)]);
+    let mut rest = listed(&store, asked("false")).await;
+    rest.sort();
+    assert_eq!(rest, vec![id(2), id(3), id(4)]);
+    assert!(listed(&store, asked("maybe")).await.is_empty());
+}

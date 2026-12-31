@@ -427,6 +427,8 @@ pub struct Parts {
     pub broken_disk: bool,
     /// The real disk, in the download folder of the test.
     pub real_disk: bool,
+    /// The check of the finished files starts when the list is read.
+    pub tidy: bool,
 }
 
 struct Parts1 {
@@ -500,6 +502,20 @@ pub fn one_new_group(rig: &Rig) -> String {
     group
 }
 
+/// The check of the finished files over the download folder `downloads`; the days are never.
+pub fn tidy_over(
+    pool: &xd_store_kit::Pool,
+    folder: &std::path::Path,
+) -> Arc<xd_feature_library::Tidy> {
+    let roots = BTreeMap::from([("downloads".to_owned(), folder.to_path_buf())]);
+    let (_keep, settings) = watch::channel(serde_json::json!({}));
+    Arc::new(xd_feature_library::Tidy::new(
+        pool.clone(),
+        Arc::new(DiskFiles::new(roots)),
+        settings,
+    ))
+}
+
 pub async fn rig() -> Rig {
     rig_with(Parts::default()).await
 }
@@ -548,6 +564,12 @@ pub async fn rig_with_channels(parts: Parts, channels: Channels) -> Rig {
         os: os.clone(),
     };
     let app = App::new(registry.clone(), files, &folder, desk);
+    let app = if parts.tidy {
+        xd_feature_library::prepare(&pool).await.expect("library");
+        app.with_tidy(tidy_over(&pool, &folder))
+    } else {
+        app
+    };
     let app = Arc::new(app.with_channels(channels));
     let state = ApiState {
         downloads: fake.clone(),

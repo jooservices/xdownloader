@@ -33,6 +33,12 @@ pub const SETTINGS_SCHEMA: &str = r#"{
       "type": "boolean",
       "default": false
     },
+    "remove_after_days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535,
+      "default": 0
+    },
     "recent_folders": {
       "type": "array",
       "items": { "type": "string" },

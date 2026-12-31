@@ -95,7 +95,7 @@ fn module_filter(clause: xd_feature_library::Clause) -> Result<(String, String),
         Clause::Meaning(_) => Err(filter("filter", "meaning")),
         Clause::Tag(_) => Err(filter("filter", "tag")),
         Clause::Kind(_) => Err(filter("filter", "kind")),
-        Clause::Missing(_) => Err(filter("filter", "missing")),
+        Clause::Missing(value) => Ok(("missing".into(), value.to_string())),
         Clause::State(_) | Clause::Queue(_) | Clause::Group(_) => Err(filter("filter", "filter")),
     }
 }
@@ -160,12 +160,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_goes_to_the_store_as_a_word() {
+        for (text, word) in [("missing:true", "true"), ("missing:false", "false")] {
+            let query = parsed(text).unwrap();
+            assert_eq!(query.filters, [("missing".to_owned(), word.to_owned())]);
+        }
+    }
+
+    #[test]
     fn unavailable_filter_data_is_named_in_the_problem() {
         for (clause, name) in [
             (xd_feature_library::Clause::Meaning("x".into()), "meaning"),
             (xd_feature_library::Clause::Tag("x".into()), "tag"),
             (xd_feature_library::Clause::Kind("x".into()), "kind"),
-            (xd_feature_library::Clause::Missing(true), "missing"),
         ] {
             let problem = module_filter(clause).unwrap_err();
             assert_eq!(problem.values["name"], name);
