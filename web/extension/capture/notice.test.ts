@@ -87,14 +87,14 @@ describe("V68 and V69 words and sample", () => {
       view: "Xem",
       browser: "Để trình duyệt tải",
       lost: "App không liên lạc được. Không mất gì; thao tác cần app tạm khóa.",
-      cookieHelp: "Tệp cần đăng nhập. Cho phép quyền Cookie trong cài đặt tiện ích có thể giúp tải tệp này.",
+      cookieHelp: "Hãy cấp quyền Cookie và quyền truy cập trang web này trong cài đặt tiện ích để hỗ trợ tải tệp cần đăng nhập.",
     });
     expect(words("en")).toEqual({
       title: "Downloading with the app",
       view: "View",
       browser: "Let the browser do it",
       lost: "The app cannot be reached. Nothing is lost; actions that need it are off.",
-      cookieHelp: "Cookie permission may help with downloads that need sign-in.",
+      cookieHelp: "Grant the Cookie permission and access to this site in extension settings to help with downloads that need sign-in.",
     });
     expect(detailLine("node-v24.11.0-x64.msi", 31_000_000, "vi")).toBe("node-v24.11.0-x64.msi · 31 MB");
     expect(detailLine("node-v24.11.0-x64.msi", 31_000_000, "en")).toBe("node-v24.11.0-x64.msi · 31 MB");

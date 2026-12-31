@@ -7,6 +7,7 @@ afterEach(() => {
 
 function browser(options: {
   allowed?: boolean;
+  originAccess?: boolean;
   cookies?: { name: string; value: string }[];
   permissionError?: boolean;
   cookieError?: boolean;
@@ -16,7 +17,7 @@ function browser(options: {
 } = {}) {
   const contains = vi.fn(async () => {
     if (options.permissionError) throw new Error("permission lookup failed");
-    return options.allowed ?? false;
+    return (options.allowed ?? false) && (options.originAccess ?? true);
   });
   const getAll = vi.fn(async () => {
     if (options.cookieError) throw new Error("cookie lookup failed");
@@ -55,6 +56,30 @@ describe("headersFor", () => {
       headersFor({ id: 2, url: "https://site.test/file", referrer: "https://site.test/page" } as chrome.downloads.DownloadItem),
     ).resolves.toEqual([
       { name: "Referer", value: "https://site.test/page" },
+      { name: "User-Agent", value: "Browser/1" },
+      { name: "Accept-Language", value: "en-US,en" },
+    ]);
+    expect(api.getAll).not.toHaveBeenCalled();
+  });
+
+  it("does not read cookies when the Cookie permission exists without access to the site", async () => {
+    const api = browser({ allowed: true, originAccess: false, cookies: [{ name: "sid", value: "private" }] });
+    await expect(
+      headersFor({ id: 10, url: "https://site.test/file", referrer: "https://site.test/page" } as chrome.downloads.DownloadItem),
+    ).resolves.toEqual([
+      { name: "Referer", value: "https://site.test/page" },
+      { name: "User-Agent", value: "Browser/1" },
+      { name: "Accept-Language", value: "en-US,en" },
+    ]);
+    expect(api.contains).toHaveBeenCalledWith({ permissions: ["cookies"], origins: ["https://site.test/*"] });
+    expect(api.getAll).not.toHaveBeenCalled();
+  });
+
+  it("does not read the regular profile cookie store for an incognito download", async () => {
+    const api = browser({ allowed: true, cookies: [{ name: "sid", value: "private" }] });
+    await expect(
+      headersFor({ id: 11, url: "https://site.test/file", incognito: true } as chrome.downloads.DownloadItem),
+    ).resolves.toEqual([
       { name: "User-Agent", value: "Browser/1" },
       { name: "Accept-Language", value: "en-US,en" },
     ]);

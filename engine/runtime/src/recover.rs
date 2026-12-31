@@ -96,6 +96,10 @@ async fn published(files: &dyn Files, snapshot: &Snapshot, mark: Option<&Mark>) 
 }
 
 fn completed(mut snapshot: Snapshot, mark: Option<Mark>, size: u64) -> Step {
+    snapshot
+        .request
+        .headers
+        .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
     snapshot.state = State::Completed;
     snapshot.done = size;
     snapshot.size = Some(size);
@@ -142,6 +146,7 @@ pub async fn recover(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
@@ -322,6 +327,36 @@ mod tests {
         assert_eq!(supervisor.state(&states(3)).await, Some(State::Failed));
         let kept = store.one(&states(2)).await.unwrap().unwrap();
         assert_eq!((kept.state, kept.revision), (State::Paused, 1));
+    }
+
+    #[tokio::test]
+    async fn recovery_that_finishes_a_published_download_saves_no_cookie_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("downloads");
+        std::fs::create_dir(&folder).unwrap();
+        let mut one = download(1, State::Running, Desired::Running);
+        one.target.root = "downloads".into();
+        one.request.headers = vec![
+            ("Cookie".into(), "private-session".into()),
+            ("Authorization".into(), "Bearer private".into()),
+        ];
+        std::fs::write(folder.join(&one.name), vec![0; 100]).unwrap();
+
+        let store = store(dir.path()).await;
+        store
+            .put(&one, Some(&mark(Some(100), vec![piece(0, 100, 100)])), None)
+            .await
+            .unwrap();
+        let files = DiskFiles::new(BTreeMap::from([("downloads".to_owned(), folder)]));
+        let supervisor = supervisor(&store, &Arc::default());
+
+        assert_eq!(recover(&*store, &supervisor, &files).await, Ok(1));
+        let saved = store.one(&one.id).await.unwrap().unwrap();
+        assert_eq!(saved.state, State::Completed);
+        assert_eq!(
+            saved.request.headers,
+            [("Authorization".into(), "Bearer private".into())]
+        );
     }
 
     #[tokio::test]

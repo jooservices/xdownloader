@@ -36,6 +36,7 @@ export interface CaughtState {
   items: CaughtModel[];
   lost: boolean;
   cookieHelp: boolean;
+  cookieHelpRevision: number;
 }
 
 const HOST_STYLE = [
@@ -138,7 +139,7 @@ export function applyHostMessage(state: CaughtState, message: unknown, env: Noti
   if (parsed === null) return state;
   if (parsed.type === "health") return applyHealth(state, parsed.unreachable, env.now());
   if (parsed.type === "hide") return hideNotice(state, parsed.downloadId);
-  if (parsed.type === "cookie-help") return { ...state, cookieHelp: true };
+  if (parsed.type === "cookie-help") return { ...state, cookieHelp: true, cookieHelpRevision: state.cookieHelpRevision + 1 };
   return applyShow(state, parsed.notice, env);
 }
 
@@ -151,7 +152,7 @@ function CaughtApp({
   env: NoticeEnv;
   bind: (apply: (message: unknown) => void) => void;
 }): JSX.Element {
-  const [state, setState] = useState<CaughtState>({ items: [], lost: false, cookieHelp: false });
+  const [state, setState] = useState<CaughtState>({ items: [], lost: false, cookieHelp: false, cookieHelpRevision: 0 });
   useEffect(() => {
     bind((message) => {
       setState((current) => applyHostMessage(current, message, env));
@@ -167,7 +168,7 @@ function CaughtApp({
     if (!state.cookieHelp) return;
     const timer = window.setTimeout(() => setState((current) => ({ ...current, cookieHelp: false })), NOTICE_MS);
     return () => window.clearTimeout(timer);
-  }, [state.cookieHelp]);
+  }, [state.cookieHelpRevision]);
   return (
     <div className="stack">
       {state.cookieHelp ? <CookiePermissionHelp language={env.language} /> : null}
@@ -234,20 +235,25 @@ function arm(
 }
 
 function hideNotice(state: CaughtState, downloadId: string): CaughtState {
-  return { lost: state.lost, items: state.items.filter((item) => item.downloadId !== downloadId), cookieHelp: state.cookieHelp };
+  return {
+    lost: state.lost,
+    items: state.items.filter((item) => item.downloadId !== downloadId),
+    cookieHelp: state.cookieHelp,
+    cookieHelpRevision: state.cookieHelpRevision,
+  };
 }
 
 function applyShow(state: CaughtState, notice: NoticeFacts, env: NoticeEnv): CaughtState {
   const next = decorate(notice, env.language, env.scheme, state.lost);
   const items = state.items.filter((item) => item.downloadId !== next.downloadId);
   items.push(next);
-  return { lost: state.lost, items, cookieHelp: state.cookieHelp };
+  return { lost: state.lost, items, cookieHelp: state.cookieHelp, cookieHelpRevision: state.cookieHelpRevision };
 }
 
 function applyHealth(state: CaughtState, lost: boolean, now: number): CaughtState {
   const items = state.items.map((item) => retint(item, lost, now));
   if (state.lost === lost && sameItems(state.items, items)) return state;
-  return { lost, items, cookieHelp: state.cookieHelp };
+  return { lost, items, cookieHelp: state.cookieHelp, cookieHelpRevision: state.cookieHelpRevision };
 }
 
 function retint(item: CaughtModel, lost: boolean, now: number): CaughtModel {

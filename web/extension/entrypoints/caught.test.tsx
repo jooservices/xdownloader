@@ -115,10 +115,33 @@ describe("V68 notice", () => {
     await act(async () => {
       link.say({ type: "cookie-help" });
     });
-    expect(shadow.textContent).toContain("Cookie permission may help with downloads that need sign-in.");
+    expect(shadow.textContent).toContain("Grant the Cookie permission and access to this site in extension settings to help with downloads that need sign-in.");
     expect(shadow.querySelector('[role="alert"]')).not.toBeNull();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(shadow.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("restarts the cookie-help timeout when a second message arrives five seconds later", async () => {
+    vi.useFakeTimers();
+    const link = new FakeLink();
+    const shadow = await open(link, { ...env(), language: "en" });
+    await act(async () => {
+      link.say({ type: "cookie-help" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await act(async () => {
+      link.say({ type: "cookie-help" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(shadow.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(shadow.querySelector('[role="alert"]')).toBeNull();
   });
@@ -298,7 +321,7 @@ describe("V68 notice", () => {
     expect(css).not.toContain("@import");
     expect(css).not.toContain(":root");
     expect(css).toContain(":host[data-mantine-color-scheme='dark']");
-    const state = { items: [], lost: false, cookieHelp: false };
+    const state = { items: [], lost: false, cookieHelp: false, cookieHelpRevision: 0 };
     expect(applyHostMessage(state, { type: "health", unreachable: false }, env())).toBe(state);
   });
 });

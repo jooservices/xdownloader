@@ -66,7 +66,7 @@ function browserHeaders(item: chrome.downloads.DownloadItem): Header[] {
 export async function contextFor(item: chrome.downloads.DownloadItem): Promise<RequestContext> {
   const url = webUrl(target(item));
   const allowed = await cookiePermission(url);
-  const cookie = await cookieHeader(url, allowed);
+  const cookie = item.incognito ? null : await cookieHeader(url, allowed);
   const headers = browserHeaders(item);
   if (cookie !== null) headers.unshift({ name: "Cookie", value: cookie });
   return { headers, cookiePermission: allowed };
