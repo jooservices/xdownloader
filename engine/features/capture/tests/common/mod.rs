@@ -2,16 +2,18 @@
 //! when HEAD is refused, for one byte. The real source and lane are other modules, so the tests
 //! of this module bring their own.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
+
+#[path = "../lane/mod.rs"]
+mod lane;
+pub use lane::TcpLane;
 use std::ops::Range;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use xd_core::control::Failure;
-use xd_core::lane::{Endpoint, Lane, LaneError, Stream};
+use xd_core::lane::{Endpoint, Lane};
 use xd_core::source::{
     Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError, Transfer,
 };
@@ -41,35 +43,6 @@ pub fn item(size: Option<u64>) -> Item {
         content_type: None,
         digests: vec![],
         mirrors: vec![],
-    }
-}
-
-/// A lane over the local network that counts the connections it opens.
-#[derive(Default)]
-pub struct TcpLane {
-    pub opened: AtomicU64,
-}
-
-impl TcpLane {
-    async fn dial(host: &str, port: u16) -> Option<TcpStream> {
-        TcpStream::connect((host, port)).await.ok()
-    }
-}
-
-#[async_trait]
-impl Lane for TcpLane {
-    fn id(&self) -> &str {
-        "local"
-    }
-    async fn lookup(&self, host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
-        Ok(host.parse().ok().map(|address| vec![address]))
-    }
-    async fn connect(&self, to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
-        self.opened.fetch_add(1, Ordering::SeqCst);
-        match Self::dial(&to.host, to.port).await {
-            Some(stream) => Ok(Box::new(stream)),
-            None => Err(LaneError::Unreachable),
-        }
     }
 }
 

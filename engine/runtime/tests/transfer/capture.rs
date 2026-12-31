@@ -438,7 +438,9 @@ async fn real_http_source_403_tries_plain_then_full_headers_then_returns_ac1() {
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    // Two tries of the engine, then one look at the last answer: it was no human check.
+    assert_eq!(reqs.len(), 3, "{reqs:?}");
+    assert_eq!(reqs[2].header("user-agent"), Some("BrowserUA/123"));
     assert_eq!(reqs[0].header("cookie"), Some("sid=1"));
     assert_eq!(reqs[0].header("referer"), None);
     assert_ne!(reqs[0].header("user-agent"), Some("BrowserUA/123"));

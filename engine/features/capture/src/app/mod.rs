@@ -2,5 +2,6 @@
 
 pub mod alive;
 pub mod captures;
+pub mod challenge;
 pub mod fallback;
 pub mod resolve;

@@ -6,7 +6,8 @@ use xd_core::control::{ControlError, Downloads, Events, Failure, New, State as D
 use xd_core::files::Removal;
 use xd_store_kit::{Pool, StoreError};
 
-use crate::app::fallback;
+use crate::app::challenge::Challenges;
+use crate::app::fallback::{self, Failed};
 use crate::domain::capture::{Capture, State};
 use crate::domain::fallback::plain_request;
 use crate::domain::input::proxy_refusal;
@@ -99,6 +100,7 @@ async fn follow(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
     mut capture: Capture,
 ) -> Result<Capture, StoreError> {
     loop {
@@ -122,8 +124,14 @@ async fn follow(
         }
         let failure = found
             .failure
+            .clone()
             .unwrap_or_else(|| Failure::new("download.failed"));
-        let next = fallback::step(pool, downloads, events, capture, &id, &failure).await?;
+        let failed = Failed {
+            id: &id,
+            failure: &failure,
+            request: &found.request,
+        };
+        let next = fallback::step(pool, downloads, events, challenges, capture, failed).await?;
         let retried = next.state == State::Waiting && next.download_id.as_deref() != Some(&id);
         if !retried {
             return Ok(next);
@@ -140,11 +148,14 @@ pub async fn look(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
     id: &str,
 ) -> Result<Option<Capture>, StoreError> {
     match store::find(pool, id).await? {
         Some(capture) if capture.state == State::Waiting => {
-            follow(pool, downloads, events, capture).await.map(Some)
+            follow(pool, downloads, events, challenges, capture)
+                .await
+                .map(Some)
         }
         other => Ok(other),
     }

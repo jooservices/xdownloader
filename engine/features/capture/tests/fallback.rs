@@ -24,7 +24,9 @@ use xd_core::resume::Mark;
 use xd_core::source::{Item, Probe};
 use xd_core::supervisor::{Keep, Report, Supervisor, Work};
 use xd_core::transition::Signal;
+use xd_feature_capture::app::challenge::{Challenges, Looker, Never};
 use xd_feature_capture::app::fallback::watch as watch_fallback;
+use xd_feature_capture::domain::challenge::{EVENT as HUMAN_CHECK_EVENT, HUMAN_CHECK};
 use xd_feature_capture::domain::fallback::{
     REFUSED, RETURN_EVENT, Try, after, full_headers, plain_headers,
 };
@@ -153,6 +155,9 @@ impl Seen {
 }
 
 type Handler = Arc<dyn Fn(&Seen) -> (u16, Vec<u8>) + Send + Sync>;
+type Header = (&'static str, &'static str);
+type Answer = (u16, Vec<Header>, Vec<u8>);
+type Answers = Arc<dyn Fn(&Seen) -> Answer + Send + Sync>;
 
 struct TestServer {
     addr: SocketAddr,
@@ -162,6 +167,14 @@ struct TestServer {
 
 impl TestServer {
     async fn start(handler: Handler) -> Self {
+        Self::start_with_headers(Arc::new(move |seen| {
+            let (status, body) = handler(seen);
+            (status, Vec::new(), body)
+        }))
+        .await
+    }
+
+    async fn start_with_headers(handler: Answers) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -178,9 +191,13 @@ impl TestServer {
                         return;
                     };
                     seen_ref.lock().unwrap().push(req.clone());
-                    let (status, body) = handler(&req);
+                    let (status, extra, body) = handler(&req);
+                    let extra: String = extra
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}\r\n"))
+                        .collect();
                     let reply = format!(
-                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} Test\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(reply.as_bytes()).await;
@@ -462,6 +479,7 @@ impl Downloads for LiveDownloads {
             .unwrap()
             .insert(id.clone(), snapshot.clone());
         self.supervisor.adopt(snapshot, None).await;
+        self.supervisor.signal(&id, 0, Signal::Turn).await;
         Ok(id)
     }
 
@@ -480,17 +498,43 @@ impl Downloads for LiveDownloads {
     async fn list(&self, _: Query) -> Page {
         Page::default()
     }
-    async fn set(&self, _: &str, _: Desired, _: Option<u64>) -> Result<(), ControlError> {
-        unreachable!("set unused in capture fallback test")
+    async fn set(&self, id: &str, desired: Desired, _: Option<u64>) -> Result<(), ControlError> {
+        let signal = match desired {
+            Desired::Running => Signal::Start,
+            Desired::Paused => Signal::Stop,
+        };
+        self.supervisor.signal(id, 0, signal).await;
+        Ok(())
     }
-    async fn hold(&self, _: &str, _: Failure) -> Result<(), ControlError> {
-        unreachable!("hold unused in capture fallback test")
+    async fn hold(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        self.supervisor.signal(id, 0, Signal::Hold(reason)).await;
+        Ok(())
     }
-    async fn clear(&self, _: &str, _: &str) -> Result<(), ControlError> {
-        unreachable!("clear unused in capture fallback test")
+    async fn clear(&self, id: &str, _: &str) -> Result<(), ControlError> {
+        self.supervisor.signal(id, 0, Signal::Clear).await;
+        Ok(())
     }
-    async fn patch(&self, _: &str, _: Patch, _: Option<u64>) -> Result<(), ControlError> {
-        unreachable!("patch unused in capture fallback test")
+    /// A new request replaces the old one, clears the hold and the download is tried again.
+    async fn patch(&self, id: &str, patch: Patch, _: Option<u64>) -> Result<(), ControlError> {
+        let (mut snapshot, mark) = self
+            .supervisor
+            .forget(id)
+            .await
+            .ok_or(ControlError::NotFound)?;
+        if let Some(request) = patch.request {
+            snapshot.request = request;
+        }
+        snapshot.state = State::Queued;
+        snapshot.hold = None;
+        snapshot.failure = None;
+        self.keep
+            .snapshots
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), snapshot.clone());
+        self.supervisor.adopt(snapshot, mark).await;
+        self.supervisor.signal(id, 0, Signal::Turn).await;
+        Ok(())
     }
 }
 
@@ -501,10 +545,15 @@ struct Harness {
     clock: Arc<AtomicI64>,
     stop: watch::Sender<bool>,
     watcher: tokio::task::JoinHandle<()>,
+    challenges: Arc<dyn Challenges>,
 }
 
 impl Harness {
     async fn start() -> Self {
+        Self::start_checking(Arc::new(Never)).await
+    }
+
+    async fn start_checking(challenges: Arc<dyn Challenges>) -> Self {
         let dir = TempDir::new().unwrap();
         let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
         xd_store_kit::prepare(&pool).await.unwrap();
@@ -518,7 +567,8 @@ impl Harness {
             dir: dir.path().to_path_buf(),
             bodies: Mutex::default(),
         });
-        let supervisor = Supervisor::new(keep.clone(), work, events.clone());
+        // Like the runtime: a restarted download waits for its turn, so a hold can reach it first.
+        let supervisor = Supervisor::by_caller(keep.clone(), work, events.clone());
         let downloads: Arc<dyn Downloads> = Arc::new(LiveDownloads {
             keep,
             supervisor,
@@ -530,6 +580,7 @@ impl Harness {
             downloads.clone(),
             events.clone(),
             Stop(stop_rx),
+            challenges.clone(),
         ));
         let api = ApiState {
             downloads,
@@ -543,6 +594,7 @@ impl Harness {
             clock: Arc::new(AtomicI64::new(10_000)),
             stop,
             watcher,
+            challenges,
         }
     }
 
@@ -557,7 +609,16 @@ impl Harness {
         key: Option<&str>,
         body: Option<&Value>,
     ) -> (u16, Value) {
-        call_with_clock(&self.api, &self.clock, method, uri, key, body).await
+        call_with_clock(
+            &self.api,
+            &self.clock,
+            self.challenges.clone(),
+            method,
+            uri,
+            key,
+            body,
+        )
+        .await
     }
 
     async fn stop(self) {
@@ -895,6 +956,7 @@ async fn test_post_capture_with_body_and_browser_referer_retries_with_full_heade
 
 // ---------- Edge cases, concurrency races, watcher lifecycle & store resilience ----------
 
+mod lane;
 mod support;
 
 use support::{call as fake_call, input as fake_input, world as fake_world};
@@ -1263,7 +1325,9 @@ async fn test_delete_while_retry_is_in_flight_pauses_new_download_even_when_remo
     *downloads.action_on_add_2.lock().unwrap() = Some("delete_capture");
     *downloads.remove_not_ready.lock().unwrap() = true;
 
-    let _ = look(&pool, downloads.as_ref(), &events, &id).await.unwrap();
+    let _ = look(&pool, downloads.as_ref(), &events, &Never, &id)
+        .await
+        .unwrap();
     // Even though runtime `remove` returns engine.not_ready, `set(Paused)` stops the unattached retry.
     assert_eq!(*downloads.paused.lock().unwrap(), vec!["dl_2".to_owned()]);
     assert!(
@@ -1297,7 +1361,7 @@ async fn test_attach_download_error_pauses_retry_and_refuses_capture() {
     *downloads.action_on_add_2.lock().unwrap() = Some("block_attach");
     *downloads.remove_not_ready.lock().unwrap() = true;
 
-    let got = look(&pool, downloads.as_ref(), &events, &id)
+    let got = look(&pool, downloads.as_ref(), &events, &Never, &id)
         .await
         .unwrap()
         .unwrap();
@@ -1337,6 +1401,7 @@ async fn test_403_after_saved_bytes_confirms_receiving_without_retry_or_return()
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         "dl_1",
     )
     .await
@@ -1367,6 +1432,7 @@ async fn test_watcher_clears_retry_cookies_on_completed_and_progress_without_get
         world.api.downloads.clone(),
         world.api.events.clone(),
         Stop(stop_rx),
+        Arc::new(Never),
     ));
 
     let mut body = fake_input("https://a.test/cookie.zip");
@@ -1475,6 +1541,7 @@ async fn test_watcher_recovers_failed_and_pending_captures_on_startup() {
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         &id_b,
     )
     .await
@@ -1493,6 +1560,7 @@ async fn test_watcher_recovers_failed_and_pending_captures_on_startup() {
         world.api.downloads.clone(),
         world.api.events.clone(),
         Stop(stop_rx),
+        Arc::new(Never),
     ));
 
     for _ in 0..100 {
@@ -1527,6 +1595,7 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         "dl_unrelated",
     )
     .await
@@ -1550,6 +1619,7 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         &cap_id,
     )
     .await
@@ -1562,12 +1632,14 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
             &world.pool,
             world.api.downloads.as_ref(),
             &world.api.events,
+            &Never,
             &cap_id
         ),
         look(
             &world.pool,
             world.api.downloads.as_ref(),
             &world.api.events,
+            &Never,
             &cap_id
         ),
     );
@@ -1606,6 +1678,7 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
         world.api.downloads.clone(),
         tiny_events,
         Stop(stop_rx),
+        Arc::new(Never),
     ));
     // Wait for startup reconcile to finish while dl_3 is still queued.
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1639,9 +1712,14 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
     );
 
     // Direct reconciliation afterwards is idempotent.
-    reconcile_waiting(&world.pool, world.api.downloads.as_ref(), &world.api.events)
-        .await
-        .unwrap();
+    reconcile_waiting(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &Never,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         read_capture_row(&world.pool, &lag_id).await,
         Some(("waiting".into(), Some("dl_4".into())))
@@ -1657,15 +1735,17 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
 async fn call_with_clock(
     api: &ApiState,
     clock: &Arc<AtomicI64>,
+    challenges: Arc<dyn Challenges>,
     method: Method,
     uri: &str,
     key: Option<&str>,
     body: Option<&Value>,
 ) -> (u16, Value) {
     let clock = Arc::clone(clock);
-    let routes = xd_feature_capture::http::captures::routes_with_clock(Arc::new(move || {
-        clock.load(Ordering::SeqCst)
-    }));
+    let routes = xd_feature_capture::http::captures::routes_looking(
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+        challenges,
+    );
     support::call_api(api, routes, method, uri, key, body).await
 }
 
@@ -1678,6 +1758,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     let (status, created) = call_with_clock(
         &world.api,
         &clock,
+        Arc::new(Never),
         Method::POST,
         "/captures",
         Some("k-clock"),
@@ -1695,6 +1776,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         &id,
     )
     .await
@@ -1706,6 +1788,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
         &world.pool,
         world.api.downloads.as_ref(),
         &world.api.events,
+        &Never,
         &id,
     )
     .await
@@ -1721,6 +1804,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     let (again_status, again) = call_with_clock(
         &world.api,
         &clock,
+        Arc::new(Never),
         Method::POST,
         "/captures",
         Some("k-clock"),
@@ -1736,6 +1820,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     let (fresh_status, fresh) = call_with_clock(
         &world.api,
         &clock,
+        Arc::new(Never),
         Method::POST,
         "/captures",
         Some("k-clock"),
@@ -1744,4 +1829,164 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     .await;
     assert_eq!(fresh_status, 201);
     assert_ne!(fresh["id"], id);
+}
+
+// ---------- XDWL-305: a site that wants a human check ----------
+
+const CLEARED: &str = "cf_clearance=passed";
+
+/// 403 with `cf-mitigated: challenge` until the request carries the cookie of a passed check.
+fn check_until_cookie() -> Answers {
+    let payload: Vec<u8> = (0_u32..2048).map(|i| (i % 241) as u8).collect();
+    Arc::new(move |seen| match seen.header("cookie") {
+        Some(cookie) if cookie.contains(CLEARED) => (200, Vec::new(), payload.clone()),
+        _ => (403, vec![("cf-mitigated", "challenge")], Vec::new()),
+    })
+}
+
+async fn held_for_check(server: &TestServer, harness: &Harness, key: &str) -> (String, String) {
+    let mut rx = harness.api.events.0.subscribe();
+    let body = capture_body(
+        &server.url("/file.zip"),
+        "file.zip",
+        "https://site.test/p",
+        json!([]),
+    );
+    let (status, created) = harness
+        .call(Method::POST, "/captures", Some(key), Some(&body))
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let capture_id = created["id"].as_str().unwrap().to_owned();
+    let data = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(Event::Module { name, data, .. }) = rx.recv().await {
+                assert_ne!(name, RETURN_EVENT, "the browser must not get the link back");
+                if name == HUMAN_CHECK_EVENT {
+                    return data;
+                }
+            }
+        }
+    })
+    .await
+    .expect("capture.human_check was not published");
+    (capture_id, data["download_id"].as_str().unwrap().to_owned())
+}
+
+async fn state_of(harness: &Harness, id: &str) -> Snapshot {
+    harness.api.downloads.get(id).await.expect("download")
+}
+
+#[tokio::test]
+async fn ac1_check_page_holds_the_download_and_the_new_cookie_completes_it() {
+    let server = TestServer::start_with_headers(check_until_cookie()).await;
+    let looker = Arc::new(Looker::new(Arc::new(lane::TcpLane::default())));
+    let harness = Harness::start_checking(looker).await;
+
+    let (capture_id, download_id) = held_for_check(&server, &harness, "k-human").await;
+
+    let (_, got) = harness
+        .call(Method::GET, &format!("/captures/{capture_id}"), None, None)
+        .await;
+    assert_eq!(got["state"], "receiving");
+    assert_eq!(got["reason"], HUMAN_CHECK);
+    let held = state_of(&harness, &download_id).await;
+    assert_eq!(held.state, State::Held);
+    assert_eq!(
+        held.hold.map(|hold| hold.code),
+        Some(HUMAN_CHECK.to_owned())
+    );
+    let before = server.seen().len();
+
+    // The person passes the check in a tab; the extension sends the cookies it read.
+    let mut request = held.request.clone();
+    request
+        .headers
+        .push(("Cookie".to_owned(), CLEARED.to_owned()));
+    harness
+        .api
+        .downloads
+        .patch(
+            &download_id,
+            Patch {
+                request: Some(request),
+                ..Patch::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let done = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let now = state_of(&harness, &download_id).await;
+            if now.state == State::Completed {
+                return now;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the download did not complete after the check");
+    assert_eq!(done.hold, None);
+    let file = std::fs::read(harness.dir.path().join(&done.name)).unwrap();
+    assert_eq!(file.len(), 2048);
+    assert!(server.seen().len() > before);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn ac2_closing_the_check_page_keeps_the_download_held_with_the_code() {
+    let server = TestServer::start_with_headers(check_until_cookie()).await;
+    let looker = Arc::new(Looker::new(Arc::new(lane::TcpLane::default())));
+    let harness = Harness::start_checking(looker).await;
+
+    let (_, download_id) = held_for_check(&server, &harness, "k-closed").await;
+    let requests = server.seen().len();
+
+    // The user closes the page without the check: nobody calls the engine.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let held = state_of(&harness, &download_id).await;
+    assert_eq!(held.state, State::Held);
+    assert_eq!(
+        held.hold.map(|hold| hold.code),
+        Some(HUMAN_CHECK.to_owned())
+    );
+    assert_eq!(
+        server.seen().len(),
+        requests,
+        "a held download asks nothing"
+    );
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn a_plain_refusal_with_the_looker_still_goes_back_to_the_browser() {
+    let server = TestServer::start(Arc::new(|_| (403, b"Forbidden".to_vec()))).await;
+    let looker = Arc::new(Looker::new(Arc::new(lane::TcpLane::default())));
+    let harness = Harness::start_checking(looker).await;
+    let mut rx = harness.api.events.0.subscribe();
+    let body = capture_body(
+        &server.url("/f.zip"),
+        "f.zip",
+        "https://site.test/p",
+        json!([]),
+    );
+    let (status, _) = harness
+        .call(Method::POST, "/captures", Some("k-plain"), Some(&body))
+        .await;
+    assert_eq!(status, 201);
+    let returned = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(Event::Module { name, .. }) = rx.recv().await {
+                return name;
+            }
+        }
+    })
+    .await
+    .expect("an event");
+    assert_eq!(returned, RETURN_EVENT);
+    harness.stop().await;
 }

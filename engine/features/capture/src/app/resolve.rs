@@ -270,12 +270,12 @@ impl Resolver for PageResolver {
     }
 }
 
-fn system_client() -> &'static Client {
+pub(crate) fn system_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(Client::system)
 }
 
-fn parse_http_url(link: &str) -> Result<Url, SourceError> {
+pub(crate) fn parse_http_url(link: &str) -> Result<Url, SourceError> {
     let url = Url::parse(link).map_err(|_| bad_link())?;
     if matches!(url.scheme(), "http" | "https") {
         Ok(url)
@@ -284,12 +284,12 @@ fn parse_http_url(link: &str) -> Result<Url, SourceError> {
     }
 }
 
-struct Fetched {
-    response: Response<Incoming>,
+pub(crate) struct Fetched {
+    pub(crate) response: Response<Incoming>,
     url: Url,
 }
 
-async fn fetch_chain(
+pub(crate) async fn fetch_chain(
     client: &Client,
     lane: &dyn Lane,
     start: &Url,
@@ -426,7 +426,7 @@ fn direct_found(url: &Url, headers: &HeaderMap, purpose: Purpose) -> Found {
     }
 }
 
-async fn read_limited(
+pub(crate) async fn read_limited(
     mut body: Incoming,
     limit: usize,
     deadline: Instant,

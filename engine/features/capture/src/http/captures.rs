@@ -11,6 +11,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes};
 
 use crate::app::captures::{Dropped, Offer, drop_capture, look, offer};
+use crate::app::challenge::{Challenges, Never};
 use crate::domain::capture::Capture;
 use crate::domain::input::{CaptureInput, key_of};
 
@@ -24,6 +25,9 @@ fn invalid(field: &str) -> Problem {
 
 /// Clock returning milliseconds since 1970 UTC.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// How the routes find out that a server wants a human check.
+pub type Looking = Arc<dyn Challenges>;
 
 fn now() -> i64 {
     let since = SystemTime::now()
@@ -69,6 +73,7 @@ impl From<Dropped> for Problem {
 pub(crate) async fn post(
     State(api): State<ApiState>,
     Extension(clock): Extension<Clock>,
+    Extension(challenges): Extension<Looking>,
     actor: Actor,
     headers: HeaderMap,
     body: Bytes,
@@ -80,9 +85,15 @@ pub(crate) async fn post(
         .and_then(|value| value.to_str().ok())
         .map_or_else(|| key_of(&new.request), str::to_owned);
     let made = offer(&api.pool, api.downloads.as_ref(), &key, new, clock()).await?;
-    let shown = look(&api.pool, api.downloads.as_ref(), &api.events, &made.id)
-        .await?
-        .unwrap_or(made);
+    let shown = look(
+        &api.pool,
+        api.downloads.as_ref(),
+        &api.events,
+        challenges.as_ref(),
+        &made.id,
+    )
+    .await?
+    .unwrap_or(made);
     Ok((StatusCode::CREATED, Json(shown)))
 }
 
@@ -98,9 +109,17 @@ pub(crate) async fn post(
 )]
 pub(crate) async fn get(
     State(api): State<ApiState>,
+    Extension(challenges): Extension<Looking>,
     Path(id): Path<String>,
 ) -> Result<Json<Capture>, Problem> {
-    let found = look(&api.pool, api.downloads.as_ref(), &api.events, &id).await?;
+    let found = look(
+        &api.pool,
+        api.downloads.as_ref(),
+        &api.events,
+        challenges.as_ref(),
+        &id,
+    )
+    .await?;
     found.map(Json).ok_or_else(missing)
 }
 
@@ -132,10 +151,21 @@ pub fn routes() -> Guarded {
 
 /// The routes of this part using `clock` for the duplicate-click window.
 pub fn routes_with_clock(clock: Clock) -> Guarded {
+    routes_looking(clock, Arc::new(Never))
+}
+
+/// The routes that use `challenges` to see a human check.
+pub fn routes_checking(challenges: Looking) -> Guarded {
+    routes_looking(Arc::new(now), challenges)
+}
+
+/// The routes using `clock` for the duplicate-click window and `challenges` to see a human check.
+pub fn routes_looking(clock: Clock, challenges: Looking) -> Guarded {
     let router = OpenApiRouter::new()
         .routes(routes!(post))
         .routes(routes!(get, delete))
-        .layer(Extension(clock));
+        .layer(Extension(clock))
+        .layer(Extension(challenges));
     Guarded {
         routes: Routes {
             module: "capture",

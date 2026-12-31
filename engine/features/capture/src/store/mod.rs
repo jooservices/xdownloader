@@ -11,6 +11,7 @@ use xd_core::source::Request;
 use xd_store_kit::{Migration, Pool, StoreError, append};
 
 use crate::domain::capture::{Capture, State};
+use crate::domain::challenge::HUMAN_CHECK;
 use crate::domain::fallback::{Try, full_request};
 
 /// The name of the module and the prefix of its tables.
@@ -476,6 +477,34 @@ pub(crate) async fn finish_return(
             "UPDATE capture_fallback SET tried = ?2, pending = NULL, retry_json = NULL \
              WHERE capture_id = ?1",
             params![id, tried_text],
+        )?;
+        append(tx, &event)?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Atomically marks the capture receiving with the reason `source.human_check`, forgets retry
+/// headers, and appends `event` (`capture.human_check`) to the outbox in the same transaction.
+pub(crate) async fn finish_hold(
+    pool: &Pool,
+    capture_id: &str,
+    download_id: &str,
+    event: &Event,
+) -> Result<bool, StoreError> {
+    let (id, download, event) = (capture_id.to_owned(), download_id.to_owned(), event.clone());
+    pool.write(move |tx| {
+        let changed = tx.execute(
+            "UPDATE capture_item SET state = 'receiving', reason = ?3 \
+             WHERE id = ?1 AND state = 'waiting' AND download_id = ?2",
+            params![id, download, HUMAN_CHECK],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE capture_fallback SET pending = NULL, retry_json = NULL WHERE capture_id = ?1",
+            params![id],
         )?;
         append(tx, &event)?;
         Ok(true)
