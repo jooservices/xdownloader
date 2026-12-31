@@ -5,6 +5,7 @@ mod common;
 mod content;
 mod contract;
 mod downloads;
+mod groups;
 mod guarded;
 mod insight;
 mod local_auth;

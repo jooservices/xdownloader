@@ -129,22 +129,55 @@ impl SqliteDownloads {
     where
         F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
     {
-        let row = Raw::of(s);
+        self.put_inner(s, mark, events, false, after).await
+    }
+
+    /// Like [`Self::put_with`], preserving an existing row's `group_id` and monotonic `revision`
+    /// when saving supervisor transitions (the supervisor never mutates `group` after creation).
+    ///
+    /// # Errors
+    /// The same as [`Self::put`]: then nothing was written.
+    pub(crate) async fn put_from_supervisor<F>(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        events: &[Event],
+        after: F,
+    ) -> Result<(), Error>
+    where
+        F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
+    {
+        self.put_inner(s, mark, events, true, after).await
+    }
+
+    async fn put_inner<F>(
+        &self,
+        s: &Snapshot,
+        mark: Option<&Mark>,
+        events: &[Event],
+        keep_group: bool,
+        after: F,
+    ) -> Result<(), Error>
+    where
+        F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
+    {
+        let mut snapshot = s.clone();
         let id = s.id.clone();
         let normal_link = xd_core::dedupe::normal(&s.request.link);
         let folded = xd_feature_library::fold(&format!("{} {}", s.name, s.request.site()));
         let mark = mark.map(mark_text);
-        let events = events.to_vec();
+        let mut events = events.to_vec();
         self.0
             .write(move |tx| {
-                let before: Option<String> = tx
-                    .query_row(
-                        "SELECT state FROM core_download WHERE id = ?1",
-                        params![&id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let previous = before.as_deref().map(state_of).transpose()?;
+                let existing = read_existing(tx, &id)?;
+                let previous = existing
+                    .as_ref()
+                    .map(|(state, _, _)| state_of(state))
+                    .transpose()?;
+                if keep_group && let Some((_, group, rev)) = existing {
+                    apply_preserved(&mut snapshot, &mut events, group, rev);
+                }
+                let row = Raw::of(&snapshot);
                 tx.execute(
                     &format!(
                         "INSERT OR REPLACE INTO core_download({COLUMNS}, normal_link) VALUES ({})",
@@ -161,6 +194,36 @@ impl SqliteDownloads {
                     .iter()
                     .try_for_each(|event| append(tx, event).map(drop))?;
                 after(tx, previous)
+            })
+            .await
+    }
+
+    /// Updates `group_id` and `revision` of an existing download and appends `event` in one
+    /// transaction.
+    ///
+    /// # Errors
+    /// The error of the store; then nothing was changed.
+    pub(crate) async fn set_group(
+        &self,
+        id: &str,
+        group: Option<&str>,
+        revision: u64,
+        event: &Event,
+    ) -> Result<bool, Error> {
+        let id = id.to_owned();
+        let group = group.map(str::to_owned);
+        let rev = i64::try_from(revision).unwrap_or(i64::MAX);
+        let event = event.clone();
+        self.0
+            .write(move |tx| {
+                let changed = tx.execute(
+                    "UPDATE core_download SET group_id = ?1, revision = ?2 WHERE id = ?3",
+                    params![group, rev, id],
+                )?;
+                if changed > 0 {
+                    append(tx, &event)?;
+                }
+                Ok(changed > 0)
             })
             .await
     }
@@ -323,6 +386,10 @@ impl SqliteDownloads {
                     "DELETE FROM library_note WHERE download_id = ?1",
                     params![id],
                 )?;
+                tx.execute(
+                    "DELETE FROM library_result WHERE download_id = ?1",
+                    params![id],
+                )?;
                 append(tx, &event).map(drop)
             })
             .await
@@ -439,6 +506,39 @@ async fn rebuild_search(pool: &Pool) -> Result<(), Error> {
 
 fn marks() -> String {
     vec!["?"; 21].join(", ")
+}
+
+fn read_existing(tx: &Tx<'_>, id: &str) -> Result<Option<(String, Option<String>, u64)>, Error> {
+    let row: Option<(String, Option<String>, i64)> = tx
+        .query_row(
+            "SELECT state, group_id, revision FROM core_download WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(state, group, rev)| (state, group, u64::try_from(rev).unwrap_or(0))))
+}
+
+fn apply_preserved(
+    snapshot: &mut Snapshot,
+    events: &mut [Event],
+    group: Option<String>,
+    existing_rev: u64,
+) {
+    snapshot.group = group;
+    if snapshot.revision <= existing_rev {
+        let next = if events.is_empty() {
+            existing_rev
+        } else {
+            existing_rev.saturating_add(1)
+        };
+        snapshot.revision = next;
+        for event in events {
+            if let Event::Changed { revision, .. } = event {
+                *revision = next;
+            }
+        }
+    }
 }
 
 fn put_mark(tx: &Tx<'_>, id: &str, mark: Option<&str>) -> Result<(), Error> {

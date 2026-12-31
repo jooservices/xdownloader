@@ -227,22 +227,38 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// Only `urgent` is wired: `true` makes the download urgent, `false` and nothing change
-    /// nothing. The other choices cannot be changed while the supervisor holds the download, so
-    /// a change of them is refused with `engine.not_ready` and nothing is done.
+    /// `group` and `urgent` are wired. The other choices cannot be changed while the supervisor
+    /// holds the download, so a change of them is refused with `engine.not_ready` and nothing is
+    /// done.
     async fn patch(
         &self,
         id: &str,
         patch: Patch,
         if_revision: Option<u64>,
     ) -> Result<(), ControlError> {
-        self.current(id, if_revision).await?;
-        let others = patch.request.is_some()
-            || patch.plan.is_some()
-            || patch.group.is_some()
-            || patch.target.is_some();
+        let now = self.current(id, if_revision).await?;
+        let others = patch.request.is_some() || patch.plan.is_some() || patch.target.is_some();
         if others {
             return Err(not_ready());
+        }
+        if patch.urgent == Some(true) && now.state == State::Completed {
+            return Err(denied("download.completed"));
+        }
+        if let Some(group) = patch.group {
+            let revision = now.revision.saturating_add(1);
+            let event = Event::Changed {
+                id: id.to_owned(),
+                revision,
+            };
+            let updated = self
+                .store
+                .set_group(id, group.as_deref(), revision, &event)
+                .await
+                .map_err(kept)?;
+            if !updated {
+                return Err(ControlError::NotFound);
+            }
+            let _ = self.events.0.send(event);
         }
         match patch.urgent {
             Some(true) => self.supervisor.urgent(id).await,
@@ -482,10 +498,6 @@ mod tests {
                 ..Patch::default()
             },
             Patch {
-                group: Some(None),
-                ..Patch::default()
-            },
-            Patch {
                 target: Some(Target::default()),
                 urgent: Some(true),
                 ..Patch::default()
@@ -495,6 +507,53 @@ mod tests {
             assert_eq!(commands.patch(&id, patch, None).await, Err(not_ready()));
         }
         assert_eq!(commands.get(&id).await.unwrap().state, State::Paused);
+    }
+
+    #[tokio::test]
+    async fn patch_group_sets_clears_and_survives_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+
+        let assign = Patch {
+            group: Some(Some("grp_1".into())),
+            ..Patch::default()
+        };
+        assert_eq!(commands.patch(&id, assign, Some(1)).await, Ok(()));
+        let after = commands.get(&id).await.unwrap();
+        assert_eq!(after.group.as_deref(), Some("grp_1"));
+        assert_eq!(after.revision, 2);
+
+        // Stale revision is rejected.
+        let stale = Patch {
+            group: Some(None),
+            ..Patch::default()
+        };
+        assert_eq!(
+            commands.patch(&id, stale, Some(1)).await,
+            Err(ControlError::Conflict { current: 2 })
+        );
+
+        // State transition preserves group_id and keeps revision monotonic.
+        assert_eq!(commands.set(&id, Desired::Running, Some(2)).await, Ok(()));
+        let queued = commands.get(&id).await.unwrap();
+        assert_eq!(queued.state, State::Queued);
+        assert_eq!(queued.group.as_deref(), Some("grp_1"));
+        assert!(queued.revision >= 3, "revision={}", queued.revision);
+
+        // Clear group_id.
+        let clear = Patch {
+            group: Some(None),
+            ..Patch::default()
+        };
+        assert_eq!(
+            commands.patch(&id, clear, Some(queued.revision)).await,
+            Ok(())
+        );
+        assert_eq!(commands.get(&id).await.unwrap().group, None);
     }
 
     #[tokio::test]
@@ -551,11 +610,13 @@ mod tests {
             .await
             .unwrap();
         let urgent = Patch {
+            group: Some(Some("grp_no".into())),
             urgent: Some(true),
             ..Patch::default()
         };
         let refused = commands.patch(&id, urgent, None).await;
         assert_eq!(refused, Err(denied("download.completed")));
+        assert_eq!(commands.get(&id).await.unwrap().group, None);
     }
 
     #[tokio::test]
