@@ -14,7 +14,10 @@ function manifest(browser) {
     version: "0.1.0",
     description: "Catch browser downloads with xDownloader",
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "scripting", "activeTab"],
-    optional_permissions: ["cookies", "webRequest", "proxy", "clipboardRead"],
+    optional_permissions:
+      browser === "firefox"
+        ? ["cookies", "webRequest", "webRequestBlocking", "proxy", "clipboardRead"]
+        : ["cookies", "webRequest", "proxy", "clipboardRead"],
     optional_host_permissions: ["<all_urls>"],
     content_scripts: [
       {
