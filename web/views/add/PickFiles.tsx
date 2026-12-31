@@ -1,0 +1,298 @@
+import { Button, Select, TextInput } from "@mantine/core";
+import { useAddResolvedFiles, useConnection, useResolution, useRoots, type Found, type NewDownload, type Resolution, type ResolutionResult } from "@xdownloader/data";
+import { useLanguage } from "@xdownloader/design/i18n";
+import { Dialog, Picker } from "@xdownloader/design/kit";
+import { Message } from "@xdownloader/design/Message";
+import { useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+import { Lost } from "./AddOne.tsx";
+import { initiallySelected, visibleFiles, type KindFilter } from "./pick-files-model.ts";
+import "./PickFiles.css";
+
+const LIST = "/downloads";
+const RESCAN_EVENT = "xdownloader:resolution-rescan";
+
+const TEXT = {
+  vi: {
+    title: "Chọn file cần tải",
+    found: "Tìm thấy",
+    files: "file",
+    on: "trên",
+    name: "Lọc theo tên",
+    nameHint: "Nhận cả biểu thức như *.zip",
+    kind: "Loại",
+    kindHint: "Chỉ hiện loại này",
+    all: "Tất cả",
+    file: "Phần mềm",
+    image: "Ảnh",
+    media: "Video",
+    page: "Trang web",
+    list: "File tìm được",
+    fits: "Hợp máy này",
+    unknownSize: "Chưa rõ dung lượng",
+    loading: "Đang tải danh sách file…",
+    scanning: "Đang quét trang…",
+    failed: "Không tải được danh sách file",
+    empty: "Không tìm thấy file nào",
+    rescan: "Quét lại, cuộn hết trang",
+    download: "Tải file đã chọn",
+    addFailed: "Không thêm được file. Mã lỗi: {code}",
+  },
+  en: {
+    title: "Choose files to download",
+    found: "Found",
+    files: "files",
+    on: "on",
+    name: "Filter by name",
+    nameHint: "Accepts patterns such as *.zip",
+    kind: "Type",
+    kindHint: "Show only this type",
+    all: "All",
+    file: "Programs",
+    image: "Images",
+    media: "Video",
+    page: "Web pages",
+    list: "Files found",
+    fits: "Fits this device",
+    unknownSize: "Size unknown",
+    loading: "Loading the file list…",
+    scanning: "Scanning the page…",
+    failed: "Could not load the file list",
+    empty: "No files found",
+    rescan: "Scan again, scroll the whole page",
+    download: "Download chosen files",
+    addFailed: "Could not add files. Error code: {code}",
+  },
+} as const;
+
+type Language = "vi" | "en";
+type Unit = { scale: number; name: string };
+
+function unitFor(size: number): Unit {
+  if (size >= 1_000_000_000) return { scale: 1_000_000_000, name: "GB" };
+  if (size >= 1_000_000) return { scale: 1_000_000, name: "MB" };
+  if (size >= 1_000) return { scale: 1_000, name: "KB" };
+  return { scale: 1, name: "B" };
+}
+
+function sizeText(size: number | null, language: Language): string {
+  if (size === null) return TEXT[language].unknownSize;
+  const unit = unitFor(size);
+  const amount = size / unit.scale;
+  const digits = amount < 10 && unit.scale !== 1 && !Number.isInteger(amount) ? 1 : 0;
+  const locale = language === "vi" ? "vi-VN" : "en-US";
+  const formatted = new Intl.NumberFormat(locale, { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(amount);
+  return `${formatted} ${unit.name}`;
+}
+
+function sourceText(resolution: Resolution, language: Language): string {
+  const words = TEXT[language];
+  const locale = language === "vi" ? "vi-VN" : "en-US";
+  const count = new Intl.NumberFormat(locale).format(resolution.items.length);
+  const source = resolution.title === null ? "" : ` ${words.on} ${resolution.title}`;
+  return `${words.found} ${count} ${words.files}${source}`;
+}
+
+function typeOptions(language: Language): { value: KindFilter; label: string }[] {
+  const words = TEXT[language];
+  return [
+    { value: "all", label: words.all },
+    { value: "file", label: words.file },
+    { value: "image", label: words.image },
+    { value: "media", label: words.media },
+    { value: "page", label: words.page },
+  ];
+}
+
+function targetFor(name: string, root: string | undefined): NewDownload["target"] {
+  return root === undefined ? undefined : { root, folder: "", name };
+}
+
+function linksFor(resolution: Resolution, indexes: ReadonlySet<number>, root: string | undefined): NewDownload[] {
+  return resolution.items.flatMap((item, index) => {
+    if (!indexes.has(index)) return [];
+    const target = targetFor(item.name, root);
+    return [{ url: item.link, resolution: resolution.id, ...(target === undefined ? {} : { target }) }];
+  });
+}
+
+function PickerList(p: {
+  items: Found[];
+  indexes: number[];
+  selected: ReadonlySet<number>;
+  label: string;
+  language: Language;
+  disabled: boolean;
+  onChange(indexes: number[]): void;
+}) {
+  const words = TEXT[p.language];
+  if (p.indexes.length === 0) return <p className="quiet" role="status">{words.empty}</p>;
+  const visible = new Set(p.indexes);
+  const picks = p.items.flatMap((item, index) => visible.has(index) ? [{
+    index,
+    name: item.name,
+    info: sizeText(item.size, p.language),
+    ...(item.fits ? { note: words.fits } : {}),
+    on: p.selected.has(index),
+  }] : []);
+  return (
+    <fieldset className="pick-files-disabled" disabled={p.disabled}>
+      <Picker
+        key={p.indexes.join(",")}
+        label={p.label}
+        items={picks}
+        onChange={(local) => {
+          const chosen = new Set(local);
+          p.onChange(picks.flatMap((pick, index) => chosen.has(index) ? [pick.index] : []));
+        }}
+      />
+    </fieldset>
+  );
+}
+
+function FileDialog(p: { language: Language; onClose(): void; footer: ReactNode; children: ReactNode }) {
+  return <Dialog size={700} title={TEXT[p.language].title} onClose={p.onClose} footer={p.footer}>{p.children}</Dialog>;
+}
+
+function PendingDialog(p: {
+  result: Exclude<ResolutionResult, { state: "ready" }>;
+  language: Language;
+  offline: boolean;
+  onClose(): void;
+}) {
+  const words = TEXT[p.language];
+  const message = p.result.state === "loading"
+    ? <p role="status" className="quiet">{words.loading}</p>
+    : <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={words.failed}>{p.result.code}</Message>;
+  return (
+    <FileDialog language={p.language} onClose={p.onClose} footer={<Button disabled>{words.download}</Button>}>
+      {p.offline && <Lost />}
+      {message}
+    </FileDialog>
+  );
+}
+
+function usePickerState(id: string, items: Found[]) {
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [selected, setSelected] = useState<ReadonlySet<number> | null>(null);
+  const visible = useMemo(() => visibleFiles(items, query, kind), [items, kind, query]);
+  const chosen = selected ?? new Set(initiallySelected(items));
+
+  useEffect(() => {
+    setQuery("");
+    setKind("all");
+    setSelected(null);
+  }, [id]);
+
+  function filterByName(value: string) {
+    setQuery(value);
+    setSelected(new Set(visibleFiles(items, value, kind)));
+  }
+
+  function filterByKind(value: string) {
+    const next = value as KindFilter;
+    setKind(next);
+    setSelected(new Set(visibleFiles(items, query, next)));
+  }
+
+  return { query, kind, visible, chosen, filterByName, filterByKind, select: setSelected };
+}
+
+function rootFor(roots: ReturnType<typeof useRoots>): string | undefined {
+  return roots.find((root) => root.default)?.id ?? roots[0]?.id;
+}
+
+function useResolvedActions(p: { id: string; resolution: Resolution; chosen: ReadonlySet<number>; root: string | undefined; offline: boolean }) {
+  const navigate = useNavigate();
+  const add = useAddResolvedFiles();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const canAdd = p.resolution.state === "done" && p.chosen.size > 0 && !p.offline && !busy;
+
+  async function addChosen() {
+    setBusy(true);
+    setFailure(undefined);
+    const answer = await add(linksFor(p.resolution, p.chosen, p.root));
+    if (answer.state === "accepted") {
+      void navigate(LIST);
+      return;
+    }
+    setBusy(false);
+    setFailure(answer.code);
+  }
+
+  function rescan() {
+    globalThis.dispatchEvent(new CustomEvent(RESCAN_EVENT, { detail: { resolutionId: p.id } }));
+  }
+
+  return { busy, failure, canAdd, addChosen, rescan };
+}
+
+function ResolutionContent(p: {
+  resolution: Resolution;
+  state: ReturnType<typeof usePickerState>;
+  language: Language;
+  offline: boolean;
+  busy: boolean;
+  id: string;
+  rescan(): void;
+}) {
+  if (p.resolution.state === "running") return <p role="status" className="quiet">{TEXT[p.language].scanning}</p>;
+  if (p.resolution.state === "failed") {
+    return <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={TEXT[p.language].failed}>{p.resolution.failure?.code ?? "resolution.failed"}</Message>;
+  }
+  const words = TEXT[p.language];
+  return (
+    <>
+      <p className="quiet">{sourceText(p.resolution, p.language)}</p>
+      <div className="pick-files-fields">
+        <TextInput label={words.name} description={words.nameHint} value={p.state.query} disabled={p.offline || p.busy} onChange={(event) => p.state.filterByName(event.currentTarget.value)} />
+        <Select label={words.kind} description={words.kindHint} data={typeOptions(p.language)} value={p.state.kind} disabled={p.offline || p.busy} allowDeselect={false} onChange={(value) => p.state.filterByKind(value as string)} />
+      </div>
+      <PickerList
+        items={p.resolution.items}
+        indexes={p.state.visible}
+        selected={p.state.chosen}
+        label={words.list}
+        language={p.language}
+        disabled={p.offline || p.busy}
+        onChange={(indexes) => p.state.select(new Set(indexes))}
+      />
+      <Button className="pick-files-rescan" variant="subtle" disabled={p.offline || p.busy} onClick={p.rescan}>
+        {words.rescan}
+      </Button>
+    </>
+  );
+}
+
+function ResolvedDialog(p: { id: string; resolution: Resolution; language: Language; offline: boolean; onClose(): void }) {
+  const picker = usePickerState(p.id, p.resolution.items);
+  const root = rootFor(useRoots().filter((candidate) => candidate.writable));
+  const actions = useResolvedActions({ id: p.id, resolution: p.resolution, chosen: picker.chosen, root, offline: p.offline });
+  const words = TEXT[p.language];
+  const footer = <Button disabled={!actions.canAdd} onClick={() => void actions.addChosen()}>{words.download}</Button>;
+  return (
+    <FileDialog language={p.language} onClose={p.onClose} footer={footer}>
+      {p.offline && <Lost />}
+      {actions.failure !== undefined && (
+        <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={words.failed}>
+          {words.addFailed.replace("{code}", actions.failure)}
+        </Message>
+      )}
+      <ResolutionContent resolution={p.resolution} state={picker} language={p.language} offline={p.offline} busy={actions.busy} id={p.id} rescan={actions.rescan} />
+    </FileDialog>
+  );
+}
+
+/** V24: choose resolved links, filter them by name and kind, then add the chosen files. */
+export function PickFiles(): JSX.Element {
+  const language = useLanguage();
+  const navigate = useNavigate();
+  const id = useSearchParams()[0].get("id") ?? "";
+  const result = useResolution(id);
+  const offline = useConnection().state !== "open";
+  const onClose = () => void navigate(LIST);
+  if (result.state === "ready") return <ResolvedDialog key={id} id={id} resolution={result.resolution} language={language} offline={offline} onClose={onClose} />;
+  return <PendingDialog result={result} language={language} offline={offline} onClose={onClose} />;
+}
