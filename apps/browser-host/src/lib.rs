@@ -13,7 +13,7 @@ pub mod session;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use engine::{Engine, START_LIMIT};
+use engine::Engine;
 use place::{Env, Host};
 
 /// The engine program: `XDL_ENGINE`, else `xdownloader` beside this program.
@@ -42,7 +42,7 @@ pub fn start(args: &[String], env: Env<'_>) -> ExitCode {
         let exe = std::env::current_exe().unwrap_or_default();
         return register::run(&args[1..], host, env, &home, &exe);
     }
-    let engine = Engine::new(home, program(env), START_LIMIT);
+    let engine = Engine::new(home, program(env));
     let done = runtime.block_on(session::run(
         tokio::io::stdin(),
         tokio::io::stdout(),

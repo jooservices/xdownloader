@@ -1,7 +1,7 @@
 //! The engine as the host sees it: find it by `engine.json` and `engine.key`, start it when it
 //! does not run, and speak to its API. The key is read here and goes nowhere else.
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -14,12 +14,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::time::Instant;
 
 use crate::message::{ENGINE_NOT_STARTED, HOST_BAD_MESSAGE, ToBrowser};
 
-/// How long a started engine has to answer `GET /health`.
-pub const START_LIMIT: Duration = Duration::from_secs(10);
+/// The exit code of an engine that finds another one holding its home folder.
+const ANOTHER_ENGINE: i32 = 3;
 /// How long one request to an engine may take until its answer begins.
 const ANSWER: Duration = Duration::from_secs(30);
 /// How long `GET /health` of an engine that may be starting may take.
@@ -98,7 +97,6 @@ pub struct Call<'a> {
 pub struct Engine {
     home: PathBuf,
     program: PathBuf,
-    limit: Duration,
     answer: Duration,
 }
 
@@ -219,13 +217,12 @@ fn event_of(block: &str) -> Option<Value> {
 }
 
 impl Engine {
-    /// An engine of `home`, started with `program`, given `limit` to answer.
+    /// An engine of `home`, started with `program`.
     #[must_use]
-    pub fn new(home: PathBuf, program: PathBuf, limit: Duration) -> Self {
+    pub fn new(home: PathBuf, program: PathBuf) -> Self {
         Self {
             home,
             program,
-            limit,
             answer: ANSWER,
         }
     }
@@ -243,7 +240,7 @@ impl Engine {
         read_file(&self.home).map(|f| f.version).unwrap_or_default()
     }
 
-    fn spawn(&self) -> Result<(), Failure> {
+    fn spawn(&self) -> Result<Child, Failure> {
         let mut command = Command::new(&self.program);
         command
             .arg("--no-browser")
@@ -253,14 +250,14 @@ impl Engine {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         detach(&mut command);
-        command.spawn().map(drop).map_err(|_| Failure::NotStarted)
+        command.spawn().map_err(|_| Failure::NotStarted)
     }
 
-    /// A new engine that has up to `limit` to answer. Two hosts may start one each: the engine
-    /// itself lets only one live, and both find it.
+    /// A new engine, awaited until `/health` answers. Two hosts may start one each: the engine
+    /// itself lets only one live (the other ends with code 3), and both find it. A start that ends
+    /// with another code can never answer.
     async fn start(&self) -> Result<Endpoint, Failure> {
-        self.spawn()?;
-        let end = Instant::now() + self.limit;
+        let mut child = self.spawn()?;
         loop {
             tokio::time::sleep(STEP).await;
             if let Some(point) = endpoint(&self.home)
@@ -268,7 +265,8 @@ impl Engine {
             {
                 return Ok(point);
             }
-            if Instant::now() >= end {
+            let ended = child.try_wait().map_err(|_| Failure::NotStarted)?;
+            if ended.is_some_and(|status| status.code() != Some(ANOTHER_ENGINE)) {
                 return Err(Failure::NotStarted);
             }
         }
