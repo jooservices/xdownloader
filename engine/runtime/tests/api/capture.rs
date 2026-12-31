@@ -50,11 +50,17 @@ async fn send_as(
 #[tokio::test]
 async fn mounted_capture_routes_match_openapi_yaml() {
     let rig = rig().await;
-    let routes = capture(&rig.state.pool).await.unwrap();
+    let routes = capture(&rig.state.pool, &rig.registry).await.unwrap();
     let code = serde_json::to_value(document(routes)).unwrap();
     assert_eq!(compare(&code, &approved_spec()), Vec::<String>::new());
     let paths = code["paths"].as_object().unwrap();
-    for path in ["/api/v1/captures", "/api/v1/captures/{id}"] {
+    for path in [
+        "/api/v1/captures",
+        "/api/v1/captures/{id}",
+        "/api/v1/resolutions",
+        "/api/v1/resolutions/{id}",
+        "/api/v1/link-checks",
+    ] {
         assert!(paths.contains_key(path), "{path}");
     }
 }
@@ -62,7 +68,10 @@ async fn mounted_capture_routes_match_openapi_yaml() {
 #[tokio::test]
 async fn roles_are_enforced_on_mounted_capture_routes() {
     let rig = rig().await;
-    let (router, _) = assemble(capture(&rig.state.pool).await.unwrap(), rig.state.clone());
+    let (router, _) = assemble(
+        capture(&rig.state.pool, &rig.registry).await.unwrap(),
+        rig.state.clone(),
+    );
 
     let refused_post = send_as(
         &router,
@@ -126,6 +135,58 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
     )
     .await;
     assert_eq!(dropped.status, StatusCode::NO_CONTENT, "{}", dropped.body);
+
+    let res_body = Bytes::from(json!({ "links": ["https://example.test/page"] }).to_string());
+    let refused_res = send_as(
+        &router,
+        Method::POST,
+        "/api/v1/resolutions",
+        Some(res_body),
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    refused_res.problem(403, "access.denied");
+
+    let missing_res = send_as(
+        &router,
+        Method::GET,
+        "/api/v1/resolutions/res_none",
+        None,
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    missing_res.problem(404, "resolution.missing");
+
+    let check_body = Bytes::from(json!({ "links": ["http://127.0.0.1:17999/a.bin"] }).to_string());
+    let refused_check = send_as(
+        &router,
+        Method::POST,
+        "/api/v1/link-checks",
+        Some(check_body.clone()),
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    refused_check.problem(403, "access.denied");
+
+    let checked = send_as(
+        &router,
+        Method::POST,
+        "/api/v1/link-checks",
+        Some(check_body),
+        "bob",
+        Role::Member,
+        Via::Web,
+    )
+    .await;
+    assert_eq!(checked.status, StatusCode::OK, "{}", checked.body);
+    assert_eq!(checked.body[0]["alive"], true);
+    assert_eq!(checked.body[0]["size"], 1000);
 }
 
 #[tokio::test]
@@ -142,6 +203,7 @@ async fn mount_returns_store_error_when_capture_schema_is_newer() {
     })
     .await
     .unwrap();
-    let error = capture(&pool).await.err().expect("newer schema");
+    let registry = tokio::sync::RwLock::new(xd_core::module::Registry::default());
+    let error = capture(&pool, &registry).await.err().expect("newer schema");
     assert_eq!(error.code(), "store.newer");
 }
