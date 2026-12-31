@@ -14,6 +14,10 @@ mod store;
 
 use xd_store_kit::{Migration, Pool, StoreError};
 
+pub use app::after::{
+    Completed, CompletedLookup, LISTENER as AFTER_LISTENER, ORDER, Runner, StepResult,
+    opening_risk, result_of, save_result,
+};
 pub use app::duplicates::{Record, groups};
 pub use app::remove::{Removed, TrashedFile, remove_files, restore};
 pub use domain::category::{Categories, CategoryRow, Clock, choose};
@@ -28,7 +32,7 @@ pub use store::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 9] = [
+const MIGRATIONS: [Migration; 10] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -80,6 +84,11 @@ INSERT INTO library_category VALUES
         module: MODULE,
         version: 9,
         sql: "CREATE TABLE library_note(download_id TEXT PRIMARY KEY, text TEXT, page_url TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 10,
+        sql: "CREATE TABLE library_result(download_id TEXT PRIMARY KEY, verified TEXT, scan TEXT, failure_json TEXT)",
     },
 ];
 

@@ -16,6 +16,23 @@ pub const KEY: &str = "recent_folders";
 pub const SETTINGS_SCHEMA: &str = r#"{
   "type": "object",
   "properties": {
+    "checksum": {
+      "type": "boolean",
+      "default": true
+    },
+    "signature": {
+      "type": "boolean",
+      "default": true
+    },
+    "scan": {
+      "type": "string",
+      "enum": ["off", "defender", "clamav", "auto"],
+      "default": "off"
+    },
+    "extract": {
+      "type": "boolean",
+      "default": false
+    },
     "recent_folders": {
       "type": "array",
       "items": { "type": "string" },
