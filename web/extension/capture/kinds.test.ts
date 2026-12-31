@@ -156,6 +156,11 @@ async function waitForCalls(calls: unknown[], count: number): Promise<void> {
   }
 }
 
+/** Lets the events that are already on their way run: for a call that must NOT happen. */
+async function settle(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+}
+
 function listen(server: Server): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -432,7 +437,7 @@ describe("page files and one-time links", () => {
     }), fake.browser, undefined, ALLOW_ALL);
     fake.emit({ id: 28241, state: { current: "interrupted" } });
     fake.emit({ id: 28241, state: { current: "complete" } });
-    await waitForCalls(host.calls, 1);
+    await settle();
     expect(host.calls).toHaveLength(0);
     expect(fake.listeners.size).toBe(0);
   });
