@@ -233,6 +233,26 @@ impl Supervisor {
         Ok(Some(state))
     }
 
+    /// Holds a download that has failed, for the reason, without letting it try again: the
+    /// signals `Start` and `Hold` follow each other under one lock, and the `Turn` that the start
+    /// would bring is dropped, so no worker gets a chance to fail the download once more before the
+    /// hold. A download that has not failed (for example one that another caller held a moment
+    /// ago) is left as it is, so two callers that hold the same failed download change it once.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id.
+    pub async fn hold_failed(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        let entry = self.inner.entry(id).ok_or(ControlError::NotFound)?;
+        let mut entry = entry.lock().await;
+        if entry.snapshot.state != State::Failed {
+            return Ok(());
+        }
+        who_paused(&mut entry, &Signal::Start, None);
+        let _ = self.inner.apply(&mut entry, 0, Signal::Start).await;
+        let _ = self.inner.apply(&mut entry, 0, Signal::Hold(reason)).await;
+        Ok(())
+    }
+
     /// Takes a download out of the control: its workers are told to stop and later signals of it
     /// are ignored. Gives back what the supervisor knew, so the caller can take it back with
     /// [`Supervisor::adopt`] when the removal fails; `None` for an unknown id. The downloads it

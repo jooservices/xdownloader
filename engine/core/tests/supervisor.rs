@@ -606,6 +606,73 @@ async fn a_failure_ends_the_download_and_a_start_tries_it_again() {
     assert!(matches!(rig.event().await, Event::Changed { .. }));
 }
 
+// XDWL-537: a failed download is held in one step; the start that brings it back must not get
+// a turn (a worker that fails it again) before the hold, and a second caller changes nothing.
+#[tokio::test]
+async fn a_failed_download_is_held_in_one_step_and_a_second_hold_changes_nothing() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    rig.supervisor
+        .signal("dl_a", 1, Signal::Failed(Failure::new("source.refused")))
+        .await;
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Failed));
+
+    let why = Failure::new("source.human_check");
+    assert_eq!(
+        rig.supervisor.hold_failed("dl_a", why.clone()).await,
+        Ok(())
+    );
+    let held = rig.store.last();
+    assert_eq!(held.state, State::Held);
+    assert_eq!(held.hold, Some(why.clone()));
+    assert_eq!(held.desired, Desired::Running);
+    assert_eq!(held.failure, None);
+    assert_eq!(rig.store.states().last(), Some(&State::Held));
+    assert_eq!(rig.lab.loaded.available_permits(), 0, "no new attempt");
+
+    let saves = rig.store.count();
+    assert_eq!(rig.supervisor.hold_failed("dl_a", why).await, Ok(()));
+    assert_eq!(rig.store.count(), saves);
+    assert_eq!(rig.store.last().revision, held.revision);
+
+    let other = rig
+        .supervisor
+        .hold_failed("dl_none", Failure::new("x"))
+        .await;
+    assert_eq!(other, Err(ControlError::NotFound));
+}
+
+// XDWL-537, the cause: with two plain signals the start is followed by its turn, so the new
+// attempt is running before the hold comes and the hold only orders it to stop.
+#[tokio::test]
+async fn a_start_and_a_hold_after_it_do_not_hold_a_failed_download_at_once() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    rig.supervisor
+        .signal("dl_a", 1, Signal::Failed(Failure::new("source.refused")))
+        .await;
+
+    rig.supervisor.signal("dl_a", 0, Signal::Start).await;
+    rig.runs(1).await;
+    let why = Failure::new("source.human_check");
+    rig.supervisor.signal("dl_a", 0, Signal::Hold(why)).await;
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
+}
+
+#[tokio::test]
+async fn a_download_that_has_not_failed_is_left_alone_by_a_hold_of_the_failed() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    let before = rig.store.count();
+    let held = rig.supervisor.hold_failed("dl_a", Failure::new("x")).await;
+    assert_eq!(held, Ok(()));
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
+    assert_eq!(rig.store.count(), before);
+}
+
 #[tokio::test]
 async fn a_probe_that_fails_or_panics_fails_the_download_with_a_code() {
     let rig = rig();

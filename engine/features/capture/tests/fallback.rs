@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -439,6 +439,8 @@ struct LiveDownloads {
     keep: Arc<MemKeep>,
     supervisor: Supervisor,
     next: Mutex<u64>,
+    /// How often a caller started a download with a plain `set(Running)`.
+    starts: Arc<AtomicU32>,
 }
 
 #[async_trait]
@@ -500,7 +502,10 @@ impl Downloads for LiveDownloads {
     }
     async fn set(&self, id: &str, desired: Desired, _: Option<u64>) -> Result<(), ControlError> {
         let signal = match desired {
-            Desired::Running => Signal::Start,
+            Desired::Running => {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                Signal::Start
+            }
             Desired::Paused => Signal::Stop,
         };
         self.supervisor.signal(id, 0, signal).await;
@@ -509,6 +514,9 @@ impl Downloads for LiveDownloads {
     async fn hold(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
         self.supervisor.signal(id, 0, Signal::Hold(reason)).await;
         Ok(())
+    }
+    async fn hold_failed(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        self.supervisor.hold_failed(id, reason).await
     }
     async fn clear(&self, id: &str, _: &str) -> Result<(), ControlError> {
         self.supervisor.signal(id, 0, Signal::Clear).await;
@@ -546,6 +554,7 @@ struct Harness {
     stop: watch::Sender<bool>,
     watcher: tokio::task::JoinHandle<()>,
     challenges: Arc<dyn Challenges>,
+    starts: Arc<AtomicU32>,
 }
 
 impl Harness {
@@ -569,10 +578,12 @@ impl Harness {
         });
         // Like the runtime: a restarted download waits for its turn, so a hold can reach it first.
         let supervisor = Supervisor::by_caller(keep.clone(), work, events.clone());
+        let starts = Arc::new(AtomicU32::new(0));
         let downloads: Arc<dyn Downloads> = Arc::new(LiveDownloads {
             keep,
             supervisor,
             next: Mutex::new(0),
+            starts: starts.clone(),
         });
         let (stop, stop_rx) = watch::channel(false);
         let watcher = tokio::spawn(watch_fallback(
@@ -595,6 +606,7 @@ impl Harness {
             stop,
             watcher,
             challenges,
+            starts,
         }
     }
 
@@ -1931,6 +1943,67 @@ async fn ac1_check_page_holds_the_download_and_the_new_cookie_completes_it() {
     let file = std::fs::read(harness.dir.path().join(&done.name)).unwrap();
     assert_eq!(file.len(), 2048);
     assert!(server.seen().len() > before);
+
+    harness.stop().await;
+}
+
+// XDWL-537: many callers look at the same capture while its download is held for the check. The
+// download ends held, once: the revision of a held download does not move any more.
+#[tokio::test]
+async fn callers_that_look_at_the_same_check_at_once_hold_the_download_once() {
+    let server = TestServer::start_with_headers(check_until_cookie()).await;
+    let looker = Arc::new(Looker::new(Arc::new(lane::TcpLane::default())));
+    let harness = Harness::start_checking(looker).await;
+    let mut rx = harness.api.events.0.subscribe();
+    let body = capture_body(
+        &server.url("/file.zip"),
+        "file.zip",
+        "https://site.test/p",
+        json!([]),
+    );
+    let (status, created) = harness
+        .call(Method::POST, "/captures", Some("k-many"), Some(&body))
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let capture_id = created["id"].as_str().unwrap().to_owned();
+    let uri = format!("/captures/{capture_id}");
+
+    let held = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let looks = (0..8).map(|_| harness.call(Method::GET, &uri, None, None));
+            futures_util::future::join_all(looks).await;
+            while let Ok(event) = rx.try_recv() {
+                if matches!(&event, Event::Module { name, .. } if name == HUMAN_CHECK_EVENT) {
+                    return;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(held.is_ok(), "capture.human_check was not published");
+
+    let download_id = harness.call(Method::GET, &uri, None, None).await.1["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let settled = state_of(&harness, &download_id).await;
+    assert_eq!(settled.state, State::Held);
+    assert_eq!(
+        settled.hold.as_ref().map(|hold| hold.code.as_str()),
+        Some(HUMAN_CHECK)
+    );
+    for _ in 0..4 {
+        let looks = (0..8).map(|_| harness.call(Method::GET, &uri, None, None));
+        futures_util::future::join_all(looks).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = state_of(&harness, &download_id).await;
+    assert_eq!(after.state, State::Held);
+    assert_eq!(after.revision, settled.revision, "a hold that is repeated");
+    // The restart and the hold are one step of the core: a plain start (which gives the new
+    // attempt a turn before the hold, and fails it again on a 403) is never sent.
+    assert_eq!(harness.starts.load(Ordering::SeqCst), 0);
 
     harness.stop().await;
 }

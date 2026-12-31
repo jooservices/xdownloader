@@ -311,6 +311,10 @@ impl Downloads for Commands {
         Ok(())
     }
 
+    async fn hold_failed(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        self.supervisor.hold_failed(id, reason).await
+    }
+
     async fn clear(&self, id: &str, code: &str) -> Result<(), ControlError> {
         let now = self.current(id, None).await?;
         if now.hold.is_some_and(|hold| hold.code == code) {
@@ -893,6 +897,38 @@ mod tests {
         let code = failed.failure.map(|failure| failure.code);
         assert_eq!(code.as_deref(), Some("source.unsupported"));
         commands.hold(&id, Failure::new("vpn.down")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_is_held_in_one_step_and_a_second_hold_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let mut failed = store.one(&id).await.unwrap().unwrap();
+        failed.state = State::Failed;
+        failed.desired = Desired::Running;
+        failed.failure = Some(Failure::new("source.refused"));
+        store.put(&failed, None, None).await.unwrap();
+        commands
+            .adopt_stored(&DiskFiles::new(BTreeMap::new()))
+            .await
+            .unwrap();
+        assert_eq!(commands.get(&id).await.unwrap().state, State::Failed);
+
+        let why = Failure::new("source.human_check");
+        assert_eq!(commands.hold_failed(&id, why.clone()).await, Ok(()));
+        let held = commands.get(&id).await.unwrap();
+        assert_eq!(held.state, State::Held);
+        assert_eq!(held.hold, Some(why.clone()));
+        assert_eq!(held.failure, None);
+
+        assert_eq!(commands.hold_failed(&id, why).await, Ok(()));
+        assert_eq!(commands.get(&id).await.unwrap().revision, held.revision);
+        let gone = commands.hold_failed("dl_missing", Failure::new("x")).await;
+        assert_eq!(gone, Err(ControlError::NotFound));
     }
 
     #[tokio::test]
