@@ -183,24 +183,6 @@ async fn ac3_a_move_to_the_place_it_has_changes_nothing() {
 }
 
 #[tokio::test]
-async fn ac3_a_taken_name_is_refused_and_both_files_stay() {
-    let rig = rig(false);
-    let bytes = big(&rig, "a.bin", 10);
-    fs::write(rig.path("b", "a.bin"), b"other").unwrap();
-    let failure = move_file(
-        &rig.files,
-        &place("a", "a.bin"),
-        &place("b", "a.bin"),
-        rig.stop(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure.code, "file.exists");
-    assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
-    assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), b"other");
-}
-
-#[tokio::test]
 async fn ac3_a_missing_file_is_refused() {
     let rig = rig(false);
     let failure = move_file(
@@ -270,9 +252,9 @@ async fn ac1_an_interrupted_copy_leaves_the_old_file_whole_and_no_half_file() {
     assert!(rig.names("b").is_empty());
 }
 
-#[tokio::test]
-async fn ac1_a_taken_name_on_another_disk_is_refused_and_nothing_is_copied() {
-    let rig = rig(true);
+/// A name that is taken is refused and both files stay, on one disk and on two.
+async fn taken_name_is_refused(apart: bool) {
+    let rig = rig(apart);
     let bytes = big(&rig, "a.bin", 100);
     fs::write(rig.path("b", "a.bin"), b"other").unwrap();
     let failure = move_file(
@@ -286,6 +268,17 @@ async fn ac1_a_taken_name_on_another_disk_is_refused_and_nothing_is_copied() {
     assert_eq!(failure.code, "file.exists");
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert_eq!(rig.names("b"), ["a.bin"]);
+    assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), b"other");
+}
+
+#[tokio::test]
+async fn ac3_a_taken_name_is_refused_and_both_files_stay() {
+    taken_name_is_refused(false).await;
+}
+
+#[tokio::test]
+async fn ac1_a_taken_name_on_another_disk_is_refused_and_nothing_is_copied() {
+    taken_name_is_refused(true).await;
 }
 
 #[tokio::test]
