@@ -11,6 +11,28 @@ export interface RelayEnv {
   page: Pick<Window, "addEventListener" | "postMessage" | "location">;
   /** Hands the command to the background of the extension. */
   send(message: { type: string; downloadId: string }): void;
+  /** The origin of the engine the extension is connected to, or undefined when it is not known. */
+  engineOrigin(): Promise<string | undefined>;
+}
+
+/** The question of the content script to the background: which engine origin do you know? */
+export const ENGINE_ORIGIN_QUERY = "engine-origin";
+
+/** Answers the engine origin question of a content script; false when the message is another one. */
+export function answerEngineOrigin(
+  message: unknown,
+  engineOrigin: () => string | undefined,
+  respond: (answer: { origin: string | undefined }) => void,
+): boolean {
+  if ((message as { type?: unknown } | null)?.type !== ENGINE_ORIGIN_QUERY) return false;
+  respond({ origin: engineOrigin() });
+  return true;
+}
+
+/** Asks the background for the engine origin; a failed or malformed answer means unknown. */
+export async function askEngineOrigin(ask: (message: { type: string }) => Promise<unknown>): Promise<string | undefined> {
+  const answer = (await ask({ type: ENGINE_ORIGIN_QUERY }).catch(() => undefined)) as { origin?: unknown } | undefined;
+  return typeof answer?.origin === "string" ? answer.origin : undefined;
 }
 
 /** The id of the download that a page message asks to verify, or null for any other message. */
@@ -22,13 +44,18 @@ export function verifyRequest(data: unknown): string | null {
 
 /**
  * Passes a "Mở để xác minh" press of the Web page on to the background and acknowledges it, so the
- * page knows an extension is connected. Without this script in the page the page gets no answer.
+ * page knows an extension is connected. Only the page of the engine the extension is connected to
+ * is served; any other page gets no answer and nothing is sent, so it cannot even detect the extension.
  */
 export function relayVerify(env: RelayEnv): void {
   env.page.addEventListener("message", (event) => {
     const id = event.source === env.page ? verifyRequest(event.data) : null;
     if (id === null) return;
-    env.send({ type: VERIFY_COMMAND, downloadId: id });
-    env.page.postMessage({ channel: EXTENSION_CHANNEL, type: VERIFY_COMMAND, downloadId: id }, env.page.location.origin);
+    void env.engineOrigin().then((engine) => {
+      const origin = env.page.location.origin;
+      if (engine === undefined || origin !== engine) return;
+      env.send({ type: VERIFY_COMMAND, downloadId: id });
+      env.page.postMessage({ channel: EXTENSION_CHANNEL, type: VERIFY_COMMAND, downloadId: id }, origin);
+    });
   });
 }
