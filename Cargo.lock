@@ -5426,6 +5426,7 @@ dependencies = [
  "xd-platform-secrets",
  "xd-source-http",
  "xd-source-webdav",
+ "xd-step-checksum",
  "xd-store-kit",
  "xd-test-kit",
 ]

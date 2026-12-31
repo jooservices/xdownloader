@@ -11,7 +11,7 @@ use utoipa::IntoParams;
 use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag};
 use xd_core::control::{ControlError, Downloads, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
-use xd_feature_library::{Text, save_text, text_of};
+use xd_feature_library::{result_of, save_text, text_of};
 
 use super::convert::{check_names, download};
 use super::filter::{ListQuery, core_limit};
@@ -20,9 +20,11 @@ use super::support::{keyed, parse};
 use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
 use super::{App, DEFAULT_ROOT, PREFIX};
 
-/// The tags, the note and the source page of a download.
-async fn text(api: &ApiState, id: &str) -> Result<Text, Problem> {
-    Ok(text_of(&api.pool, id).await?)
+/// The wire view of a download, including its library text and post-download step result.
+async fn render(api: &ApiState, snapshot: &Snapshot) -> Result<Download, Problem> {
+    let text = text_of(&api.pool, &snapshot.id).await?;
+    let step = result_of(&api.pool, &snapshot.id).await?;
+    Ok(download(snapshot, text, step))
 }
 
 async fn shown(
@@ -31,8 +33,8 @@ async fn shown(
     snapshot: &Snapshot,
 ) -> Result<Response, Problem> {
     let headers = AppendHeaders([(header::ETAG, etag(snapshot.revision))]);
-    let text = text(api, &snapshot.id).await?;
-    Ok((status, headers, Json(download(snapshot, text))).into_response())
+    let item = render(api, snapshot).await?;
+    Ok((status, headers, Json(item)).into_response())
 }
 
 impl App {
@@ -90,7 +92,7 @@ pub(super) async fn list(
     let total = total(api.downloads.as_ref(), &query, &page).await;
     let mut items = Vec::with_capacity(page.items.len());
     for snapshot in &page.items {
-        items.push(download(snapshot, text(&api, &snapshot.id).await?));
+        items.push(render(&api, snapshot).await?);
     }
     Ok(Json(DownloadPage {
         items,

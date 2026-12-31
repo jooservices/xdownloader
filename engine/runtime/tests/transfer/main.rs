@@ -5,6 +5,7 @@ mod categories;
 mod flow;
 mod insight;
 mod queues;
+mod resolutions_and_checksum;
 mod rig;
 mod tags;
 mod wiring;

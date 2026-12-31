@@ -1,4 +1,5 @@
 //! Assembly of the engine: the only place that names the modules.
+mod checksum;
 mod commands;
 mod daily;
 mod damaged;
@@ -416,11 +417,13 @@ pub async fn serve(
             Arc::new(library::SystemClock),
         ),
     ))));
+    checksum::register(&mut all);
     let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
     let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
     let secrets: Arc<dyn Secrets> = Arc::new(unready::NoSecrets);
     let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
     let settings = Arc::new(opened.map_err(StartError::Store)?);
+    let library_settings = settings.watch(xd_feature_library::MODULE);
     let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
     let Core {
@@ -438,7 +441,7 @@ pub async fn serve(
         },
         pool.clone(),
         &events,
-        secrets,
+        secrets.clone(),
         os.clone(),
         hub.clone(),
     )
@@ -446,6 +449,16 @@ pub async fn serve(
     let app = Arc::new(
         http::App::new(registry.clone(), cx.files, &folder, desk).with_supervisor(supervisor),
     );
+    let runner = checksum::after_runner(
+        pool.clone(),
+        registry.clone(),
+        cx.downloads.clone(),
+        secrets,
+        events.clone(),
+        library_settings,
+        folder,
+    )
+    .await;
     let modules = http::Modules::new(registry.clone(), manifests, settings).switching(switch);
     let folder = damaged::folder(&options.home);
     let backups = Arc::new(http::Backups::ready(
@@ -460,8 +473,10 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
-    let features = feature_routes(&pool, cx.downloads.clone(), module_ids, files).await?;
+    let features =
+        feature_routes(&pool, &registry, cx.downloads.clone(), module_ids, files).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
+    let after = tokio::spawn(runner.listen(stop.clone()));
     // Subscribe and reconcile waiting captures before starting the scheduler so no early failure
     // is missed and restored captures advance automatically after a restart.
     let fallbacks = tokio::spawn(xd_feature_capture::app::fallback::watch(
@@ -503,19 +518,24 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = tokio::join!(copies, feed, starts, fallbacks);
-    let mut registry = registry.write().await;
-    for id in ids {
-        registry.stop(id).await;
-    }
+    let _ = tokio::join!(copies, feed, starts, fallbacks, after);
+    stop_modules(&registry, &ids).await;
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
 }
 
+async fn stop_modules(registry: &RwLock<Registry>, ids: &[&str]) {
+    let mut registry = registry.write().await;
+    for id in ids {
+        registry.stop(id).await;
+    }
+}
+
 /// Prepares the feature tables and returns the guarded routes of the mounted features.
 async fn feature_routes(
     pool: &xd_store_kit::Pool,
+    registry: &RwLock<Registry>,
     downloads: Arc<dyn Downloads>,
     module_ids: Vec<String>,
     files: Arc<DiskFiles>,
@@ -523,9 +543,14 @@ async fn feature_routes(
     let mut routes = http::insight(pool, downloads, module_ids)
         .await
         .map_err(StartError::Store)?;
-    routes.extend(http::capture(pool).await.map_err(StartError::Store)?);
+    routes.extend(
+        http::capture(pool, registry)
+            .await
+            .map_err(StartError::Store)?,
+    );
     routes.extend(http::categories(files));
     routes.extend(http::tags());
+    routes.extend(http::groups());
     Ok(routes)
 }
 
@@ -980,7 +1005,8 @@ mod tests {
         .unwrap();
         let downloads: Arc<dyn Downloads> = Arc::new(unready::stubs::NoDownloads);
         let files = disk(&dir.path().join("downloads")).unwrap();
-        let err = feature_routes(&pool, downloads, Vec::new(), files)
+        let registry = RwLock::new(Registry::default());
+        let err = feature_routes(&pool, &registry, downloads, Vec::new(), files)
             .await
             .err()
             .expect("newer insight schema");

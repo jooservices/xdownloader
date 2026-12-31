@@ -128,3 +128,59 @@ async fn a_damaged_body_is_refused_and_a_refusing_computer_is_reported() {
     let refused = open(&rig, &download.id, here, &[], &json!({"what": "file"})).await;
     refused.problem(500, "os.refused");
 }
+
+#[tokio::test]
+async fn test_opening_risk_refuses_mismatched_and_infected_unless_accepted() {
+    let rig = rig().await;
+    let here = Some("127.0.0.1:5000");
+
+    let mismatched = finished(&rig).await;
+    let mismatch = xd_core::control::Failure::new("checksum.mismatch")
+        .with("expected", "aaaa")
+        .with("actual", "bbbb");
+    xd_feature_library::save_result(
+        &rig.state.pool,
+        &mismatched.id,
+        mismatched.revision,
+        &xd_feature_library::StepResult {
+            verified: "mismatched".into(),
+            scan: "unchecked".into(),
+            failure: Some(mismatch),
+        },
+    )
+    .await
+    .unwrap();
+
+    let blocked = open(&rig, &mismatched.id, here, &[], &json!({"what": "file"})).await;
+    let values = blocked.problem(409, "checksum.mismatch");
+    assert_eq!(values["expected"], "aaaa");
+    assert_eq!(values["actual"], "bbbb");
+    assert!(calls(&rig).is_empty());
+
+    let accepted = open(
+        &rig,
+        &mismatched.id,
+        here,
+        &[],
+        &json!({"what": "file", "accept_risk": true}),
+    )
+    .await;
+    assert_eq!(accepted.status, 204);
+    assert_eq!(calls(&rig), [Call::Open(rig.folder.join("a.pdf"))]);
+
+    let infected = finished(&rig).await;
+    xd_feature_library::save_result(
+        &rig.state.pool,
+        &infected.id,
+        infected.revision,
+        &xd_feature_library::StepResult {
+            verified: "matched".into(),
+            scan: "infected".into(),
+            failure: Some(xd_core::control::Failure::new("scan.infected").with("name", "Eicar")),
+        },
+    )
+    .await
+    .unwrap();
+    let virus = open(&rig, &infected.id, here, &[], &json!({"what": "file"})).await;
+    assert_eq!(virus.problem(409, "scan.infected")["name"], "Eicar");
+}

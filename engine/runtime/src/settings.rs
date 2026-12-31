@@ -199,6 +199,14 @@ impl Settings {
         Arc::new(Wired { module, settings })
     }
 
+    /// Watches the live settings of `module`, or stays `Null` when `module` is not registered.
+    pub(crate) fn watch(&self, module: &str) -> watch::Receiver<Value> {
+        self.kits.get(module).map_or_else(
+            || watch::channel(Value::Null).1,
+            |kit| kit.sender.subscribe(),
+        )
+    }
+
     /// The schema, the value (secrets hidden) and the revision of a module.
     ///
     /// # Errors
@@ -433,6 +441,26 @@ mod tests {
             .await;
         assert_eq!(missed.expect_err("missing").code, "module.missing");
         assert!(settings.read(xd_feature_library::MODULE).await.is_err());
+        assert_eq!(
+            *settings.watch(xd_feature_library::MODULE).borrow(),
+            Value::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_streams_live_updates_for_a_registered_module() {
+        let (_dir, settings) = opened(&[manifest()]).await;
+        let watched = settings.watch(xd_feature_library::MODULE);
+        assert_eq!(watched.borrow()["checksum"], json!(true));
+        settings
+            .change(
+                xd_feature_library::MODULE,
+                json!({ "checksum": false }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(watched.borrow()["checksum"], json!(false));
     }
 
     #[test]

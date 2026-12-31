@@ -66,7 +66,7 @@ impl Keep for Diary {
         let state = download.state;
         let failure = download.failure.clone();
         self.store
-            .put_with(download, mark, events, move |tx, before| {
+            .put_from_supervisor(download, mark, events, move |tx, before| {
                 record_change(tx, &id, before, state, failure.as_ref())
             })
             .await
