@@ -198,7 +198,9 @@ impl Commands {
         desired: Desired,
         headers: Vec<(String, String)>,
     ) -> Result<(), ControlError> {
-        let state = self.supervisor.set_headers(id, headers).await?;
+        let Some(state) = self.supervisor.set_headers(id, headers).await? else {
+            return Ok(());
+        };
         if state == State::Held {
             if desired != Desired::Running {
                 self.supervisor.signal(id, 0, Signal::Start).await;
@@ -926,7 +928,47 @@ mod tests {
         assert_eq!(after.hold, None);
         assert_eq!(after.request.headers, [("Cookie".into(), "ok=1".into())]);
 
-        // Queued download refuses headers with download.running.
+        // Applying unchanged headers directly is a no-op and does not change revision or state.
+        let before_noop = commands.get(&held_id).await.unwrap();
+        assert_eq!(
+            commands
+                .apply_headers(&held_id, before_noop.desired, vec![])
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            commands
+                .apply_headers("dl_missing", Desired::Running, vec![])
+                .await,
+            Err(ControlError::NotFound)
+        );
+        assert_eq!(
+            commands.get(&held_id).await.unwrap().revision,
+            before_noop.revision
+        );
+
+        // Queued download accepts an unchanged request (omitting hidden Cookie) as a no-op.
+        let mut same_q = after.request.clone();
+        same_q.headers.clear();
+        assert_eq!(
+            commands
+                .patch(
+                    &held_id,
+                    Patch {
+                        request: Some(same_q),
+                        ..Patch::default()
+                    },
+                    Some(after.revision),
+                )
+                .await,
+            Ok(())
+        );
+        assert_eq!(
+            commands.get(&held_id).await.unwrap().revision,
+            after.revision
+        );
+
+        // Queued download refuses changed headers with download.running.
         let mut bad_q = after.request.clone();
         bad_q.headers = vec![("Cookie".into(), "nope=1".into())];
         assert_eq!(
