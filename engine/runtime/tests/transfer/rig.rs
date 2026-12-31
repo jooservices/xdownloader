@@ -1,4 +1,5 @@
 //! The engine, a source that misbehaves on command, and a client of the API.
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use futures_util::stream;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use xd_core::control::{Failure, Stop};
@@ -25,6 +26,7 @@ use xd_core::source::{
     SourceError, Transfer,
 };
 use xd_platform_os::fake::FakeOs;
+use xd_runtime::http::Listen;
 use xd_runtime::{Computer, Options, StartError, serve};
 
 /// The byte of the fake file at a position.
@@ -408,11 +410,6 @@ pub struct Engine {
     task: JoinHandle<Result<(), StartError>>,
 }
 
-async fn free_port() -> u16 {
-    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    socket.local_addr().unwrap().port()
-}
-
 async fn ready(port: u16) -> bool {
     let Ok(mut socket) = TcpStream::connect(("127.0.0.1", port)).await else {
         return false;
@@ -456,14 +453,16 @@ impl Engine {
 
     async fn sorting_in(dir: TempDir, script: &Arc<Script>, parts: Setup) -> Self {
         let home = dir.path().join("home");
-        let port = free_port().await;
         let (stop, rx) = watch::channel(false);
         let options = Options {
             home: home.clone(),
-            port,
+            port: 0,
             open_browser: false,
             web_dir: None,
-            listen: None,
+            listen: Some(Listen {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                allow_remote: false,
+            }),
         };
         let computer = Computer {
             os: Arc::new(FakeOs::default()),
@@ -478,6 +477,7 @@ impl Engine {
                 && let Some(port) = file["port"]
                     .as_u64()
                     .and_then(|port| u16::try_from(port).ok())
+                    .filter(|&port| port > 0)
                 && ready(port).await
             {
                 break port;

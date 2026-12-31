@@ -1,4 +1,5 @@
 //! The copies of the download list: routes, a damaged database at start, and the restoration.
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tower::ServiceExt;
 use xd_core::control::Stop;
-use xd_runtime::http::{Backups, backup_routes, damaged_router};
+use xd_runtime::http::{Backups, Listen, backup_routes, damaged_router};
 use xd_runtime::{EngineFile, Options, run};
 
 async fn pool_in(home: &Path) -> xd_store_kit::Pool {
@@ -59,17 +60,29 @@ struct Running {
 
 impl Running {
     async fn start(dir: tempfile::TempDir) -> Self {
-        let port = free_port_sync();
         let (stop, rx) = watch::channel(false);
         let options = Options {
             home: dir.path().to_path_buf(),
-            port,
+            port: 0,
             open_browser: false,
             web_dir: None,
-            listen: None,
+            listen: Some(Listen {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                allow_remote: false,
+            }),
         };
-        let engine = tokio::spawn(run(options, Stop(rx)));
-        until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+        let mut engine = tokio::spawn(run(options, Stop(rx)));
+        let port = loop {
+            if let Some(file) = EngineFile::read(dir.path())
+                && file.port > 0
+            {
+                break file.port;
+            }
+            tokio::select! {
+                result = &mut engine => panic!("the engine ended before readiness: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        };
         let key = std::fs::read_to_string(dir.path().join("engine.key")).unwrap();
         Self {
             dir,
@@ -196,14 +209,6 @@ async fn the_routes_say_what_the_approved_file_says() {
     );
 }
 
-fn free_port_sync() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 async fn http(port: u16, method: &str, path: &str, key: Option<&str>) -> (u16, Value) {
     try_http(port, method, path, key).await.unwrap()
 }
@@ -224,16 +229,6 @@ async fn try_http(port: u16, method: &str, path: &str, key: Option<&str>) -> Opt
     let end = body.rfind(['}', ']']).map_or(start, |e| e + 1);
     let json = serde_json::from_str(&body[start..end]).unwrap_or(Value::Null);
     Some((status, json))
-}
-
-async fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    for _ in 0..500 {
-        if ready() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("timeout: {what}");
 }
 
 async fn home_with_one_copy_and_damage() -> (tempfile::TempDir, PathBuf) {
@@ -272,13 +267,18 @@ async fn ac1_a_damaged_database_offers_the_copy_and_the_restoration_brings_the_l
     let path = format!("/api/v1/backups/{id}/restorations");
     let (status, operation) = http(port, "POST", &path, Some(&key)).await;
     assert_eq!((status, operation["state"].as_str()), (202, Some("done")));
-    let mut answer = (0, Value::Null);
+    let (mut port, mut answer) = (port, (0, Value::Null));
     for _ in 0..200 {
-        answer = try_http(port, "GET", "/api/v1/health", None)
-            .await
-            .unwrap_or_default();
-        if answer.0 == 200 {
-            break;
+        if let Some(file) = EngineFile::read(running.dir.path())
+            && file.port > 0
+        {
+            port = file.port;
+            answer = try_http(port, "GET", "/api/v1/health", None)
+                .await
+                .unwrap_or_default();
+            if answer.0 == 200 {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

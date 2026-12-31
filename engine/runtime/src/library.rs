@@ -120,32 +120,33 @@ mod tests {
     impl Engine {
         async fn start() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            drop(listener);
             let (stop, rx) = watch::channel(false);
             let options = Options {
                 home: dir.path().to_path_buf(),
-                port,
+                port: 0,
                 open_browser: false,
                 web_dir: None,
-                listen: None,
+                listen: Some(crate::http::Listen {
+                    address: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                    allow_remote: false,
+                }),
             };
             let computer = Computer {
                 os: Arc::new(FakeOs::default()),
                 folder: dir.path().join("downloads"),
             };
-            let task = tokio::spawn(serve(options, Stop(rx), crate::modules(), computer));
-            for _ in 0..500 {
-                if EngineFile::read(dir.path()).is_some() {
-                    break;
+            let mut task = tokio::spawn(serve(options, Stop(rx), crate::modules(), computer));
+            let port = loop {
+                if let Some(file) = EngineFile::read(dir.path())
+                    && file.port > 0
+                {
+                    break file.port;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert!(
-                EngineFile::read(dir.path()).is_some(),
-                "the engine did not start"
-            );
+                tokio::select! {
+                    result = &mut task => panic!("the engine ended before readiness: {result:?}"),
+                    () = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            };
             let key = std::fs::read_to_string(dir.path().join("engine.key")).unwrap();
             Self {
                 dir,

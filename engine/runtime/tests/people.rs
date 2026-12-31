@@ -1,4 +1,5 @@
 //! People sign in on the real engine: a name and a password, or a start code, buy a session.
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,23 +10,22 @@ use tokio::sync::watch;
 use xd_core::control::{Secret, Stop};
 use xd_platform_os::Call;
 use xd_platform_os::fake::FakeOs;
+use xd_runtime::http::Listen;
 use xd_runtime::{Computer, EngineFile, Options, StartError, serve};
 
 const LIST: &str = "/api/v1/downloads";
 
-async fn free_port() -> u16 {
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    socket.local_addr().unwrap().port()
-}
-
 /// The engine opens the Web UI, so it makes a start code.
-fn browsing(dir: &tempfile::TempDir, port: u16) -> Options {
+fn browsing(dir: &tempfile::TempDir) -> Options {
     Options {
         home: dir.path().to_path_buf(),
-        port,
+        port: 0,
         open_browser: true,
         web_dir: None,
-        listen: None,
+        listen: Some(Listen {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            allow_remote: false,
+        }),
     }
 }
 
@@ -47,14 +47,21 @@ struct Engine {
 impl Engine {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let port = free_port().await;
         let os = Arc::new(FakeOs::default());
         let (stop, rx) = watch::channel(false);
         let computer = computer(&dir, &os);
-        let task = tokio::spawn(serve(browsing(&dir, port), Stop(rx), vec![], computer));
-        while EngineFile::read(dir.path()).is_none() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let mut task = tokio::spawn(serve(browsing(&dir), Stop(rx), vec![], computer));
+        let port = loop {
+            if let Some(file) = EngineFile::read(dir.path())
+                && file.port > 0
+            {
+                break file.port;
+            }
+            tokio::select! {
+                result = &mut task => panic!("the engine ended before readiness: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        };
         Self {
             dir,
             port,
