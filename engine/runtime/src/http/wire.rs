@@ -212,7 +212,7 @@ pub struct Download {
     pub scan: &'static str,
     pub presence: &'static str,
     pub tags: Vec<String>,
-    pub note: &'static str,
+    pub note: String,
     #[schema(schema_with = nullable_string)]
     pub page_url: Option<String>,
     #[schema(schema_with = nullable_string)]

@@ -11,6 +11,7 @@ use utoipa::IntoParams;
 use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag};
 use xd_core::control::{ControlError, Downloads, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
+use xd_feature_library::{Text, save_text, text_of};
 
 use super::convert::{check_names, download};
 use super::filter::{ListQuery, core_limit};
@@ -19,9 +20,19 @@ use super::support::{keyed, parse};
 use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
 use super::{App, DEFAULT_ROOT, PREFIX};
 
-fn shown(status: StatusCode, snapshot: &Snapshot) -> Response {
+/// The tags, the note and the source page of a download.
+async fn text(api: &ApiState, id: &str) -> Result<Text, Problem> {
+    Ok(text_of(&api.pool, id).await?)
+}
+
+async fn shown(
+    api: &ApiState,
+    status: StatusCode,
+    snapshot: &Snapshot,
+) -> Result<Response, Problem> {
     let headers = AppendHeaders([(header::ETAG, etag(snapshot.revision))]);
-    (status, headers, Json(download(snapshot))).into_response()
+    let text = text(api, &snapshot.id).await?;
+    Ok((status, headers, Json(download(snapshot, text))).into_response())
 }
 
 impl App {
@@ -77,8 +88,12 @@ pub(super) async fn list(
     let query = params.query()?;
     let page = api.downloads.list(query.clone()).await;
     let total = total(api.downloads.as_ref(), &query, &page).await;
+    let mut items = Vec::with_capacity(page.items.len());
+    for snapshot in &page.items {
+        items.push(download(snapshot, text(&api, &snapshot.id).await?));
+    }
     Ok(Json(DownloadPage {
-        items: page.items.iter().map(download).collect::<Vec<Download>>(),
+        items,
         next: page.next,
         total,
     }))
@@ -96,7 +111,8 @@ async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Prob
     });
     let snapshot = api.downloads.get(&id).await.ok_or_else(missing)?;
     let location = AppendHeaders([(header::LOCATION, format!("{PREFIX}/downloads/{id}"))]);
-    Ok((location, shown(StatusCode::CREATED, &snapshot)).into_response())
+    let shown = shown(api, StatusCode::CREATED, &snapshot).await?;
+    Ok((location, shown).into_response())
 }
 
 /// Adds a download. One `Idempotency-Key` makes one download; the same key with another body is
@@ -140,7 +156,7 @@ pub(super) async fn get(
     Path(id): Path<String>,
 ) -> Result<Response, Problem> {
     let snapshot = api.downloads.get(&id).await.ok_or_else(missing)?;
-    Ok(shown(StatusCode::OK, &snapshot))
+    shown(&api, StatusCode::OK, &snapshot).await
 }
 
 /// The revision the client read must be the one that exists, unless only the wish changes.
@@ -152,6 +168,33 @@ fn precondition(read: IfMatch, change: &DownloadChange, now: &Snapshot) -> Resul
         })),
         _ => Ok(()),
     }
+}
+
+/// What the core does with a change: its patch, then the wish.
+async fn apply(
+    api: &ApiState,
+    app: &App,
+    id: &str,
+    read: IfMatch,
+    change: &DownloadChange,
+    now: &Snapshot,
+) -> Result<(), Problem> {
+    let patch = change.patch(now)?;
+    if let Some(target) = patch.as_ref().and_then(|patch| patch.target.as_ref()) {
+        app.allow(target).await?;
+    }
+    let patched = patch.is_some();
+    if let Some(patch) = patch {
+        api.downloads
+            .patch(id, patch, read.0)
+            .await
+            .map_err(control)?;
+    }
+    if let Some(wish) = change.desired_state {
+        let read = read.0.filter(|_| !patched);
+        api.downloads.set(id, wish, read).await.map_err(control)?;
+    }
+    Ok(())
 }
 
 /// Changes a download. Plan, extras and target are merged field by field; `null` sets the automatic value.
@@ -179,23 +222,13 @@ pub(super) async fn change(
     let change: DownloadChange = parse(&body)?;
     let now = api.downloads.get(&id).await.ok_or_else(missing)?;
     precondition(read, &change, &now)?;
-    let patch = change.patch(&now)?;
-    if let Some(target) = patch.as_ref().and_then(|patch| patch.target.as_ref()) {
-        app.allow(target).await?;
-    }
-    let patched = patch.is_some();
-    if let Some(patch) = patch {
-        api.downloads
-            .patch(&id, patch, read.0)
-            .await
-            .map_err(control)?;
-    }
-    if let Some(wish) = change.desired_state {
-        let read = read.0.filter(|_| !patched);
-        api.downloads.set(&id, wish, read).await.map_err(control)?;
+    let text = change.text()?;
+    apply(&api, &app, &id, read, &change, &now).await?;
+    if let Some(text) = text {
+        save_text(&api.pool, &id, text).await?;
     }
     let after = api.downloads.get(&id).await.ok_or_else(missing)?;
-    Ok(shown(StatusCode::OK, &after))
+    shown(&api, StatusCode::OK, &after).await
 }
 
 /// What happens to the files.

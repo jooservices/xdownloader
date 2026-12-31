@@ -560,7 +560,7 @@ async fn the_link_the_headers_and_the_bundle_can_change() {
     assert_eq!(answer.status, 200, "{}", answer.body);
     let seen = rig.fake.snapshot(&id);
     assert_eq!(seen.request.link, link("/b.bin"));
-    assert_eq!(seen.request.page.as_deref(), Some("https://page.example/"));
+    assert_eq!(answer.body["page_url"], "https://page.example/");
     assert_eq!(seen.request.credential.as_deref(), Some("cred_3"));
     assert_eq!(headers_of(&seen.request)["Cookie"], "c=d");
     assert_eq!(seen.group.as_deref(), Some("grp_9"));
@@ -576,7 +576,7 @@ async fn the_link_the_headers_and_the_bundle_can_change() {
 }
 
 #[tokio::test]
-async fn tags_and_note_wait_for_the_library() {
+async fn tags_and_note_are_kept_by_the_library_and_the_revision_stays() {
     let rig = rig().await;
     let id = rig.fake.seed("/a.bin", 1);
     let answer = rig
@@ -586,7 +586,7 @@ async fn tags_and_note_wait_for_the_library() {
     assert_eq!(answer.header("etag"), "\"1\"");
     assert_eq!(
         (answer.body["tags"].clone(), answer.body["note"].as_str()),
-        (json!([]), Some(""))
+        (json!(["a"]), Some("n"))
     );
 }
 
