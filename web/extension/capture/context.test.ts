@@ -15,9 +15,11 @@ function browser(options: {
   language?: string;
   languages?: string[];
   proxy?: unknown;
+  proxyAllowed?: boolean;
 } = {}) {
-  const contains = vi.fn(async () => {
+  const contains = vi.fn(async (details: { permissions?: string[] }) => {
     if (options.permissionError) throw new Error("permission lookup failed");
+    if (details.permissions?.includes("proxy")) return options.proxyAllowed ?? false;
     return (options.allowed ?? false) && (options.originAccess ?? true);
   });
   const getAll = vi.fn(async () => {
@@ -43,7 +45,10 @@ function browser(options: {
 
 describe("contextFor", () => {
   it("keeps headers, cookie permission, and the browser proxy in one request context", async () => {
-    const api = browser({ proxy: { mode: "pac_script", pacScript: { url: "https://proxy.test/rules.pac" } } });
+    const api = browser({
+      proxy: { mode: "pac_script", pacScript: { url: "https://proxy.test/rules.pac" } },
+      proxyAllowed: true,
+    });
     await expect(contextFor({ id: 12, url: "https://files.test/file.zip" } as chrome.downloads.DownloadItem)).resolves.toEqual({
       headers: [
         { name: "User-Agent", value: "Browser/1" },

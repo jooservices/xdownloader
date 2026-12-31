@@ -7,8 +7,18 @@ afterEach(() => {
 
 function browser(
   value: unknown,
-  options: { levelOfControl?: string; error?: boolean } = {},
+  options: {
+    levelOfControl?: string;
+    error?: boolean;
+    permission?: boolean;
+    permissionError?: boolean;
+    missingSettings?: boolean;
+  } = {},
 ) {
+  const contains = vi.fn(async () => {
+    if (options.permissionError) throw new Error("permission lookup failed");
+    return options.permission ?? true;
+  });
   const get = vi.fn(async () => {
     if (options.error) throw new Error("proxy settings unavailable");
     return {
@@ -16,11 +26,33 @@ function browser(
       value,
     };
   });
-  vi.stubGlobal("chrome", { proxy: { settings: { get } } });
-  return { get };
+  vi.stubGlobal("chrome", {
+    permissions: { contains },
+    ...(options.missingSettings ? {} : { proxy: { settings: { get } } }),
+  });
+  return { contains, get };
 }
 
 describe("proxyFor", () => {
+  it("omits proxy when the optional permission has not been granted", async () => {
+    const api = browser({ mode: "fixed_servers", rules: { singleProxy: { host: "proxy.test", port: 8080 } } }, { permission: false });
+    await expect(proxyFor("https://files.test/file.zip")).resolves.toBeUndefined();
+    expect(api.contains).toHaveBeenCalledWith({ permissions: ["proxy"] });
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it("treats failed permission lookup as not granted", async () => {
+    const api = browser({ mode: "system" }, { permissionError: true });
+    await expect(proxyFor("https://files.test/file.zip")).resolves.toBeUndefined();
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it("returns unknown when permission is granted but proxy settings are missing", async () => {
+    const api = browser({ mode: "fixed_servers" }, { missingSettings: true });
+    await expect(proxyFor("https://files.test/file.zip")).resolves.toBe("unknown");
+    expect(api.contains).toHaveBeenCalledWith({ permissions: ["proxy"] });
+  });
+
   it("returns no proxy for direct browser connections", async () => {
     browser({ mode: "direct" });
     await expect(proxyFor("https://files.test/file.zip")).resolves.toBeUndefined();
@@ -126,7 +158,7 @@ describe("proxyFor", () => {
 
   it("returns unknown when no proxy API or no usable server is available", async () => {
     vi.stubGlobal("chrome", undefined);
-    await expect(proxyFor("https://files.test/file.zip")).resolves.toBe("unknown");
+    await expect(proxyFor("https://files.test/file.zip")).resolves.toBeUndefined();
 
     browser({ mode: "fixed_servers", rules: {} });
     await expect(proxyFor("https://files.test/file.zip")).resolves.toBeUndefined();

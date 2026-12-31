@@ -20,6 +20,16 @@ function webUrl(link: string): URL | null {
   }
 }
 
+async function proxyPermission(): Promise<boolean> {
+  const permissions = globalThis.chrome?.permissions;
+  if (permissions === undefined) return false;
+  try {
+    return await permissions.contains({ permissions: ["proxy"] });
+  } catch {
+    return false;
+  }
+}
+
 function serverFor(url: URL, rules: chrome.proxy.ProxyRules): ProxyServer | undefined {
   if (rules.singleProxy !== undefined) return rules.singleProxy;
   if (url.protocol === "https:") return rules.proxyForHttps ?? rules.fallbackProxy;
@@ -83,8 +93,10 @@ function configuredProxy(url: URL, config: chrome.proxy.ProxyConfig): CapturePro
 /** Reads the effective browser proxy for a link without exposing proxy credentials. */
 export async function proxyFor(link: string): Promise<CaptureInput["proxy"] | "unknown" | undefined> {
   const url = webUrl(link);
+  if (url === null) return "unknown";
+  if (!(await proxyPermission())) return undefined;
   const settings = globalThis.chrome?.proxy?.settings;
-  if (url === null || settings === undefined) return "unknown";
+  if (settings === undefined) return "unknown";
   try {
     const result = await settings.get({});
     if (result.levelOfControl === "controlled_by_other_extensions") return "unknown";

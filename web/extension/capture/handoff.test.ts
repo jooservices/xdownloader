@@ -52,6 +52,7 @@ function createSessionMock(
   initial: Record<string, unknown> = {},
   proxyValue: unknown = { mode: "direct" },
   proxyLevel = "controllable_by_this_extension",
+  proxyPermission = true,
 ): SessionMock {
   const data: Record<string, unknown> = { ...initial };
   const get = vi.fn(async (keys: string | string[] | null) => {
@@ -62,12 +63,21 @@ function createSessionMock(
   const set = vi.fn(async (items: Record<string, unknown>) => {
     Object.assign(data, items);
   });
-  vi.stubGlobal("chrome", { ...proxyApi(proxyValue, proxyLevel), storage: { session: { get, set } } });
+  vi.stubGlobal("chrome", { ...proxyApi(proxyValue, proxyLevel, proxyPermission), storage: { session: { get, set } } });
   return { data, get, set };
 }
 
-function proxyApi(value: unknown = { mode: "direct" }, levelOfControl = "controllable_by_this_extension") {
+function proxyApi(
+  value: unknown = { mode: "direct" },
+  levelOfControl = "controllable_by_this_extension",
+  proxyPermission = true,
+) {
   return {
+    permissions: {
+      contains: vi.fn(async (details: { permissions?: string[] }) =>
+        details.permissions?.includes("proxy") === true && proxyPermission,
+      ),
+    },
     proxy: {
       settings: {
         get: vi.fn(async () => ({ levelOfControl, value })),
@@ -361,6 +371,26 @@ describe("handoff integration and edge cases", () => {
       proxy: { type: "http", host: "127.0.0.1", port: 3128, bypass: ["localhost"] },
     });
     expect(fake.downloads.cancel).toHaveBeenCalledWith(45);
+  });
+
+  it("AC1 without proxy permission: sends the capture without a proxy", async () => {
+    createSessionMock(
+      {},
+      { mode: "fixed_servers", rules: { singleProxy: { host: "proxy.test", port: 8080 } } },
+      "controllable_by_this_extension",
+      false,
+    );
+    const host = createFakeHost({
+      helloEngine: "0.1.0",
+      onPost: () => ({ status: 201, body: { id: "cap_direct", state: "receiving", download_id: "dl_1", reason: null } }),
+    });
+    const fake = createFakeBrowser({ connectHost: host.connectHost });
+
+    expect(await handle(downloadItem({ id: 47 }), fake.browser)).toBe("confirmed");
+
+    expect(host.calls.some((call) => call.method === "POST" && call.path === "/captures")).toBe(true);
+    expect(host.calls[0]?.body).not.toHaveProperty("proxy");
+    expect(fake.downloads.cancel).toHaveBeenCalledWith(47);
   });
 
   it("AC2 proxy integration: leaves a proxy controlled by another extension to the browser", async () => {
