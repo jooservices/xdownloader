@@ -4,6 +4,7 @@
 //! core, see `store`) for one hour. What is needed
 //! to undo it is kept in memory for 8 seconds after the end: an undo that comes later, or after a
 //! restart of the engine, is 409 `operation.final`.
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use utoipa::ToSchema;
 use xd_api_kit::{ApiState, Problem};
+use xd_core::admission;
 use xd_core::control::{ControlError, Desired, Downloads, New, Patch, Plan, Query, Snapshot};
 use xd_core::files::Removal;
 
@@ -242,12 +244,8 @@ fn restore(snapshot: Snapshot) -> Undo {
     }))
 }
 
-/// Every id that a filter finds. A filter that cannot be read finds nothing: the route has refused
-/// it before.
-async fn found(filter: &str, downloads: &dyn Downloads) -> Vec<String> {
-    let Ok(query) = matching(filter) else {
-        return Vec::new();
-    };
+/// Every download that matches `query`, across every page.
+async fn listed(query: Query, downloads: &dyn Downloads) -> Vec<Snapshot> {
     let mut all = Vec::new();
     let mut after = None;
     loop {
@@ -257,12 +255,25 @@ async fn found(filter: &str, downloads: &dyn Downloads) -> Vec<String> {
                 ..query.clone()
             })
             .await;
-        all.extend(page.items.into_iter().map(|item| item.id));
+        all.extend(page.items);
         match page.next {
             Some(next) => after = Some(next),
             None => return all,
         }
     }
+}
+
+/// Every id that a filter finds. A filter that cannot be read finds nothing: the route has refused
+/// it before.
+async fn found(filter: &str, downloads: &dyn Downloads) -> Vec<String> {
+    let Ok(query) = matching(filter) else {
+        return Vec::new();
+    };
+    listed(query, downloads)
+        .await
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
 }
 
 async fn work_of(target: OperationTarget, downloads: &dyn Downloads) -> Vec<Work> {
@@ -377,8 +388,50 @@ fn outcome(id: String, done: Result<(), Problem>, request: &str) -> Outcome {
     }
 }
 
+const fn wish_of(action: &Action) -> Option<Desired> {
+    match action {
+        Action::Pause => Some(Desired::Paused),
+        Action::Resume => Some(Desired::Running),
+        _ => None,
+    }
+}
+
+/// Runs a filtered pause or resume through [`admission::set_all`], remembering the previous wish
+/// of each changed download for undo while leaving urgent-paused downloads untouched on resume.
+async fn execute_all(
+    id: String,
+    filter: &str,
+    desired: Desired,
+    downloads: &dyn Downloads,
+) -> Ended {
+    let Ok(query) = matching(filter) else {
+        return finish(id, Vec::new(), Vec::new());
+    };
+    let before: HashMap<String, (Desired, Option<String>)> = listed(query.clone(), downloads)
+        .await
+        .into_iter()
+        .map(|item| (item.id, (item.desired, item.paused_by)))
+        .collect();
+    let (mut results, mut undo) = (Vec::new(), Vec::new());
+    for (item_id, result) in admission::set_all(downloads, query, desired).await {
+        if result.is_ok()
+            && let Some((previous, paused_by)) = before.get(&item_id)
+            && !(desired == Desired::Running && paused_by.is_some())
+        {
+            undo.push(Undo::Wish(item_id.clone(), *previous));
+        }
+        results.push(outcome(item_id, result.map_err(control), &id));
+    }
+    finish(id, results, undo)
+}
+
 async fn execute(input: OperationInput, downloads: &dyn Downloads) -> Ended {
     let id = new_id("op_");
+    if let (Some(desired), OperationTarget::Filter(filter)) =
+        (wish_of(&input.action), &input.target)
+    {
+        return execute_all(id, filter, desired, downloads).await;
+    }
     let (mut results, mut undo) = (Vec::new(), Vec::new());
     for (place, item) in work_of(input.target, downloads)
         .await

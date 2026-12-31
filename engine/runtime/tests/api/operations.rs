@@ -587,6 +587,63 @@ fn broken(rig: &Rig, sql: &str) {
 }
 
 #[tokio::test]
+async fn resume_all_leaves_urgent_paused_downloads_untouched_ac1() {
+    let rig = rig().await;
+    let all = ids(&rig, 3);
+    {
+        let mut items = rig.fake.all.lock().unwrap();
+        items[0].desired = Desired::Paused;
+        items[0].state = State::Paused;
+        items[1].desired = Desired::Paused;
+        items[1].state = State::Paused;
+        items[1].paused_by = Some(all[2].clone());
+    }
+
+    let resumed = start(&rig, &json!({ "action": "resume", "filter": "" })).await;
+    assert_eq!(resumed.status, 202, "{}", resumed.body);
+    assert_eq!(resumed.body["total"], 3);
+    assert!(results(&resumed).iter().all(|row| row["ok"] == true));
+    let after: Vec<(Desired, Option<String>)> = rig
+        .fake
+        .all
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|item| (item.desired, item.paused_by.clone()))
+        .collect();
+    assert_eq!(
+        after,
+        [
+            (Desired::Running, None),
+            (Desired::Paused, Some(all[2].clone())),
+            (Desired::Running, None),
+        ]
+    );
+
+    // Undo restores only the downloads `set_all` actually changed, leaving the urgent-paused mark intact.
+    let id = resumed.body["id"].as_str().unwrap();
+    let undone = rig.post(&reversal(id), &json!({})).await;
+    assert_eq!(undone.status, 202, "{}", undone.body);
+    assert_eq!(undone.body["total"], 2);
+    let restored: Vec<(Desired, Option<String>)> = rig
+        .fake
+        .all
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|item| (item.desired, item.paused_by.clone()))
+        .collect();
+    assert_eq!(
+        restored,
+        [
+            (Desired::Paused, None),
+            (Desired::Paused, Some(all[2].clone())),
+            (Desired::Running, None),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_store_that_cannot_keep_the_operation_is_a_problem() {
     let damage = [
         "DROP TABLE core_operation; CREATE VIEW core_operation AS SELECT 1 AS id",
