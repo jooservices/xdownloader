@@ -12,7 +12,7 @@ import {
   scrollFaults,
   touchFaults,
 } from './faults.mjs';
-import { pictureName } from './job.mjs';
+import { pictureHeight, pictureName } from './job.mjs';
 import { audit, inspect } from './probe.mjs';
 
 /** The script of axe-core, to be put into the page. */
@@ -42,6 +42,15 @@ export function pictureDetail(message) {
   return lines.find((line) => /pixel|image/i.test(line)) ?? lines[0] ?? 'it differs';
 }
 
+async function compare({ page, expect, name }) {
+  try {
+    await expect(page).toHaveScreenshot(name, { fullPage: true, scale: 'device' });
+    return [];
+  } catch (error) {
+    return [fault('picture', `picture ${name} differs: ${pictureDetail(error.message)}`)];
+  }
+}
+
 async function pictureFaults({ page, expect, view, config, job }) {
   const name = pictureName(view.code, config);
   if (name === null) {
@@ -50,12 +59,11 @@ async function pictureFaults({ page, expect, view, config, job }) {
   if (!existsSync(path.join(job.pictures, name))) {
     return [fault('note', `no picture ${name}, not compared`)];
   }
-  try {
-    await expect(page).toHaveScreenshot(name);
-    return [];
-  } catch (error) {
-    return [fault('picture', `picture ${name} differs: ${pictureDetail(error.message)}`)];
-  }
+  // The app is as high as its window, so the window gets the height of the picture, then its own again.
+  await page.setViewportSize({ width: config[0], height: pictureHeight(job.pictures, view.code, config) });
+  const found = await compare({ page, expect, name });
+  await page.setViewportSize({ width: config[0], height: config[1] });
+  return found;
 }
 
 /**

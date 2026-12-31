@@ -1,5 +1,5 @@
 import { capped, formatFault, formatNote } from './faults.mjs';
-import { contextOptions, sizeLabel } from './job.mjs';
+import { contextOptions, pictureScale, sizeLabel } from './job.mjs';
 
 /**
  * Writes what a check found into the report of Playwright: a fault or a note per line. A fault also
@@ -25,7 +25,7 @@ export function registerTests({ test, expect }, job, { checkView, axeSource }) {
     test.describe(view.code, () => {
       for (const config of job.configs) {
         test.describe(`${sizeLabel(config)} ${config[2]} ${config[3]}`, () => {
-          test.use(contextOptions(config));
+          test.use(contextOptions(config, pictureScale(job.pictures, view.code, config)));
           test('check', async ({ page }, testInfo) => {
             const faults = await checkView({ page, expect, view, config, job, axeSource });
             reportFaults(testInfo, view, config, faults);
