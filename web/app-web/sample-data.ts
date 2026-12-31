@@ -1,4 +1,4 @@
-import { ACCENTS, type Download, type Module, type Preferences, type Progress, type Queue } from "@xdownloader/data";
+import { ACCENTS, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution } from "@xdownloader/data";
 
 type State = "running" | "queued" | "paused" | "done" | "failed" | "held";
 type Problem = "link_expired" | "refused" | "disk_full";
@@ -26,6 +26,47 @@ const rows: Row[] = [
   ["Tears of Steel 1080p.mkv", "media.xiph.org", "Video", "video", 738 * MB, "done", 1, 0, 2, "Chính"],
   ["bao-cao-thuong-nien-2025.pdf", "intranet.congty.vn", "Tài liệu", "document", 8.7 * MB, "failed", 0, 0, 1, "Chính", "refused"],
 ];
+
+function found(name: string, size: number, extra: Partial<Resolution["items"][number]> = {}): Resolution["items"][number] {
+  return {
+    name,
+    link: `https://download.blender.org/release/${encodeURIComponent(name)}`,
+    size,
+    kind: "file",
+    version: null,
+    platform: null,
+    fits: false,
+    checksum: false,
+    height: null,
+    codec: null,
+    language: null,
+    fps: null,
+    seconds: null,
+    author: null,
+    audio: [],
+    subtitles: [],
+    index: null,
+    reason: null,
+    released_at: null,
+    prerelease: false,
+    memory_bytes: null,
+    ...extra,
+  };
+}
+
+const sampleResolution: Resolution = {
+  id: "res_sample",
+  state: "done",
+  title: "download.blender.org",
+  items: [
+    found("blender-5.0.1-windows-x64.msi", 378_000_000, { fits: true }),
+    found("blender-5.0.1-windows-x64.zip", 412_000_000),
+    found("blender-5.0.1-macos-arm64.dmg", 331_000_000),
+    found("blender-5.0.1-linux-x64.tar.xz", 365_000_000),
+    found("blender-5.0.1.sha256", 1_000, { checksum: true }),
+  ],
+  failure: null,
+};
 
 function random(seed: number): () => number {
   let state = seed;
@@ -214,6 +255,7 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/clients": () => json([{ id: "cl_chrome", name: "Chrome", kind: "extension", role: "member", scope: "add_only", created_at: "2026-12-22T20:00:00Z", last_used_at: "2026-12-22T20:30:00Z" }]),
   "/api/v1/tags": () => json([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]),
   "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
+  "/api/v1/resolutions/res_sample": () => json(sampleResolution),
 };
 
 /** Answers API reads locally with the sample values from the design file. */

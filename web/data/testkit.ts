@@ -110,6 +110,7 @@ export function startEngine() {
   const contents: string[] = [];
   const contentAnswers: Answer[] = [];
   const operations: Body[] = [];
+  const resolutions = new Map<string, unknown>();
   const reversals: string[] = [];
   // The log of a download, page by page; a download without one answers 404.
   const logs = new Map<string, unknown[][]>();
@@ -206,6 +207,11 @@ export function startEngine() {
 
   function read(url: URL, one: string | undefined): Response {
     const named = /^\/api\/v1\/(lanes|credentials|queues|storage\/roots)$/.exec(url.pathname)?.[1]?.replace("storage/", "");
+    const resolutionId = /^\/api\/v1\/resolutions\/(.+)$/.exec(url.pathname)?.[1];
+    if (resolutionId !== undefined) {
+      const foundResolution = resolutions.get(resolutionId);
+      return foundResolution === undefined ? problem(404) : json(foundResolution);
+    }
     if (url.pathname === "/api/v1/downloads") {
       return list(url);
     }
@@ -315,6 +321,7 @@ export function startEngine() {
     contents,
     contentAnswers,
     operations,
+    resolutions,
     reversals,
     logs,
     settingPatches,

@@ -12,6 +12,7 @@
   "V20": { "path": "/downloads/dl_3/preview" },
   "V21": { "path": "/downloads/columns", "ready": "[role=switch]" },
   "V22": { "path": "/downloads/add" },
+  "V24": { "path": "/downloads/add/files?id=res_sample", "ready": ".picker" },
   "V28": { "path": "/downloads/remove?ids=dl_0,dl_1,dl_2", "ready": "[data-ready]" },
   "V30": { "path": "/queues" },
   "V39": { "path": "/downloads/dl_0/torrent" },

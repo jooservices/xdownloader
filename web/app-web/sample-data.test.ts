@@ -43,6 +43,7 @@ describe("design sample data", () => {
       "/api/v1/clients",
       "/api/v1/tags",
       "/api/v1/saved-filters",
+      "/api/v1/resolutions/res_sample",
     ];
     const replies = paths.map((path) => sampleResponse(request(path)));
     expect(replies.map((reply) => reply.status)).toEqual(paths.map(() => 200));
@@ -52,6 +53,15 @@ describe("design sample data", () => {
     expect(await json(replies[10] as Response)).toMatchObject([{ id: "cl_chrome", name: "Chrome", kind: "extension" }]);
     expect(await json(replies[11] as Response)).toMatchObject([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]);
     expect(await json(replies[12] as Response)).toMatchObject([{ id: "sf_blender", name: "Từ Blender", pinned: true }]);
+    expect(await json(replies[13] as Response)).toMatchObject({
+      id: "res_sample",
+      state: "done",
+      title: "download.blender.org",
+      items: expect.arrayContaining([
+        expect.objectContaining({ name: "blender-5.0.1-windows-x64.msi", fits: true }),
+        expect.objectContaining({ name: "blender-5.0.1.sha256", checksum: true }),
+      ]),
+    });
     const reader = (replies[1] as Response).body?.getReader();
     const first = await reader?.read();
     expect(new TextDecoder().decode(first?.value)).toContain("event: progress");

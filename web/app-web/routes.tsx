@@ -3,6 +3,7 @@ import { Welcome } from "../views/access/Welcome.tsx";
 import { Duplicate } from "../views/add/Duplicate.tsx";
 import { ConfirmDelete } from "../views/add/ConfirmDelete.tsx";
 import { AddOne } from "../views/add/AddOne.tsx";
+import { PickFiles } from "../views/add/PickFiles.tsx";
 import { MenuPage } from "../views/downloads/MenuPage.tsx";
 import { DownloadList } from "../views/downloads/DownloadList.tsx";
 import { ColumnsPage } from "../views/downloads/ColumnPicker.tsx";
@@ -36,6 +37,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: `${HOME}/filter`, element: <FilterPanel /> },
         { path: `${HOME}/columns`, element: <ColumnsPage /> },
         { path: `${HOME}/add`, element: <AddOne /> },
+        { path: `${HOME}/add/files`, element: <PickFiles /> },
         { path: `${HOME}/add/duplicate`, element: <Duplicate /> },
         { path: `${HOME}/remove`, element: <ConfirmDelete /> },
         { path: `${HOME}/palette`, element: <PaletteRoute /> },
