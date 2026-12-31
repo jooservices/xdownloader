@@ -34,6 +34,55 @@ function FileTab(p: { off: boolean; failed: boolean; read(file: File | undefined
   );
 }
 
+function ListPanel(p: {
+  text: string;
+  off: boolean;
+  sample: boolean;
+  parsed: ReturnType<typeof parseBatchText>;
+  available: number;
+  duplicateLines: number[];
+  setText(value: string): void;
+}) {
+  const t = useText();
+  const invalid = p.parsed.invalid.length === 0 ? undefined : t("add.many_invalid", { lines: p.parsed.invalid.join(", ") });
+  const duplicate = p.duplicateLines.length === 0 ? undefined : t("add.many_duplicates", { lines: p.duplicateLines.join(", ") });
+  const summary = <span className="add-many-summary">{t("add.many_count", { valid: p.available, duplicates: p.duplicateLines.length })}</span>;
+  return (
+    <Textarea
+      data-autofocus={!p.sample ? true : undefined}
+      autosize
+      minRows={5}
+      maxRows={9}
+      label={t("add.many_line_label")}
+      description={<span>{summary}{invalid && <span className="add-many-inline-error"> · {invalid}</span>}{duplicate && <span> · {duplicate}</span>}{p.parsed.tooMany && <span className="add-many-inline-error"> · {t("add.many_too_many")}</span>}</span>}
+      inputWrapperOrder={["label", "input", "description"]}
+      value={p.text}
+      disabled={p.off}
+      onChange={(event) => p.setText(event.currentTarget.value)}
+    />
+  );
+}
+
+function PatternPanel(p: { pattern: string; off: boolean; parsed: ReturnType<typeof parseBatchText>; setPattern(value: string): void }) {
+  const t = useText();
+  const count = p.parsed.links.length;
+  return (
+    <div className="add-many-stack">
+      <TextInput
+        label={t("add.many_pattern_label")}
+        description={t("add.many_pattern_hint")}
+        value={p.pattern}
+        disabled={p.off}
+        onChange={(event) => p.setPattern(event.currentTarget.value)}
+      />
+      {count > 0 && (
+        <pre className="add-many-preview" tabIndex={0} aria-label={t("add.many_pattern")}>{[p.parsed.links[0]?.url, p.parsed.links[1]?.url ?? "…", p.parsed.links.at(-1)?.url].filter((value): value is string => value !== undefined).join("\n")}</pre>
+      )}
+      <p className="quiet num add-many-total">{t("add.many_pattern_count", { count })}</p>
+    </div>
+  );
+}
+
 function InputTabs(p: {
   mode: string;
   text: string;
@@ -50,10 +99,6 @@ function InputTabs(p: {
 }) {
   const t = useText();
   const parsed = useMemo(() => parseBatchText(p.mode === "pattern" ? p.pattern : p.text), [p.mode, p.pattern, p.text]);
-  const count = parsed.links.length;
-  const summary = <span className="add-many-summary">{t("add.many_count", { valid: p.available, duplicates: p.duplicateLines.length })}</span>;
-  const invalid = parsed.invalid.length === 0 ? undefined : t("add.many_invalid", { lines: parsed.invalid.join(", ") });
-  const duplicate = p.duplicateLines.length === 0 ? undefined : t("add.many_duplicates", { lines: p.duplicateLines.join(", ") });
   return (
     <Tabs value={p.mode} onChange={(value) => p.setMode(value as string)} keepMounted>
       <Tabs.List mb="md">
@@ -62,33 +107,10 @@ function InputTabs(p: {
         <Tabs.Tab value="file" disabled={p.off}>{t("add.many_file")}</Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="list">
-        <Textarea
-          data-autofocus={!p.sample ? true : undefined}
-          autosize
-          minRows={5}
-          maxRows={9}
-          label={t("add.many_line_label")}
-          description={<span>{summary}{invalid && <span className="add-many-inline-error"> · {invalid}</span>}{duplicate && <span> · {duplicate}</span>}{parsed.tooMany && <span className="add-many-inline-error"> · {t("add.many_too_many")}</span>}</span>}
-          inputWrapperOrder={["label", "input", "description"]}
-          value={p.text}
-          disabled={p.off}
-          onChange={(event) => p.setText(event.currentTarget.value)}
-        />
+        <ListPanel text={p.text} off={p.off} sample={p.sample} parsed={parsed} available={p.available} duplicateLines={p.duplicateLines} setText={p.setText} />
       </Tabs.Panel>
       <Tabs.Panel value="pattern">
-        <div className="add-many-stack">
-          <TextInput
-            label={t("add.many_pattern_label")}
-            description={t("add.many_pattern_hint")}
-            value={p.pattern}
-            disabled={p.off}
-            onChange={(event) => p.setPattern(event.currentTarget.value)}
-          />
-          {parsed.links.length > 0 && (
-            <pre className="add-many-preview" tabIndex={0} aria-label={t("add.many_pattern")}>{[parsed.links[0]?.url, parsed.links[1]?.url ?? "…", parsed.links.at(-1)?.url].filter((value): value is string => value !== undefined).join("\n")}</pre>
-          )}
-          <p className="quiet num add-many-total">{t("add.many_pattern_count", { count })}</p>
-        </div>
+        <PatternPanel pattern={p.pattern} off={p.off} parsed={parsed} setPattern={p.setPattern} />
       </Tabs.Panel>
       <Tabs.Panel value="file"><FileTab off={p.off} failed={p.failed} read={p.read} /></Tabs.Panel>
     </Tabs>
@@ -108,7 +130,7 @@ function failuresOf(results: { ok: boolean; problem: { code: string } | null }[]
   return results.flatMap((result, index) => result.ok ? [] : [{ line: lineOf(index, links), code: result.problem?.code ?? "operation.failed" }]);
 }
 
-function FailureList(p: { code?: string; issues: Issue[] }) {
+function FailureList(p: { code: string | undefined; issues: Issue[] }) {
   const t = useText();
   if (p.code === undefined && p.issues.length === 0) return null;
   return (

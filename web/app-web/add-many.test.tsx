@@ -189,7 +189,7 @@ test("a probe reports an engine duplicate before the add and keeps the remaining
   const user = userEvent.setup();
   const router = open();
   await dialog();
-  engine.probing((body) => replyJson(probe({ duplicate_of: body.url.endsWith("old-1.zip") ? "dl_1" : null, exists: body.url.endsWith("old-2.zip") })));
+  engine.probing((body) => replyJson(probe({ duplicate_of: String(body.url).endsWith("old-1.zip") ? "dl_1" : null, exists: String(body.url).endsWith("old-2.zip") })));
   fireEvent.change(list(), { target: { value: "https://example.test/old-1.zip\nhttps://example.test/old-2.zip\nhttps://example.test/new.zip" } });
 
   await waitFor(() => expect(engine.probes).toHaveLength(3), { timeout: 3000 });
