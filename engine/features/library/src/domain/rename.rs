@@ -9,7 +9,8 @@
 //! same count with at least the given width. The width is a number from 1 to 18; a count with
 //! more digits is not cut. `{name}` and `{tên}` are the old stem. Every `{n}` and `{số}` in one
 //! name shares one count. A brace that is not one of these, or that never closes, is copied.
-//! The new name is then [`legal`] for this system, the same cleaner the folder patterns use.
+//! The new name, copied braces included, is then [`legal`] for this system, the same cleaner
+//! the folder patterns use. A colon in a copied brace therefore becomes `_` on Windows.
 //!
 //! A row conflicts when another row has the same new name. A file that keeps its name has that
 //! name as its new name, so a second row that wants it conflicts too. A file that leaves its

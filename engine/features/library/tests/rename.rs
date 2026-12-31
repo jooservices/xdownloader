@@ -171,6 +171,11 @@ fn one(pattern: &str) -> String {
     plan(&owned(&["a.jpg"]), pattern)[0].to.clone()
 }
 
+/// `pattern` copied as text, then made legal, with the ending of `a.jpg`.
+fn copied(pattern: &str) -> String {
+    legal(&format!("{pattern}.jpg"), host())
+}
+
 #[test]
 fn an_unknown_word_is_copied() {
     assert_eq!(one("pre-{foo}"), "pre-{foo}.jpg");
@@ -192,20 +197,24 @@ fn a_brace_that_never_closes_is_copied() {
 
 #[test]
 fn a_width_that_is_not_a_size_from_one_to_eighteen_is_copied() {
-    assert_eq!(one("{n:0}"), "{n:0}.jpg");
-    assert_eq!(one("{n:00}"), "{n:00}.jpg");
-    assert_eq!(one("{n:19}"), "{n:19}.jpg");
-    assert_eq!(one("{n:}"), "{n:}.jpg");
-    assert_eq!(one("{n:a}"), "{n:a}.jpg");
-    assert_eq!(one("{n:3a}"), "{n:3a}.jpg");
-    assert_eq!(one("{foo:3}"), "{foo:3}.jpg");
-    assert_eq!(one("{số:no}"), "{số:no}.jpg");
+    for pattern in [
+        "{n:0}",
+        "{n:00}",
+        "{n:19}",
+        "{n:}",
+        "{n:a}",
+        "{n:3a}",
+        "{foo:3}",
+        "{số:no}",
+    ] {
+        assert_eq!(one(pattern), copied(pattern), "{pattern}");
+    }
 }
 
 #[test]
 fn a_width_inside_the_range_pads_and_an_overflow_stays_text() {
     let huge = format!("{{n:{}}}", "9".repeat(21));
-    assert_eq!(one(&huge), format!("{huge}.jpg"));
+    assert_eq!(one(&huge), copied(&huge));
     assert_eq!(one("{n:01}"), "1.jpg");
     assert_eq!(one("{n:18}"), format!("{:018}.jpg", 1));
     assert_eq!(one("{số:18}"), format!("{:018}.jpg", 1));
