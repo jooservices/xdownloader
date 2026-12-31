@@ -1453,10 +1453,13 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
     );
 
     rig.adopt("dl_held", State::Held, "plain").await;
-    let headers = vec![("Cookie".into(), "k=v".into())];
+    let headers = vec![
+        ("Cookie".into(), "k=v".into()),
+        ("Authorization".into(), "Bearer tok".into()),
+    ];
     assert_eq!(
         rig.supervisor.set_headers("dl_held", headers.clone()).await,
-        Ok(State::Held)
+        Ok(Some(State::Held))
     );
     assert_eq!(
         rig.supervisor
@@ -1475,6 +1478,44 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
         }
     );
 
+    // Sending back empty visible headers keeps both secret headers and is a no-op (no revision bump).
+    assert_eq!(
+        rig.supervisor.set_headers("dl_held", vec![]).await,
+        Ok(None)
+    );
+    let after_noop = rig.supervisor.snapshot("dl_held").await.unwrap();
+    assert_eq!(after_noop.request.headers, headers);
+    assert_eq!(after_noop.revision, 2);
+
+    // Adding a visible header merges back Cookie and Authorization.
+    assert_eq!(
+        rig.supervisor
+            .set_headers("dl_held", vec![("X-Added".into(), "1".into())])
+            .await,
+        Ok(Some(State::Held))
+    );
+    let merged = vec![
+        ("Cookie".into(), "k=v".into()),
+        ("Authorization".into(), "Bearer tok".into()),
+        ("X-Added".into(), "1".into()),
+    ];
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_held")
+            .await
+            .unwrap()
+            .request
+            .headers,
+        merged
+    );
+    assert_eq!(
+        rig.event().await,
+        Event::Changed {
+            id: "dl_held".into(),
+            revision: 3,
+        }
+    );
+
     // Store failure restores the previous headers and revision.
     rig.store.refuse.store(true, Ordering::SeqCst);
     let err = rig
@@ -1488,19 +1529,26 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
         })
     );
     let snap = rig.supervisor.snapshot("dl_held").await.unwrap();
-    assert_eq!(snap.request.headers, headers);
-    assert_eq!(snap.revision, 2);
+    assert_eq!(snap.request.headers, merged);
+    assert_eq!(snap.revision, 3);
     rig.store.refuse.store(false, Ordering::SeqCst);
 
     rig.adopt("dl_paused", State::Paused, "plain").await;
     assert_eq!(
-        rig.supervisor.set_headers("dl_paused", vec![]).await,
-        Ok(State::Paused)
+        rig.supervisor
+            .set_headers("dl_paused", vec![("X-Paused".into(), "1".into())])
+            .await,
+        Ok(Some(State::Paused))
     );
 
+    let changed = vec![("X-New".into(), "1".into())];
     rig.adopt("dl_done", State::Completed, "plain").await;
     assert_eq!(
         rig.supervisor.set_headers("dl_done", vec![]).await,
+        Ok(None)
+    );
+    assert_eq!(
+        rig.supervisor.set_headers("dl_done", changed.clone()).await,
         Err(ControlError::Denied {
             code: "download.completed".into()
         })
@@ -1509,6 +1557,12 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
     rig.adopt("dl_failed", State::Failed, "plain").await;
     assert_eq!(
         rig.supervisor.set_headers("dl_failed", vec![]).await,
+        Ok(None)
+    );
+    assert_eq!(
+        rig.supervisor
+            .set_headers("dl_failed", changed.clone())
+            .await,
         Err(ControlError::Denied {
             code: "download.failed".into()
         })
@@ -1516,8 +1570,9 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
 
     rig.adopt("dl_run", State::Queued, "two-workers").await;
     rig.runs(1).await;
+    assert_eq!(rig.supervisor.set_headers("dl_run", vec![]).await, Ok(None));
     assert_eq!(
-        rig.supervisor.set_headers("dl_run", vec![]).await,
+        rig.supervisor.set_headers("dl_run", changed).await,
         Err(ControlError::Denied {
             code: "download.running".into()
         })

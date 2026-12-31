@@ -191,6 +191,10 @@ fn extras_without_headers(request: &Request) -> Extras {
 
 /// Returns the supported request changes (`Extras.stop_queue_after` and/or `headers`) when
 /// `updated` matches `current` in every other field; returns `None` if anything else changed.
+///
+/// Hidden secret headers (`Cookie`, `Authorization`) from `current` are merged into
+/// `updated.headers` unless `updated.headers` sends them explicitly. When the merged header set
+/// equals `current.headers`, `headers` is `None` (a no-op).
 pub(crate) fn request_patch(current: &Request, updated: &Request) -> Option<RequestPatch> {
     let same_base = current.link == updated.link
         && current.method == updated.method
@@ -208,8 +212,8 @@ pub(crate) fn request_patch(current: &Request, updated: &Request) -> Option<Requ
         return None;
     }
     let stop_changed = stop != stop_queue_after_of(current);
-    let headers_changed = updated.headers != current.headers;
-    let headers = (headers_changed || !stop_changed).then(|| updated.headers.clone());
+    let merged = xd_core::source::merge_headers(&current.headers, &updated.headers);
+    let headers = (!xd_core::source::same_headers(&current.headers, &merged)).then_some(merged);
     Some(RequestPatch {
         stop_queue_after: stop_changed.then_some(stop),
         headers,
@@ -526,18 +530,89 @@ mod tests {
             })
         );
 
-        // Identical request is treated as a headers touch so empty-header refusals and same-cookie
-        // check clears still run.
+        // Identical request is a no-op so running downloads are not refused.
         assert_eq!(
             request_patch(&clean, &clean),
             Some(RequestPatch {
                 stop_queue_after: None,
-                headers: Some(vec![]),
+                headers: None,
             })
         );
 
         clean.options.insert("media".into(), json!({"height": 720}));
         assert_eq!(request_patch(&clean, &flagged), None);
+    }
+
+    #[test]
+    fn request_patch_merges_hidden_secret_headers_and_treats_equal_set_as_noop() {
+        let mut with_secrets = Request {
+            link: "https://example.com/a.bin".into(),
+            headers: vec![
+                ("User-Agent".into(), "Browser/1".into()),
+                ("Cookie".into(), "sid=1".into()),
+                ("Authorization".into(), "Bearer tok".into()),
+            ],
+            ..Request::default()
+        };
+        let mut echoed_view = Request {
+            link: "https://example.com/a.bin".into(),
+            headers: vec![("User-Agent".into(), "Browser/1".into())],
+            ..Request::default()
+        };
+        assert_eq!(
+            request_patch(&with_secrets, &echoed_view),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: None,
+            })
+        );
+
+        let mut view_and_stop = echoed_view.clone();
+        set_stop_queue_after(&mut view_and_stop, true);
+        assert_eq!(
+            request_patch(&with_secrets, &view_and_stop),
+            Some(RequestPatch {
+                stop_queue_after: Some(true),
+                headers: None,
+            })
+        );
+
+        let mut view_plus = echoed_view.clone();
+        view_plus.headers.push(("X-New".into(), "1".into()));
+        assert_eq!(
+            request_patch(&with_secrets, &view_plus),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: Some(vec![
+                    ("Cookie".into(), "sid=1".into()),
+                    ("Authorization".into(), "Bearer tok".into()),
+                    ("User-Agent".into(), "Browser/1".into()),
+                    ("X-New".into(), "1".into()),
+                ]),
+            })
+        );
+
+        echoed_view.headers.push(("cookie".into(), "sid=2".into()));
+        assert_eq!(
+            request_patch(&with_secrets, &echoed_view),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: Some(vec![
+                    ("Authorization".into(), "Bearer tok".into()),
+                    ("User-Agent".into(), "Browser/1".into()),
+                    ("cookie".into(), "sid=2".into()),
+                ]),
+            })
+        );
+
+        with_secrets.headers.clear();
+        assert_eq!(
+            request_patch(&with_secrets, &with_secrets),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: None,
+            })
+        );
     }
 
     #[test]

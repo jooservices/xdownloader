@@ -1,6 +1,10 @@
-//! XDWL-528: PATCH /downloads/{id} updates request headers on held/paused downloads and resumes
-//! them, while refusing headers on running or completed downloads.
+//! XDWL-528 & XDWL-532: PATCH /downloads/{id} merges hidden Cookie/Authorization headers,
+//! treats an equal header set as a no-op, updates changed headers on held/paused downloads and
+//! resumes them, while refusing changed headers on running or completed downloads.
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +18,8 @@ use tokio::net::TcpListener;
 use crate::rig::{Ending, Engine, Plan, Script, Setup};
 
 type GateRule = Arc<dyn Fn(&HeaderMap) -> Response + Send + Sync>;
+type AsyncGateRule =
+    Arc<dyn Fn(HeaderMap) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync>;
 
 struct GateServer {
     port: u16,
@@ -23,6 +29,14 @@ struct GateServer {
 
 impl GateServer {
     async fn start(rule: GateRule) -> Self {
+        Self::start_async(Arc::new(move |headers| {
+            let reply = rule(&headers);
+            Box::pin(async move { reply })
+        }))
+        .await
+    }
+
+    async fn start_async(rule: AsyncGateRule) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -32,7 +46,7 @@ impl GateServer {
             let seen_ref = Arc::clone(&seen_ref);
             async move {
                 seen_ref.lock().unwrap().push(headers.clone());
-                rule(&headers)
+                rule(headers).await
             }
         }));
         let task = tokio::spawn(async move {
@@ -52,6 +66,10 @@ impl GateServer {
                 .and_then(|value| value.to_str().ok())
                 == Some(expected)
         })
+    }
+
+    fn saw_matching(&self, predicate: impl Fn(&HeaderMap) -> bool) -> bool {
+        self.seen.lock().unwrap().iter().any(predicate)
     }
 }
 
@@ -101,10 +119,11 @@ fn challenge_reply() -> Response {
 }
 
 fn cookie_matches(headers: &HeaderMap, expected: &str) -> bool {
-    headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-        == Some(expected)
+    header_matches(headers, header::COOKIE.as_str(), expected)
+}
+
+fn header_matches(headers: &HeaderMap, name: &str, expected: &str) -> bool {
+    headers.get(name).and_then(|value| value.to_str().ok()) == Some(expected)
 }
 
 async fn patch_with_etag(engine: &Engine, id: &str, body: &Value) -> (u16, Value) {
@@ -363,4 +382,181 @@ async fn patch_headers_on_running_and_queued_download_is_refused_with_download_r
     }
 
     engine.end().await;
+}
+
+// XDWL-532 AC1
+#[tokio::test]
+async fn patch_headers_keeps_hidden_cookie_when_view_headers_and_new_header_sent_ac1() {
+    let payload: Vec<u8> = (0_u32..2048).map(|i| ((i + 7) % 251) as u8).collect();
+    let expected = payload.clone();
+    let looker_seen = Arc::new(AtomicBool::new(false));
+    let server = GateServer::start_async(Arc::new(move |headers| {
+        let payload = payload.clone();
+        let looker_seen = Arc::clone(&looker_seen);
+        Box::pin(async move {
+            let has_extra = header_matches(&headers, "x-extra", "added");
+            let has_cookie = cookie_matches(&headers, "session=kept");
+            let has_auth =
+                header_matches(&headers, header::AUTHORIZATION.as_str(), "Bearer kept-tok");
+            if has_extra && has_cookie && has_auth {
+                serve_file(&headers, &payload)
+            } else if has_extra {
+                StatusCode::NOT_FOUND.into_response()
+            } else {
+                if !headers.contains_key(header::RANGE) {
+                    looker_seen.store(true, Ordering::SeqCst);
+                } else if looker_seen.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                challenge_reply()
+            }
+        })
+    }))
+    .await;
+
+    let engine = Engine::with(&Script::new(Plan::file(0)), Setup::RealHttp).await;
+    let capture_body = json!({
+        "link": server.url("/merge.bin"),
+        "method": "GET",
+        "page": "https://site.test/page",
+        "headers": [
+            {"name": "Cookie", "value": "session=kept"},
+            {"name": "Authorization", "value": "Bearer kept-tok"},
+            {"name": "User-Agent", "value": "Browser/1"}
+        ],
+        "name": "merge.bin",
+        "private": false
+    });
+    let (status, capture) = engine.call("POST", "/captures", Some(&capture_body)).await;
+    assert_eq!(status, 201, "{capture}");
+    let capture_id = capture["id"].as_str().unwrap().to_owned();
+
+    let download_id = wait_held_download(&engine, &capture_id).await;
+    let view = engine.item(&download_id).await;
+    assert_eq!(
+        view["extras"]["headers"],
+        json!([
+            {"name": "User-Agent", "value": "Browser/1"},
+            {"name": "Referer", "value": "https://site.test/page"}
+        ])
+    );
+
+    let mut sent = view["extras"]["headers"].as_array().unwrap().clone();
+    sent.push(json!({"name": "X-Extra", "value": "added"}));
+    let (status, patched) = patch_with_etag(&engine, &download_id, &json!({"headers": sent})).await;
+    assert_eq!(status, 200, "{patched}");
+    assert!(
+        !patched.to_string().contains("session=kept"),
+        "cookie must stay hidden from views: {patched}"
+    );
+    assert!(
+        !patched.to_string().contains("kept-tok"),
+        "authorization must stay hidden from views: {patched}"
+    );
+    assert_eq!(
+        patched["extras"]["headers"],
+        json!([
+            {"name": "User-Agent", "value": "Browser/1"},
+            {"name": "Referer", "value": "https://site.test/page"},
+            {"name": "X-Extra", "value": "added"}
+        ])
+    );
+
+    let mut finished = Value::Null;
+    for _ in 0..500 {
+        let item = engine.item(&download_id).await;
+        if item["state"] == "completed" || item["state"] == "failed" {
+            finished = item;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        finished["state"], "completed",
+        "resumed request must keep hidden Cookie and Authorization: {finished}"
+    );
+    assert_eq!(engine.saved("merge.bin"), expected);
+    assert!(server.saw_matching(|headers| {
+        cookie_matches(headers, "session=kept")
+            && header_matches(headers, header::AUTHORIZATION.as_str(), "Bearer kept-tok")
+            && header_matches(headers, "user-agent", "Browser/1")
+            && header_matches(headers, "x-extra", "added")
+    }));
+
+    let dir = engine.end().await;
+    let stored = stored_request_json(dir.path(), &download_id).await;
+    assert!(!stored.contains("session=kept"));
+    assert!(!stored.contains("kept-tok"));
+    assert!(stored.contains("added"));
+}
+
+// XDWL-532 AC2
+#[tokio::test]
+async fn patch_unchanged_request_on_running_download_is_noop_ac2() {
+    let mut plan = Plan::file(1000);
+    plan.after = Some((10, Ending::Hang));
+    let engine = Engine::start(&Script::new(plan)).await;
+
+    let body = json!({
+        "url": "fake://host/running.bin",
+        "desired_state": "running",
+        "headers": [
+            {"name": "User-Agent", "value": "Browser/1"},
+            {"name": "Cookie", "value": "secret=keep"},
+            {"name": "Authorization", "value": "Bearer secret-tok"}
+        ]
+    });
+    let (status, created) = engine.call("POST", "/downloads", Some(&body)).await;
+    assert_eq!(status, 201, "{created}");
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let before = engine.until(&id, "running").await;
+    assert_eq!(
+        before["extras"]["headers"],
+        json!([{"name": "User-Agent", "value": "Browser/1"}])
+    );
+
+    // Echoing back only the view headers must be a no-op.
+    let (status, echoed) = patch_with_etag(
+        &engine,
+        &id,
+        &json!({"headers": before["extras"]["headers"]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{echoed}");
+    assert_eq!(echoed["revision"], before["revision"]);
+    assert_eq!(echoed["state"], "running");
+
+    // Echoing back the whole unchanged request (url + extras from the view) must also be a no-op.
+    let (status, full) = patch_with_etag(
+        &engine,
+        &id,
+        &json!({
+            "url": before["url"],
+            "extras": before["extras"]
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{full}");
+    assert_eq!(full["revision"], before["revision"]);
+    assert_eq!(full["state"], "running");
+
+    // A running download without stored headers also accepts an unchanged empty headers list.
+    let empty_id = engine.add("fake://host/empty.bin").await;
+    let empty_before = engine.until(&empty_id, "running").await;
+    let (status, empty_after) = patch_with_etag(&engine, &empty_id, &json!({"headers": []})).await;
+    assert_eq!(status, 200, "{empty_after}");
+    assert_eq!(empty_after["revision"], empty_before["revision"]);
+    assert_eq!(empty_after["state"], "running");
+
+    let dir = engine.end().await;
+    let stored = stored_request_json(dir.path(), &id).await;
+    assert!(
+        stored.contains("secret=keep"),
+        "no-op PATCH must keep stored Cookie"
+    );
+    assert!(
+        stored.contains("secret-tok"),
+        "no-op PATCH must keep stored Authorization"
+    );
 }

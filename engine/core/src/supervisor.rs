@@ -5,7 +5,7 @@ use crate::{
     files::OnExisting,
     names,
     resume::Mark,
-    source::{Probe, Request, is_secret_header},
+    source::{Probe, Request, is_secret_header, merge_headers, same_headers},
     transition::{Effect, Goal, Next, Signal, next},
 };
 use async_trait::async_trait;
@@ -183,8 +183,14 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Replaces the request headers of a held or paused download, storing the change and emitting
+    /// Merges hidden secret headers (`Cookie`, `Authorization`) from the stored request unless
+    /// `headers` supplies them explicitly, then updates the headers of a held or paused download
+    /// when the resulting set differs from the stored one, storing the change and emitting
     /// `Event::Changed` in one transaction.
+    ///
+    /// Returns `Ok(None)` when the merged header set equals the stored one (a no-op in every
+    /// state: no revision bump, no save, no event), or `Ok(Some(state))` with the download's state
+    /// when the headers were updated.
     ///
     /// # Errors
     /// `NotFound` for an unknown id; `Denied` with `download.completed`, `download.running`,
@@ -193,12 +199,16 @@ impl Supervisor {
         &self,
         id: &str,
         headers: Vec<(String, String)>,
-    ) -> Result<State, ControlError> {
+    ) -> Result<Option<State>, ControlError> {
         let entry = self.inner.entry(id).ok_or(ControlError::NotFound)?;
         let mut entry = entry.lock().await;
+        let merged = merge_headers(&entry.snapshot.request.headers, &headers);
+        if same_headers(&entry.snapshot.request.headers, &merged) {
+            return Ok(None);
+        }
         let state = entry.snapshot.state;
         headers_allowed(state)?;
-        let old_headers = std::mem::replace(&mut entry.snapshot.request.headers, headers);
+        let old_headers = std::mem::replace(&mut entry.snapshot.request.headers, merged);
         entry.snapshot.revision += 1;
         let told = Event::Changed {
             id: entry.snapshot.id.clone(),
@@ -220,7 +230,7 @@ impl Supervisor {
             return Err(ControlError::Denied { code: failure.code });
         }
         let _ = self.inner.events.0.send(told);
-        Ok(state)
+        Ok(Some(state))
     }
 
     /// Takes a download out of the control: its workers are told to stop and later signals of it

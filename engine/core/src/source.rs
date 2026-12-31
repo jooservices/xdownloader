@@ -44,6 +44,43 @@ pub fn is_secret_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("authorization")
 }
 
+/// Merges `incoming` headers with any stored secret headers (`Cookie`, `Authorization`) from
+/// `current` that `incoming` did not send explicitly (matched ASCII case-insensitively).
+#[must_use]
+pub fn merge_headers(
+    current: &[(String, String)],
+    incoming: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = current
+        .iter()
+        .filter(|(name, _)| {
+            is_secret_header(name)
+                && !incoming
+                    .iter()
+                    .any(|(sent, _)| sent.eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .collect();
+    merged.extend(incoming.iter().cloned());
+    merged
+}
+
+fn canonical_headers(headers: &[(String, String)]) -> Vec<(String, &str)> {
+    let mut sorted: Vec<(String, &str)> = headers
+        .iter()
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.as_str()))
+        .collect();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// Whether two header lists carry the same multiset of `(name, value)` pairs, ignoring list order
+/// and ASCII case of header names while keeping header values case-sensitive.
+#[must_use]
+pub fn same_headers(left: &[(String, String)], right: &[(String, String)]) -> bool {
+    canonical_headers(left) == canonical_headers(right)
+}
+
 /// Everything the browser or the user gave with the link.
 ///
 /// Its debug text shows only the host, so a log never holds a cookie, a token or a body.
@@ -243,4 +280,60 @@ pub trait ManagedSource: Send + Sync {
         lanes: &dyn Lanes,
         cx: Managed<'_>,
     ) -> Result<(), SourceError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_headers_keeps_unmentioned_secret_headers_and_overrides_explicit_ones() {
+        let current = vec![
+            ("User-Agent".into(), "Browser/1".into()),
+            ("Cookie".into(), "sid=old".into()),
+            ("Authorization".into(), "Bearer old".into()),
+        ];
+
+        // Sending only view headers + a new header keeps both Cookie and Authorization.
+        let view_plus = vec![
+            ("User-Agent".into(), "Browser/1".into()),
+            ("X-New".into(), "1".into()),
+        ];
+        assert_eq!(
+            merge_headers(&current, &view_plus),
+            vec![
+                ("Cookie".into(), "sid=old".into()),
+                ("Authorization".into(), "Bearer old".into()),
+                ("User-Agent".into(), "Browser/1".into()),
+                ("X-New".into(), "1".into()),
+            ]
+        );
+
+        // Sending Cookie explicitly (even in lowercase) replaces Cookie but keeps Authorization.
+        let replace_cookie = vec![
+            ("cookie".into(), "sid=new".into()),
+            ("User-Agent".into(), "Browser/1".into()),
+        ];
+        assert_eq!(
+            merge_headers(&current, &replace_cookie),
+            vec![
+                ("Authorization".into(), "Bearer old".into()),
+                ("cookie".into(), "sid=new".into()),
+                ("User-Agent".into(), "Browser/1".into()),
+            ]
+        );
+
+        // Echoing back view headers yields an equal header set regardless of order or name case.
+        let echoed = vec![("user-agent".into(), "Browser/1".into())];
+        let merged = merge_headers(&current, &echoed);
+        assert!(same_headers(&current, &merged));
+        assert!(!same_headers(
+            &current,
+            &merge_headers(&current, &view_plus)
+        ));
+        assert!(!same_headers(
+            &[("X-Val".into(), "AbC".into())],
+            &[("X-Val".into(), "abc".into())]
+        ));
+    }
 }
