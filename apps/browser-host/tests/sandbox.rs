@@ -4,7 +4,6 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use xd_browser_host::install::{Confined, Kind, Outcome, explain, judge, limit, manifest_dirs};
 use xd_browser_host::place::show;
@@ -65,10 +64,7 @@ fn parse_status(text: &str) -> io::Result<u16> {
 
 fn post(port: u16, key: &str, body: &str) -> io::Result<u16> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream =
-        TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|_| missed())?;
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut stream = TcpStream::connect(address).map_err(|_| missed())?;
     let head = format!(
         "POST /api/v1/captures HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
         len = body.len()
@@ -157,7 +153,7 @@ fn test_ac2_a_flatpak_without_the_right_offers_the_key_and_a_pasted_key_catches_
     let (port, requests) = serve("201 Created");
     let status = catch_zip(port, "extension-key", "https://files.example/a.zip").unwrap();
     assert_eq!(status, 201);
-    let request = requests.recv_timeout(Duration::from_secs(3)).unwrap();
+    let request = requests.recv().unwrap();
     the_capture(&request);
     let (refused, _) = serve("403 Forbidden");
     let error = catch_zip(refused, "extension-key", "https://files.example/a.zip").unwrap_err();

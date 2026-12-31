@@ -60,8 +60,6 @@ fn fake(words: &[&str], mode: &str) -> (Output, TempDir) {
         SMALL,
         "--longest",
         "100",
-        "--wait",
-        "20",
     ];
     all.extend_from_slice(words);
     (run(&all, keep.path(), mode), keep)
