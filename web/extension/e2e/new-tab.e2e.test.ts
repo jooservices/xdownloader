@@ -108,6 +108,12 @@ async function openPage(rig: Rig): Promise<Page> {
   return page;
 }
 
+// Tabs that the click on this page left open. A browser may open tabs of its own (Edge does), so only the tabs this page opened count.
+async function leftOver(rig: Rig, page: Page): Promise<Page[]> {
+  const opened = await Promise.all(rig.context.pages().map(async (open) => ((await open.opener()) === page ? open : null)));
+  return opened.filter((open): open is Page => open !== null);
+}
+
 const browsers: Array<{ name: string; channel: Options["channel"] | null; why: string }> = [
   { name: "Chrome", channel: "chromium", why: "" },
   { name: "Edge", channel: "msedge", why: "" },
@@ -120,7 +126,6 @@ for (const browser of browsers) {
       test.skip(browser.channel === null, browser.why);
       await withRig({ channel: browser.channel ?? "chromium", blockPopups: false }, async (rig) => {
         const page = await openPage(rig);
-        const before = rig.context.pages();
         const opened = rig.context.waitForEvent("page");
         await realClick(page);
         const popup = await opened;
@@ -133,7 +138,7 @@ for (const browser of browsers) {
         await expect(counter.getByRole("status")).toHaveText("Đã bắt được 1 download");
         await counter.close();
         // The three rows of the ticket: tabs, requests, files.
-        expect(rig.context.pages()).toEqual(before);
+        expect(await leftOver(rig, page)).toEqual([]);
         expect(rig.zipRequests()).toBe(1);
         expect(rig.downloads).toHaveLength(1);
       });
@@ -143,7 +148,6 @@ for (const browser of browsers) {
       test.skip(browser.channel === null, browser.why);
       await withRig({ channel: browser.channel ?? "chromium", blockPopups: true }, async (rig) => {
         const page = await openPage(rig);
-        const before = rig.context.pages();
         await realClick(page);
         await expect.poll(() => rig.downloads.length + rig.zipRequests()).toBeGreaterThan(0);
         const counter = await rig.context.newPage();
@@ -151,7 +155,7 @@ for (const browser of browsers) {
         await expect(counter.getByRole("status")).toBeVisible();
         expect(rig.downloads.length).toBeLessThanOrEqual(1);
         expect(rig.zipRequests()).toBeLessThanOrEqual(1);
-        expect(rig.context.pages().filter((open) => !before.includes(open) && open !== counter)).toHaveLength(0);
+        expect(await leftOver(rig, page)).toEqual([]);
       });
     });
   });
