@@ -6,14 +6,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 
@@ -138,8 +138,7 @@ fn bytes_text(bytes: &Bytes) -> String {
 }
 
 async fn ready(home: &Path, pid: u32, child: &mut Child) -> (u16, String) {
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(60) {
+    loop {
         if let Some(status) = child.try_wait().expect("the engine process") {
             let err = read_stderr(child).await;
             panic!("the engine ended ({status}): {err}");
@@ -150,11 +149,28 @@ async fn ready(home: &Path, pid: u32, child: &mut Child) -> (u16, String) {
         if json["pid"] == pid && !key.trim().is_empty() {
             let port =
                 u16::try_from(json["port"].as_u64().expect("a port")).expect("a port that fits");
-            return (port, key.trim().to_owned());
+            if engine_ready(port).await {
+                return (port, key.trim().to_owned());
+            }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the engine did not start: {}", read_stderr(child).await);
+}
+
+async fn engine_ready(port: u16) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return false;
+    };
+    let request = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+        && answer.contains("\"status\":\"ready\"")
 }
 
 async fn read_stderr(child: &mut Child) -> String {
@@ -162,7 +178,7 @@ async fn read_stderr(child: &mut Child) -> String {
         return String::new();
     };
     let mut buffer = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_millis(200), stderr.read_to_end(&mut buffer)).await;
+    let _ = stderr.read_to_end(&mut buffer).await;
     String::from_utf8_lossy(&buffer).into_owned()
 }
 

@@ -1,8 +1,12 @@
 //! The program as a user starts it.
-use std::net::TcpListener;
+mod support;
+
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use support::ChildGuard;
 
 fn port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -24,17 +28,38 @@ fn engine_file(home: &Path) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
-fn start(home: &Path, port: u16) -> Child {
+fn ready(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    let request = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+        && answer.contains("\"status\":\"ready\"")
+}
+
+fn start(home: &Path, port: u16) -> ChildGuard {
     let child = command(home, &["--no-browser", "--port", &port.to_string()])
         .spawn()
         .unwrap();
-    let begin = Instant::now();
+    let mut child = ChildGuard::new(child);
     let mine = u64::from(child.id());
-    while engine_file(home).is_none_or(|file| file["pid"] != mine) {
-        assert!(begin.elapsed() < Duration::from_secs(20), "no engine.json");
+    loop {
+        if engine_file(home).is_some_and(|file| file["pid"] == mine) && ready(port) {
+            return child;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the engine ended before readiness: {status}");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    child
 }
 
 fn text(output: &Output) -> String {
@@ -46,7 +71,7 @@ fn text(output: &Output) -> String {
 }
 
 #[cfg(unix)]
-fn stop(child: &mut Child, signal: &str) -> Duration {
+fn stop(child: &mut ChildGuard, signal: &str) -> Duration {
     let begin = Instant::now();
     let sent = Command::new("kill")
         .args([signal, &child.id().to_string()])
@@ -59,7 +84,7 @@ fn stop(child: &mut Child, signal: &str) -> Duration {
 }
 
 #[cfg(not(unix))]
-fn stop(child: &mut Child, _signal: &str) -> Duration {
+fn stop(child: &mut ChildGuard, _signal: &str) -> Duration {
     child.kill().unwrap();
     child.wait().unwrap();
     Duration::ZERO
@@ -134,14 +159,19 @@ fn mistakes_end_with_two_and_other_failures_with_one() {
 #[test]
 fn the_home_folder_can_come_from_the_environment() {
     let home = tempfile::tempdir().unwrap();
+    let port = port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_xdownloader"));
     command
         .env("XDOWNLOADER_HOME", home.path())
-        .args(["--no-browser", "--port", &port().to_string()])
+        .args(["--no-browser", "--port", &port.to_string()])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut engine = command.spawn().unwrap();
-    while engine_file(home.path()).is_none() {
+    let mut engine = ChildGuard::new(command.spawn().unwrap());
+    let mine = u64::from(engine.id());
+    while engine_file(home.path()).is_none_or(|file| file["pid"] != mine) || !ready(port) {
+        if let Some(status) = engine.try_wait().unwrap() {
+            panic!("the engine ended before readiness: {status}");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     stop(&mut engine, "-TERM");
@@ -162,12 +192,15 @@ fn a_staging_run_serves_the_built_page_at_the_address_it_was_given() {
     let home = tempfile::tempdir().unwrap();
     let web = tempfile::tempdir().unwrap();
     std::fs::write(web.path().join("index.html"), "<html>staged</html>").unwrap();
-    let address = format!("127.0.0.1:{}", port());
+    let port = port();
+    let address = format!("127.0.0.1:{port}");
     let mut command = command(home.path(), &["--no-browser", "--listen", &address]);
-    let mut engine = command.arg("--web-dir").arg(web.path()).spawn().unwrap();
-    let begin = Instant::now();
-    while engine_file(home.path()).is_none() {
-        assert!(begin.elapsed() < Duration::from_secs(20), "no engine.json");
+    let mut engine = ChildGuard::new(command.arg("--web-dir").arg(web.path()).spawn().unwrap());
+    let mine = u64::from(engine.id());
+    while engine_file(home.path()).is_none_or(|file| file["pid"] != mine) || !ready(port) {
+        if let Some(status) = engine.try_wait().unwrap() {
+            panic!("the engine ended before readiness: {status}");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     let answer = page(&address, "/some/route");

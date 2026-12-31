@@ -1,12 +1,12 @@
 //! The command line as a user runs it, against a stand-in for the engine (examples/fake-engine.rs).
+use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
-
-use serde_json::Value;
+use std::time::Duration;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tempfile::TempDir;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -40,7 +40,7 @@ fn fake_engine() -> PathBuf {
     .clone()
 }
 
-/// A home folder; the engine that runs in it is told to stop when the test ends.
+/// A home folder; its engine process is killed when the test ends.
 struct Home(TempDir);
 
 impl Home {
@@ -132,12 +132,45 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = std::fs::write(self.path().join("stop"), "");
-        let begin = Instant::now();
-        while self.port().is_some() && begin.elapsed() < Duration::from_secs(5) {
+        let home = self.path();
+        let _ = std::fs::write(home.join("stop"), "");
+        let Ok(mut system) = System::new() else {
+            return;
+        };
+        loop {
+            let pids = engines_for_home(&mut system, home);
+            if pids.is_empty() {
+                return;
+            }
+            for pid in pids {
+                if let Some(engine) = system.process(pid) {
+                    engine.kill();
+                }
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn engines_for_home(system: &mut System, home: &Path) -> Vec<Pid> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::everything().without_tasks(),
+    );
+    let name = format!("fake-engine{}", std::env::consts::EXE_SUFFIX);
+    system
+        .processes()
+        .iter()
+        .filter(|(_, process)| {
+            process.exe().and_then(Path::file_name) == Some(std::ffi::OsStr::new(&name))
+                && process
+                    .cmd()
+                    .windows(2)
+                    .any(|args| args[0] == "--home" && args[1] == home.as_os_str())
+        })
+        .map(|(pid, _)| *pid)
+        .collect()
 }
 
 /// Runs the command with its output in files, not pipes: an engine that xdl starts keeps the handles

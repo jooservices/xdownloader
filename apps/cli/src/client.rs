@@ -1,9 +1,10 @@
 //! The client of the Downloads API, and how the engine is found or started.
 use std::collections::hash_map::RandomState;
 use std::fmt;
+use std::fs::{self, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,10 +18,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::time::Instant;
 
-/// How long a started engine has to answer `GET /health`.
-const START_LIMIT: Duration = Duration::from_secs(10);
 /// How long `/health` or a connection to the port of the engine may take.
 const HEALTH: Duration = Duration::from_secs(2);
 const START_STEP: Duration = Duration::from_millis(50);
@@ -263,17 +261,41 @@ struct EngineFile {
 }
 
 /// A client for the engine that `engine.json` and `engine.key` name, when it answers `/health`.
-async fn connect(home: &Path) -> Option<Client> {
-    let file = std::fs::read(home.join("engine.json")).ok()?;
-    let port = serde_json::from_slice::<EngineFile>(&file).ok()?.port;
-    let key = LocalKey::parse(&std::fs::read_to_string(home.join("engine.key")).ok()?)?;
+async fn connect(home: &Path) -> Result<Option<Client>, CliError> {
+    let Ok(file) = fs::read(home.join("engine.json")) else {
+        return Ok(None);
+    };
+    let Ok(EngineFile { port }) = serde_json::from_slice(&file) else {
+        return Ok(None);
+    };
+    let Ok(key) = fs::read_to_string(home.join("engine.key")) else {
+        return Ok(None);
+    };
+    let Some(key) = LocalKey::parse(&key) else {
+        return Ok(None);
+    };
     let client = Client {
         base: format!("http://127.0.0.1:{port}"),
         key,
     };
     let health = client.send(Method::GET, "/health", &[], None);
-    tokio::time::timeout(HEALTH, health).await.ok()?.ok()?;
-    Some(client)
+    match tokio::time::timeout(HEALTH, health).await {
+        Ok(Ok(_)) => Ok(Some(client)),
+        Ok(Err(error @ CliError::Api { .. })) => Err(error),
+        Ok(Err(CliError::NoEngine(_))) | Err(_) => Ok(None),
+        Ok(Err(error)) => Err(error),
+    }
+}
+
+/// Whether another engine holds the home lock while it starts or serves requests.
+fn engine_running(home: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .write(true)
+        .open(home.join("engine.lock"))
+    else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
 /// Does something take a connection on the port that `engine.json` names? Then a new engine would
@@ -296,7 +318,7 @@ pub fn shown(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn start(program: &Path, home: &Path) -> Result<(), CliError> {
+fn start(program: &Path, home: &Path) -> Result<Child, CliError> {
     Command::new(program)
         .arg("--no-browser")
         .arg("--home")
@@ -305,8 +327,19 @@ fn start(program: &Path, home: &Path) -> Result<(), CliError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(drop)
         .map_err(|why| CliError::NoEngine(format!("{} did not start ({why})", shown(program))))
+}
+
+struct StartingEngine(Option<Child>);
+
+impl Drop for StartingEngine {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// `name` in the folder of `exe` when it is there, else `name` alone, found by the system.
@@ -325,35 +358,76 @@ fn program() -> PathBuf {
     std::env::var_os("XDL_ENGINE").map_or_else(|| beside(&exe, &name), PathBuf::from)
 }
 
-async fn ensure_with(home: &Path, program: &Path, limit: Duration) -> Result<Client, CliError> {
-    if let Some(client) = connect(home).await {
-        return Ok(client);
+async fn ensure_with(home: &Path, program: &Path) -> Result<Client, CliError> {
+    loop {
+        match connect(home).await {
+            Ok(Some(client)) => return Ok(client),
+            Err(error @ CliError::Api { .. }) => {
+                if engine_running(home) {
+                    return Err(error);
+                }
+                if port_taken(home).await {
+                    let why =
+                        "something answers on the port of engine.json, but it is not the engine";
+                    return Err(CliError::NoEngine(why.to_owned()));
+                }
+                return Err(error);
+            }
+            Err(CliError::NoEngine(_)) | Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+        if !engine_running(home) {
+            break;
+        }
+        tokio::time::sleep(START_STEP).await;
     }
     if port_taken(home).await {
         let why = "something answers on the port of engine.json, but it is not the engine";
         return Err(CliError::NoEngine(why.to_owned()));
     }
-    start(program, home)?;
-    let end = Instant::now() + limit;
+    let mut started = StartingEngine(Some(start(program, home)?));
     loop {
+        match connect(home).await {
+            Ok(Some(client)) => {
+                started.0.take();
+                return Ok(client);
+            }
+            Err(error @ CliError::Api { .. }) => {
+                started.0.take();
+                return Err(error);
+            }
+            Err(CliError::NoEngine(_)) | Ok(None) => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(child) = started.0.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) if status.code() == Some(3) => {
+                    started.0.take();
+                }
+                Ok(Some(status)) => {
+                    return Err(CliError::NoEngine(format!(
+                        "the engine ended with {status}"
+                    )));
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    return Err(CliError::NoEngine(format!(
+                        "the engine process could not be checked ({why})"
+                    )));
+                }
+            }
+        }
         tokio::time::sleep(START_STEP).await;
-        if let Some(client) = connect(home).await {
-            return Ok(client);
-        }
-        if Instant::now() >= end {
-            let why = format!("it did not answer within {limit:?}");
-            return Err(CliError::NoEngine(why));
-        }
     }
 }
 
 /// The engine of this home folder: the one that runs, else a new one that is started with
-/// `xdownloader --no-browser`; it has up to 10 seconds to answer `/health`.
+/// `xdownloader --no-browser`; it is ready when `/health` answers.
 ///
 /// # Errors
-/// `CliError::NoEngine` when it cannot be started or does not answer in time.
+/// `CliError::NoEngine` when it cannot be started or ends before it is ready.
 pub async fn ensure_engine(home: &Path) -> Result<Client, CliError> {
-    ensure_with(home, &program(), START_LIMIT).await
+    ensure_with(home, &program()).await
 }
 
 #[cfg(test)]
@@ -465,15 +539,15 @@ mod tests {
     #[tokio::test]
     async fn an_engine_file_that_cannot_be_used_is_no_engine() {
         let home = tempfile::tempdir().unwrap();
-        assert!(connect(home.path()).await.is_none());
+        assert!(connect(home.path()).await.unwrap().is_none());
         std::fs::write(home.path().join("engine.json"), "{").unwrap();
-        assert!(connect(home.path()).await.is_none());
+        assert!(connect(home.path()).await.unwrap().is_none());
         std::fs::write(home.path().join("engine.json"), r#"{"port":1}"#).unwrap();
-        assert!(connect(home.path()).await.is_none());
+        assert!(connect(home.path()).await.unwrap().is_none());
         std::fs::write(home.path().join("engine.key"), "short").unwrap();
-        assert!(connect(home.path()).await.is_none());
+        assert!(connect(home.path()).await.unwrap().is_none());
         std::fs::write(home.path().join("engine.key"), KEY).unwrap();
-        assert!(connect(home.path()).await.is_none());
+        assert!(connect(home.path()).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -485,7 +559,7 @@ mod tests {
         std::fs::write(home.path().join("engine.json"), file).unwrap();
         std::fs::write(home.path().join("engine.key"), KEY).unwrap();
         let program = home.path().join("none");
-        let error = ensure_with(home.path(), &program, START_LIMIT).await;
+        let error = ensure_with(home.path(), &program).await;
         let text = error.err().unwrap().to_string();
         assert!(text.contains("it is not the engine"), "{text}");
         std::fs::write(home.path().join("engine.json"), "{").unwrap();
@@ -493,19 +567,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_engine_that_does_not_answer_in_time_is_reported() {
+    async fn a_locked_engine_is_allowed_to_finish_starting_before_its_port_is_judged() {
+        use std::io::{Read, Write};
+
+        let home = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            home.path().join("engine.json"),
+            format!(r#"{{"port":{port}}}"#),
+        )
+        .unwrap();
+        std::fs::write(home.path().join("engine.key"), KEY).unwrap();
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(home.path().join("engine.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(HEALTH + Duration::from_millis(50));
+            for mut stream in listener.incoming().flatten().take(2) {
+                let mut request = [0; 1024];
+                if stream.read(&mut request).is_ok_and(|size| size > 0) {
+                    let body = r#"{"status":"ready"}"#;
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            }
+        });
+        let program = home.path().join("none");
+        let client = ensure_with(home.path(), &program).await.unwrap();
+        assert_eq!(client.base, format!("http://127.0.0.1:{port}"));
+        drop(lock);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_started_program_that_exits_before_readiness_is_reported() {
         let home = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
-        let error = ensure_with(home.path(), &exe, Duration::from_millis(150)).await;
+        let error = ensure_with(home.path(), &exe).await;
         let text = error.err().unwrap().to_string();
-        assert!(text.ends_with("it did not answer within 150ms"), "{text}");
+        assert!(text.contains("engine ended"), "{text}");
     }
 
     #[tokio::test]
     async fn a_program_that_does_not_exist_is_reported() {
         let home = tempfile::tempdir().unwrap();
         let program = home.path().join("none");
-        let error = ensure_with(home.path(), &program, START_LIMIT).await;
+        let error = ensure_with(home.path(), &program).await;
         let text = error.err().unwrap().to_string();
         assert!(text.contains("did not start"), "{text}");
     }

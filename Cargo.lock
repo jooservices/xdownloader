@@ -5431,6 +5431,7 @@ name = "xdownloader"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "xd-runtime",

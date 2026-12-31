@@ -337,6 +337,22 @@ async fn free_port() -> u16 {
     socket.local_addr().unwrap().port()
 }
 
+async fn ready(port: u16) -> bool {
+    let Ok(mut socket) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return false;
+    };
+    let request = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if socket.write_all(request.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).await.is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+        && answer.contains("\"status\":\"ready\"")
+}
+
 impl Engine {
     pub async fn start(script: &Arc<Script>) -> Self {
         Self::start_in(tempfile::tempdir().unwrap(), script, Setup::Normal).await
@@ -363,13 +379,23 @@ impl Engine {
             folder: dir.path().join("downloads"),
         };
         let all = modules(script, parts);
-        let task = tokio::spawn(serve(options, Stop(rx), all, computer));
-        let mut waited = 0;
-        while !std::fs::read_to_string(home.join("engine.json")).is_ok_and(|t| t.contains("pid")) {
-            assert!(waited < 500, "the engine did not start");
-            waited += 1;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let mut task = tokio::spawn(serve(options, Stop(rx), all, computer));
+        let port = loop {
+            let text = std::fs::read_to_string(home.join("engine.json")).unwrap_or_default();
+            let file: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if file["pid"] == std::process::id()
+                && let Some(port) = file["port"]
+                    .as_u64()
+                    .and_then(|port| u16::try_from(port).ok())
+                && ready(port).await
+            {
+                break port;
+            }
+            tokio::select! {
+                result = &mut task => panic!("the engine ended before readiness: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        };
         let key = std::fs::read_to_string(home.join("engine.key")).unwrap();
         Self {
             dir,
@@ -430,10 +456,13 @@ impl Engine {
         );
         let mut socket = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
         socket.write_all(request.as_bytes()).await.unwrap();
-        Listener {
+        let mut listener = Listener {
             socket,
             text: String::new(),
-        }
+            offset: 0,
+        };
+        listener.until("\r\n\r\n").await;
+        listener
     }
 
     /// Adds a download that starts at once; returns its id.
@@ -507,17 +536,19 @@ pub fn content(size: u64) -> Vec<u8> {
 pub struct Listener {
     socket: TcpStream,
     text: String,
+    offset: usize,
 }
 
 impl Listener {
-    /// Reads until the text holds `needle`; the text so far, or a failure after ten seconds.
+    /// Reads until the next occurrence of `needle`; the text read so far.
     pub async fn until(&mut self, needle: &str) -> String {
-        let end = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut buffer = [0_u8; 4096];
-        while !self.text.contains(needle) {
-            let read = tokio::time::timeout_at(end, self.socket.read(&mut buffer)).await;
-            let count = read.unwrap_or_else(|_| panic!("no {needle} in:\n{}", self.text));
-            let count = count.unwrap();
+        loop {
+            if let Some(found) = self.text[self.offset..].find(needle) {
+                self.offset += found + needle.len();
+                return self.text.clone();
+            }
+            let count = self.socket.read(&mut buffer).await.unwrap();
             assert!(
                 count > 0,
                 "the stream ended before {needle}:\n{}",
@@ -526,6 +557,5 @@ impl Listener {
             self.text
                 .push_str(&String::from_utf8_lossy(&buffer[..count]));
         }
-        self.text.clone()
     }
 }

@@ -1,17 +1,26 @@
 //! The icon as a user uses it.
+#[path = "support/engine_cleanup.rs"]
+mod engine_cleanup;
+mod support;
+
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
-fn icon(home: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_xdownloader-icon"))
-        .env("XDOWNLOADER_HOME", home)
-        .arg("--no-browser")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+use engine_cleanup::EngineCleanup;
+use support::ChildGuard;
+
+fn icon(home: &Path) -> ChildGuard {
+    ChildGuard::new(
+        Command::new(env!("CARGO_BIN_EXE_xdownloader-icon"))
+            .env("XDOWNLOADER_HOME", home)
+            .arg("--no-browser")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 fn engine_file(home: &Path) -> Option<serde_json::Value> {
@@ -33,8 +42,7 @@ fn end(home: &Path) {
         .stderr(Stdio::null())
         .status()
         .unwrap();
-    let begin = Instant::now();
-    while xd_runtime::preflight(home).is_err() && begin.elapsed() < Duration::from_secs(10) {
+    while xd_runtime::preflight(home).is_err() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -42,6 +50,7 @@ fn end(home: &Path) {
 #[test]
 fn the_icon_used_twice_at_once_leaves_one_engine_that_answers() {
     let home = tempfile::tempdir().unwrap();
+    let _cleanup = EngineCleanup::new(home.path());
     let (mut first, mut second) = (icon(home.path()), icon(home.path()));
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
@@ -58,7 +67,8 @@ fn the_icon_used_twice_at_once_leaves_one_engine_that_answers() {
 fn an_engine_that_cannot_start_shows_failed_html_with_the_code_and_the_log() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("engine.db"), "not a database, only text").unwrap();
-    let status = icon(home.path()).wait().unwrap();
+    let mut icon = icon(home.path());
+    let status = icon.wait().unwrap();
     assert_eq!(status.code(), Some(1));
     let page = std::fs::read_to_string(home.path().join("failed.html")).unwrap();
     assert!(page.contains("store.damaged"), "{page}");

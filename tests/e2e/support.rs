@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +13,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::task::JoinHandle;
 use xd_test_kit::FakeServer;
 
@@ -133,38 +133,54 @@ impl World {
             .env("XDG_DOWNLOAD_DIR", self.downloads());
     }
 
-    /// Starts the engine on a free port and returns when it has written `engine.json`.
+    fn process_environment(&self, command: &mut StdCommand) {
+        let user = self.user_home();
+        command
+            .env("XDOWNLOADER_HOME", self.home())
+            .env("HOME", &user)
+            .env("USERPROFILE", &user)
+            .env("XDG_DOWNLOAD_DIR", self.downloads());
+    }
+
+    /// Starts the engine on a free port and returns when `/health` reports ready.
     pub async fn start_engine(&mut self) {
         let port = free_port().await.to_string();
-        let mut command = Command::new(engine_program());
+        let mut command = StdCommand::new(engine_program());
         command
             .args(["--no-browser", "--port", &port, "--home"])
             .arg(self.home())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        self.environment(&mut command);
+            .stderr(Stdio::null());
+        self.process_environment(&mut command);
         let child = command.spawn().expect("start the engine");
-        let pid = child.id().expect("a process id");
+        let pid = child.id();
         self.engine = Some(child);
         let file = self.home().join("engine.json");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(30) {
+        loop {
+            if let Some(status) = self
+                .engine
+                .as_mut()
+                .expect("the engine process")
+                .try_wait()
+                .expect("check the engine process")
+            {
+                panic!("the engine ended before readiness: {status}");
+            }
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if json["pid"] == pid {
+            if json["pid"] == pid && engine_ready(json["port"].as_u64().unwrap_or_default()).await {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("the engine did not start");
     }
 
     /// Ends the engine at once, as a crash or a power cut would.
     pub async fn kill_engine(&mut self) {
         let mut child = self.engine.take().expect("a running engine");
-        child.kill().await.expect("kill the engine");
+        child.kill().expect("kill the engine");
+        child.wait().expect("wait for the engine");
     }
 
     /// One run of `xdl`.
@@ -223,6 +239,40 @@ impl World {
             .filter_map(|request| request.range.clone())
             .collect()
     }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let Some(mut child) = self.engine.take() else {
+            return;
+        };
+        let _ = child.kill();
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+async fn engine_ready(port: u64) -> bool {
+    let Ok(port) = u16::try_from(port) else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return false;
+    };
+    let request = format!(
+        "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.is_ok()
+        && answer.starts_with("HTTP/1.1 200")
+        && answer.contains("\"status\":\"ready\"")
 }
 
 pub fn sha256_of(path: &Path) -> [u8; 32] {

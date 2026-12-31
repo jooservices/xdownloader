@@ -6,7 +6,7 @@
 //! file `stop` appears in its home folder. `GET /__log` lists every request it has seen.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -21,7 +21,6 @@ const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 const SIZE: u64 = 5_000_000;
 const STEP: u64 = 2_000_000;
 const API: &str = "/api/v1";
-const LIFE: Duration = Duration::from_secs(60);
 
 struct State {
     items: Vec<Value>,
@@ -329,8 +328,7 @@ async fn main() {
     std::fs::write(home.join("engine.key"), KEY).expect("the key");
     let file = json!({"port": port, "pid": std::process::id(), "version": "0"});
     std::fs::write(home.join("engine.json"), file.to_string()).expect("engine.json");
-    let begin = Instant::now();
-    while !home.join("stop").exists() && begin.elapsed() < LIFE {
+    while !home.join("stop").exists() {
         let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
         if let Ok(Ok((stream, _))) = accepted {
             let state = state.clone();
