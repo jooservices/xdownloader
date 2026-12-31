@@ -6,12 +6,13 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use http::{HeaderName, HeaderValue, Method, Uri};
+use http::{HeaderName, HeaderValue, Method, StatusCode, Uri};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use xd_core::control::{self, New, Patch, Snapshot};
 use xd_core::source::Request;
+use xd_feature_library::{Text, TextChange, clean_tag};
 
 use super::problem::{invalid, not_allowed};
 use super::time::rfc3339;
@@ -270,11 +271,24 @@ impl DownloadChange {
             || self.page_url.is_some()
     }
 
+    /// What the library keeps: tags, note and source page; `None` when the change has none. A tag
+    /// that is empty or too long is refused here, before anything is changed.
+    pub(super) fn text(&self) -> Result<Option<TextChange>, Problem> {
+        if let Some(tags) = &self.tags
+            && tags.iter().any(|tag| clean_tag(tag).is_none())
+        {
+            return Err(Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "tag.empty"));
+        }
+        let any = self.tags.is_some() || self.note.is_some() || self.page_url.is_some();
+        Ok(any.then(|| TextChange {
+            tags: self.tags.clone(),
+            note: self.note.clone(),
+            page_url: self.page_url.clone(),
+        }))
+    }
+
     fn request(&self, current: &Request) -> Result<Option<Request>, Problem> {
-        let touched = self.url.is_some()
-            || self.headers.is_some()
-            || self.page_url.is_some()
-            || self.extras.is_some();
+        let touched = self.url.is_some() || self.headers.is_some() || self.extras.is_some();
         if !touched {
             return Ok(None);
         }
@@ -286,17 +300,14 @@ impl DownloadChange {
         if let Some(headers) = &self.headers {
             request.headers = pairs(headers)?;
         }
-        if let Some(page) = &self.page_url {
-            request.page = Some(page.clone());
-        }
         if let Some(extras) = merged(&extras_of(&request), self.extras.as_ref())? {
             store_extras(&mut request, &extras)?;
         }
         Ok(Some(request))
     }
 
-    /// What to change in the core; `None` when the core has nothing to do. Tags and note wait for
-    /// the modules that store them.
+    /// What to change in the core; `None` when the core has nothing to do. Tags, note and source
+    /// page are kept by the library, see [`Self::text`].
     pub(super) fn patch(&self, now: &Snapshot) -> Result<Option<Patch>, Problem> {
         let plan = merged(&wire_plan(&now.plan), self.plan.as_ref())?;
         let target = merged(&wire_target(&now.target), self.target.as_ref())?;
@@ -323,8 +334,9 @@ fn wire_failure(failure: &control::Failure) -> Failure {
     }
 }
 
-/// One download as a client sees it. The fields of modules that do not exist yet are empty.
-pub(super) fn download(s: &Snapshot) -> Download {
+/// One download as a client sees it, with the tags, the note and the source page of the library.
+/// The page the library keeps wins over the one of the request.
+pub(super) fn download(s: &Snapshot, text: Text) -> Download {
     Download {
         id: s.id.clone(),
         name: s.name.clone(),
@@ -345,9 +357,11 @@ pub(super) fn download(s: &Snapshot) -> Download {
         verified: "unchecked",
         scan: "none",
         presence: "here",
-        tags: Vec::new(),
-        note: "",
-        page_url: s.request.page.clone(),
+        tags: text.tags,
+        note: text.note,
+        page_url: text
+            .page_url
+            .or_else(|| s.request.page.clone().filter(|page| !page.is_empty())),
         group: s.group.clone(),
         owner: s.owner.clone(),
         by: s.by.clone(),

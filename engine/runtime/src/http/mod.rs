@@ -30,6 +30,7 @@ mod start_code;
 mod status;
 mod summary;
 mod support;
+mod tags;
 mod time;
 mod wire;
 
@@ -65,6 +66,7 @@ pub use probes::Draft;
 pub use queues::{Queue, QueueInput, QueueOrder};
 pub use status::{Status, routes as status_routes};
 pub use summary::{Counts, Summary, summary, try_summary};
+pub use tags::mount as tags;
 pub use wire::ProbeAnswer;
 
 use support::{DRAFT_LIFE, Kept};

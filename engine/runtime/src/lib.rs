@@ -506,6 +506,7 @@ async fn feature_routes(
         .map_err(StartError::Store)?;
     routes.extend(http::capture(pool).await.map_err(StartError::Store)?);
     routes.extend(http::categories(files));
+    routes.extend(http::tags());
     Ok(routes)
 }
 

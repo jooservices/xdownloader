@@ -6,3 +6,4 @@ mod flow;
 mod insight;
 mod queues;
 mod rig;
+mod tags;

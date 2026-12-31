@@ -308,6 +308,14 @@ impl SqliteDownloads {
                     "DELETE FROM library_search WHERE download_id = ?1",
                     params![id],
                 )?;
+                tx.execute(
+                    "DELETE FROM library_tag WHERE download_id = ?1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "DELETE FROM library_note WHERE download_id = ?1",
+                    params![id],
+                )?;
                 append(tx, &event).map(drop)
             })
             .await
