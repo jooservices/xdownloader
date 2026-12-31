@@ -16,6 +16,13 @@ function manifest(browser) {
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "scripting", "activeTab"],
     optional_permissions: ["cookies", "webRequest", "proxy", "clipboardRead"],
     optional_host_permissions: ["<all_urls>"],
+    content_scripts: [
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["caught.js"],
+        run_at: "document_idle",
+      },
+    ],
     action: { default_title: "xDownloader", default_popup: "popup/index.html" },
     options_ui: { page: "options/index.html", open_in_tab: true },
     background:
@@ -50,6 +57,52 @@ for (const browser of targets) {
       },
     },
   });
+  await buildBundle(outDir, resolve(here, "entrypoints/caught-boot.ts"), "caught.js", false);
   await mkdir(outDir, { recursive: true });
   await writeFile(resolve(outDir, "manifest.json"), `${JSON.stringify(manifest(browser), null, 2)}\n`);
+}
+
+const previewDir = resolve(here, "dist/preview");
+await buildBundle(previewDir, resolve(here, "entrypoints/caught-preview.tsx"), "caught-preview.js", true);
+await writeFile(
+  resolve(previewDir, "index.html"),
+  `<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>V68</title>
+  </head>
+  <body>
+    <script src="./caught-preview.js"></script>
+  </body>
+</html>
+`,
+);
+
+async function buildBundle(outDir, input, fileName, emptyOutDir) {
+  await build({
+    root: resolve(here, "entrypoints"),
+    base: "./",
+    logLevel: "warn",
+    configFile: false,
+    publicDir: false,
+    build: {
+      outDir,
+      emptyOutDir,
+      target: "es2022",
+      minify: false,
+      cssCodeSplit: false,
+      modulePreload: false,
+      rollupOptions: {
+        input,
+        output: {
+          format: "iife",
+          inlineDynamicImports: true,
+          entryFileNames: fileName,
+          assetFileNames: "assets/[name]-[hash][extname]",
+        },
+      },
+    },
+  });
 }

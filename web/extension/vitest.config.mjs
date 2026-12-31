@@ -2,10 +2,25 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    // ?raw CSS is a string. Without this, Vitest replaces every .css import with "".
+    css: true,
     exclude: ["e2e/**", "node_modules/**"],
     coverage: {
       provider: "v8",
-      include: ["bridge/port.ts", "capture/handoff.ts", "capture/key.ts", "capture/offer.ts", "entrypoints/popup/count.ts", "media/detect.ts", "media/index.ts", "browsers/index.ts", "permissions/options.ts"],
+      include: [
+        "bridge/port.ts",
+        "capture/handoff.ts",
+        "capture/key.ts",
+        "capture/offer.ts",
+        "capture/notice.ts",
+        "capture/live.ts",
+        "entrypoints/caught.content.tsx",
+        "entrypoints/popup/count.ts",
+        "media/detect.ts",
+        "media/index.ts",
+        "browsers/index.ts",
+        "permissions/options.ts",
+      ],
       reporter: ["text"],
       thresholds: {
         lines: 100,
