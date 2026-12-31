@@ -1,0 +1,158 @@
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { expect, test, chromium, type BrowserContext, type Download, type Page } from "@playwright/test";
+
+const extensionPath = resolve("dist/chrome-mv3");
+const BLOCK_POPUPS = 2;
+
+interface Rig {
+  context: BrowserContext;
+  extensionHost: string;
+  port: number;
+  zipRequests: () => number;
+  downloads: Download[];
+}
+
+interface Options {
+  channel: "chromium" | "msedge";
+  blockPopups: boolean;
+}
+
+async function launch(profilePath: string, options: Options): Promise<BrowserContext | null> {
+  if (options.blockPopups) {
+    await mkdir(join(profilePath, "Default"), { recursive: true });
+    const preferences = { profile: { default_content_setting_values: { popups: BLOCK_POPUPS } } };
+    await writeFile(join(profilePath, "Default", "Preferences"), JSON.stringify(preferences));
+  }
+  try {
+    return await chromium.launchPersistentContext(profilePath, {
+      channel: options.channel,
+      headless: true,
+      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    });
+  } catch (error) {
+    if (options.channel === "msedge" && String(error).includes("is not found")) return null;
+    throw error;
+  }
+}
+
+async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Promise<void> {
+  const profilePath = await mkdtemp(join(tmpdir(), "xdownloader-new-tab-"));
+  let zipRequests = 0;
+  const server = createServer((request, response) => {
+    if (request.url === "/") {
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end('<a href="/sample.zip" target="_blank">ZIP</a>');
+      return;
+    }
+    if (request.url !== "/sample.zip") {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    zipRequests += 1;
+    response.writeHead(200, {
+      "Content-Type": "application/zip",
+      "Content-Disposition": "attachment; filename=sample.zip",
+    });
+    response.end("PK\u0003\u0004");
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", resolveListen);
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("The fake download server did not start");
+  let context: BrowserContext | undefined;
+  try {
+    const launched = await launch(profilePath, options);
+    test.skip(launched === null, "Microsoft Edge is not installed on this machine");
+    if (launched === null) return;
+    context = launched;
+    const downloads: Download[] = [];
+    const watch = (page: Page): void => {
+      page.on("download", (file) => downloads.push(file));
+    };
+    context.pages().forEach(watch);
+    context.on("page", watch);
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    await run({
+      context,
+      extensionHost: new URL(worker.url()).host,
+      port: address.port,
+      zipRequests: () => zipRequests,
+      downloads,
+    });
+  } finally {
+    await context?.close();
+    await new Promise<void>((resolveClose, rejectClose) => {
+      server.close((error) => (error ? rejectClose(error) : resolveClose()));
+    });
+    await rm(profilePath, { recursive: true, force: true });
+  }
+}
+
+async function realClick(page: Page): Promise<void> {
+  const link = page.getByRole("link", { name: "ZIP" });
+  await link.scrollIntoViewIfNeeded();
+  const box = await link.boundingBox();
+  if (box === null) throw new Error("The ZIP link has no box");
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+async function openPage(rig: Rig): Promise<Page> {
+  const page = await rig.context.newPage();
+  await page.goto(`http://127.0.0.1:${String(rig.port)}`);
+  return page;
+}
+
+const browsers: Array<{ name: string; channel: Options["channel"] | null; why: string }> = [
+  { name: "Chrome", channel: "chromium", why: "" },
+  { name: "Edge", channel: "msedge", why: "" },
+  { name: "Firefox", channel: null, why: "Playwright cannot load a WebExtension into Firefox" },
+];
+
+for (const browser of browsers) {
+  test.describe(browser.name, () => {
+    test("a real click on target=_blank is caught once", async () => {
+      test.skip(browser.channel === null, browser.why);
+      await withRig({ channel: browser.channel ?? "chromium", blockPopups: false }, async (rig) => {
+        const page = await openPage(rig);
+        const before = rig.context.pages();
+        const opened = rig.context.waitForEvent("page");
+        await realClick(page);
+        const popup = await opened;
+        await popup.waitForEvent("close");
+        await expect.poll(() => rig.downloads.length).toBe(1);
+        expect(await rig.downloads[0]?.failure()).toBeNull();
+        expect(rig.downloads[0]?.suggestedFilename()).toBe("sample.zip");
+        const counter = await rig.context.newPage();
+        await counter.goto(`chrome-extension://${rig.extensionHost}/popup/index.html`);
+        await expect(counter.getByRole("status")).toHaveText("Đã bắt được 1 download");
+        await counter.close();
+        // The three rows of the ticket: tabs, requests, files.
+        expect(rig.context.pages()).toEqual(before);
+        expect(rig.zipRequests()).toBe(1);
+        expect(rig.downloads).toHaveLength(1);
+      });
+    });
+
+    test("with pop-ups blocked the click gives one file or a message, never two", async () => {
+      test.skip(browser.channel === null, browser.why);
+      await withRig({ channel: browser.channel ?? "chromium", blockPopups: true }, async (rig) => {
+        const page = await openPage(rig);
+        const before = rig.context.pages();
+        await realClick(page);
+        await expect.poll(() => rig.downloads.length + rig.zipRequests()).toBeGreaterThan(0);
+        const counter = await rig.context.newPage();
+        await counter.goto(`chrome-extension://${rig.extensionHost}/popup/index.html`);
+        await expect(counter.getByRole("status")).toBeVisible();
+        expect(rig.downloads.length).toBeLessThanOrEqual(1);
+        expect(rig.zipRequests()).toBeLessThanOrEqual(1);
+        expect(rig.context.pages().filter((open) => !before.includes(open) && open !== counter)).toHaveLength(0);
+      });
+    });
+  });
+}
