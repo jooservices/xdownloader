@@ -1,6 +1,6 @@
 //! Move a file into the macOS Trash and put it back. The bin is `~/.Trash`.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Component, Path, PathBuf};
 
 use trash::TrashContext;
@@ -10,6 +10,7 @@ use xd_core::control::Failure;
 pub(super) fn commit(path: &Path) -> Result<String, Failure> {
     let origin = fs::canonicalize(path).map_err(|_| Failure::new("disk.denied"))?;
     let bin = trash_dir()?;
+    let _alone = lock(&bin)?;
     let before = names(&bin)?;
     let mut context = TrashContext::default();
     context.set_delete_method(DeleteMethod::NsFileManager);
@@ -17,6 +18,15 @@ pub(super) fn commit(path: &Path) -> Result<String, Failure> {
         .delete(&origin)
         .map_err(|error| refused(&origin, &error))?;
     new_name(&before, names(&bin)?, &origin).ok_or_else(|| Failure::new("disk.failed"))
+}
+
+/// One file at a time goes into the bin: the new entry is found by what the bin gained, so two
+/// moves at once, in this program or in another, would take each other's entry. The lock ends
+/// when the handle is dropped.
+fn lock(bin: &Path) -> Result<File, Failure> {
+    File::open(bin)
+        .and_then(|dir| dir.lock().map(|()| dir))
+        .map_err(crate::io_failure)
 }
 
 /// The system words of `NSFileManager` follow the language of the user, so a folder that cannot be
@@ -112,6 +122,38 @@ mod tests {
             new_name(&list(&["a.bin"]), list(&["a.bin"]), Path::new("/x/a.bin")),
             None
         );
+    }
+
+    #[test]
+    fn a_bin_that_cannot_be_opened_is_a_code_of_the_system() {
+        let missing = std::env::temp_dir().join(format!("xd-mac-nobin-{}", std::process::id()));
+        assert_eq!(
+            lock(&missing).expect_err("missing").code,
+            "disk.folder_missing"
+        );
+        assert!(lock(&std::env::temp_dir()).is_ok());
+    }
+
+    #[test]
+    fn files_of_one_name_moved_at_once_each_come_back_to_their_own_place() {
+        let root = std::env::temp_dir().join(format!("xd-mac-race-{}", std::process::id()));
+        let moves: Vec<_> = (0..4)
+            .map(|index| {
+                let dir = root.join(index.to_string());
+                std::thread::spawn(move || {
+                    fs::create_dir_all(&dir).expect("dir");
+                    let file = dir.join("same.bin");
+                    fs::write(&file, index.to_string()).expect("file");
+                    let id = commit(&file).expect("trash");
+                    put_back(&file, &id).expect("back");
+                    fs::read_to_string(&file).expect("bytes") == index.to_string()
+                })
+            })
+            .collect();
+        for one in moves {
+            assert!(one.join().expect("thread"));
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
