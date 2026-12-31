@@ -2,6 +2,8 @@ import { BridgeError, createBridge, type Bridge, type HostPort } from "../bridge
 import type { Browser } from "../browsers/index.ts";
 import { offerDownload, type Capture } from "./offer.ts";
 import { contextFor } from "./context.ts";
+import { fileWhenDone } from "./finished.ts";
+import { knownOnce, linkOf, route } from "./kinds.ts";
 
 export type State = "seen" | "offered" | "confirmed" | "returned";
 export type Signal = "accepted" | "receiving" | "refused" | "timeout" | "browser_done";
@@ -38,19 +40,6 @@ function bridgeOf(browser: Browser): Bridge {
   const created = createBridge(() => browser.connectHost() as unknown as HostPort);
   bridges.set(browser, created);
   return created;
-}
-
-function itemLink(item: chrome.downloads.DownloadItem): string {
-  return item.finalUrl || item.url;
-}
-
-function canOfferUrl(raw: string): boolean {
-  try {
-    const { protocol } = new URL(raw);
-    return protocol === "http:" || protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 function sessionArea(): chrome.storage.SessionStorageArea | undefined {
@@ -201,14 +190,22 @@ async function tellCookieHelp(cookiePermission: boolean, onCookieHelp?: () => vo
   }
 }
 
+/** The browser finishes the file; a download that is still running is filed when it ends. */
+async function keepAndFile(item: chrome.downloads.DownloadItem, browser: Browser): Promise<State> {
+  const done = fileWhenDone(item, browser, bridgeOf(browser));
+  if (item.state !== "in_progress") await done;
+  return next("seen", "browser_done");
+}
+
 export async function handle(
   item: chrome.downloads.DownloadItem,
   browser: Browser,
   onCookieHelp?: () => void | Promise<void>,
 ): Promise<State> {
-  if (item.state === "complete") return next("seen", "browser_done");
-  const link = itemLink(item);
-  if (!canOfferUrl(link)) return next("seen", "refused");
+  const link = linkOf(item);
+  const kind = route(item, knownOnce(item));
+  if (kind === "browser") return item.state === "complete" ? next("seen", "browser_done") : next("seen", "refused");
+  if (kind === "browser_then_file") return keepAndFile(item, browser);
   let cookiePermission = true;
   const readContext = async () => {
     const context = await contextFor({ ...item, finalUrl: link });
