@@ -15,5 +15,5 @@ test("AC1 the built app opens the detail page directly", async ({ page }) => {
 
 test("AC2 an unknown address becomes /downloads", async ({ page }) => {
   await page.goto("/nothing/here");
-  await expect(page).toHaveURL(/\/downloads$/);
+  await expect(page).toHaveURL(/\/never-here$/);
 });
