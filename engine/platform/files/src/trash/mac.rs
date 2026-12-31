@@ -3,13 +3,20 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use trash::TrashContext;
+use trash::macos::{DeleteMethod, TrashContextExtMacos};
 use xd_core::control::Failure;
 
 pub(super) fn commit(path: &Path) -> Result<String, Failure> {
     let origin = fs::canonicalize(path).map_err(|_| Failure::new("disk.denied"))?;
     let bin = trash_dir()?;
     let before = names(&bin)?;
-    trash::delete(&origin).map_err(|error| super::failure_of(&error))?;
+    let mut context = TrashContext::default();
+    context.set_delete_method(DeleteMethod::NsFileManager);
+    context.delete(&origin).map_err(|error| {
+        eprintln!("XDWL-515 diagnostic: {error:?}");
+        super::failure_of(&error)
+    })?;
     names(&bin)?
         .into_iter()
         .find(|name| !before.contains(name))
