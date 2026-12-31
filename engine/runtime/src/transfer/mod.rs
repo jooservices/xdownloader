@@ -211,8 +211,70 @@ impl Work for Transfer {
     }
 
     async fn publish(&self, download: &Snapshot) -> Result<(), Failure> {
+        self.publish_with(download, OnExisting::default()).await
+    }
+
+    async fn publish_with(&self, download: &Snapshot, rule: OnExisting) -> Result<(), Failure> {
         let (from, to) = (partial_place(download), final_place(download));
-        let placed = self.files.publish(&from, &to, OnExisting::default()).await;
+        let placed = self.files.publish(&from, &to, rule).await;
         placed.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use xd_core::control::{Desired, Plan, State, Target};
+    use xd_core::source::Request;
+    use xd_platform_files::DiskFiles;
+
+    #[tokio::test]
+    async fn publish_uses_default_ask_and_publish_with_passes_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Arc::new(DiskFiles::new(BTreeMap::from([(
+            "downloads".into(),
+            dir.path().to_path_buf(),
+        )])));
+        let transfer = Transfer::new(
+            Arc::new(RwLock::new(Registry::default())),
+            files,
+            Arc::new(ProgressHub::new()),
+        );
+        let download = Snapshot {
+            id: "dl_1".into(),
+            name: "a.bin".into(),
+            target: Target {
+                root: "downloads".into(),
+                folder: String::new(),
+                name: Some("a.bin".into()),
+            },
+            request: Request::default(),
+            desired: Desired::Running,
+            state: State::Running,
+            hold: None,
+            paused_by: None,
+            done: 3,
+            size: Some(3),
+            owner: "local".into(),
+            by: "user".into(),
+            group: None,
+            plan: Plan::default(),
+            failure: None,
+            added_at: 1,
+            revision: 1,
+        };
+        std::fs::write(dir.path().join("a.bin"), b"old").unwrap();
+        std::fs::write(dir.path().join("a.bin.dang-tai"), b"new").unwrap();
+
+        let err = transfer.publish(&download).await.unwrap_err();
+        assert_eq!(err.code, "file.exists");
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"old");
+
+        transfer
+            .publish_with(&download, OnExisting::Replace)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"new");
     }
 }

@@ -20,19 +20,6 @@ impl Diary {
     pub(crate) fn new(store: Arc<SqliteDownloads>) -> Self {
         Self { store }
     }
-
-    /// Stores a new download and records `added` in the same transaction.
-    ///
-    /// # Errors
-    /// The error of the store; then nothing was written.
-    pub(crate) async fn add(&self, snapshot: &Snapshot, event: &Event) -> Result<(), StoreError> {
-        let id = snapshot.id.clone();
-        self.store
-            .put_with(snapshot, None, std::slice::from_ref(event), move |tx, _| {
-                xd_insight::store::log::note_in(tx, &id, "added", &[])
-            })
-            .await
-    }
 }
 
 fn record_change(
@@ -42,6 +29,9 @@ fn record_change(
     state: State,
     failure: Option<&Failure>,
 ) -> Result<(), StoreError> {
+    if before.is_none() {
+        return xd_insight::store::log::note_in(tx, id, "added", &[]);
+    }
     if before == Some(state) {
         return Ok(());
     }
@@ -135,7 +125,10 @@ mod tests {
             id: id.to_owned(),
             revision: 1,
         };
-        diary.add(&added, &event).await.unwrap();
+        diary
+            .save(&added, None, std::slice::from_ref(&event))
+            .await
+            .unwrap();
         diary
             .save(&snapshot(id, State::Queued, None), None, &[])
             .await
@@ -203,6 +196,12 @@ mod tests {
             page.items[4].values.get("retry_after").map(String::as_str),
             Some("7")
         );
+
+        let paused = snapshot("dl_paused", State::Paused, None);
+        diary.save(&paused, None, &[]).await.unwrap();
+        let paused_log = read(&pool, "dl_paused", None).await.unwrap();
+        let paused_codes: Vec<&str> = paused_log.items.iter().map(|e| e.code.as_str()).collect();
+        assert_eq!(paused_codes, ["added"]);
     }
 
     #[tokio::test]
@@ -233,7 +232,10 @@ mod tests {
             id: kept.id.clone(),
             revision: 1,
         };
-        diary.add(&kept, &event).await.unwrap();
+        diary
+            .save(&kept, None, std::slice::from_ref(&event))
+            .await
+            .unwrap();
 
         pool.write(|tx| {
             tx.execute_batch(
@@ -250,8 +252,11 @@ mod tests {
             id: added.id.clone(),
             revision: 1,
         };
-        let add_err = diary.add(&added, &add_event).await.unwrap_err();
-        assert_eq!(add_err.code(), "store.failed");
+        let add_err = diary
+            .save(&added, None, std::slice::from_ref(&add_event))
+            .await
+            .unwrap_err();
+        assert_eq!(add_err.code, "store.failed");
         assert!(store.one("dl_new").await.unwrap().is_none());
 
         let save_err = diary

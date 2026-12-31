@@ -32,6 +32,11 @@ pub fn byte(position: u64) -> u8 {
     u8::try_from(position % 251).unwrap_or_default()
 }
 
+/// The byte of the fake file at a position with a version salt.
+pub fn byte_with(position: u64, salt: u8) -> u8 {
+    byte(position).wrapping_add(salt)
+}
+
 /// What the fake server does.
 #[derive(Clone)]
 pub struct Plan {
@@ -45,6 +50,8 @@ pub struct Plan {
     pub after: Option<(u64, Ending)>,
     /// The server answers from the first byte, whatever was asked.
     pub from_start: bool,
+    /// Offset added to every byte so redownloads can serve distinct content.
+    pub salt: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +80,7 @@ impl Plan {
             open_error: None,
             after: None,
             from_start: false,
+            salt: 0,
         }
     }
 }
@@ -81,6 +89,7 @@ impl Plan {
 pub struct Script {
     pub plan: Mutex<Plan>,
     pub asked: Mutex<Vec<Range<u64>>>,
+    pub probes: AtomicU64,
     pub sent: AtomicU64,
 }
 
@@ -89,6 +98,7 @@ impl Script {
         Arc::new(Self {
             plan: Mutex::new(plan),
             asked: Mutex::default(),
+            probes: AtomicU64::new(0),
             sent: AtomicU64::new(0),
         })
     }
@@ -115,7 +125,11 @@ impl Source for FakeSource {
     }
 
     fn fit(&self, req: &Request) -> Fit {
-        if req.link.starts_with(self.scheme) {
+        if req
+            .link
+            .get(..self.scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(self.scheme))
+        {
             Fit::Generic
         } else {
             Fit::No
@@ -123,6 +137,7 @@ impl Source for FakeSource {
     }
 
     async fn probe(&self, _req: &Request, _lane: &dyn Lane) -> Result<Probe, SourceError> {
+        self.script.probes.fetch_add(1, Ordering::SeqCst);
         let plan = self.script.plan.lock().unwrap().clone();
         if let Some(code) = plan.probe_error {
             return Err(SourceError::Permanent(Failure::new(code)));
@@ -174,11 +189,16 @@ impl RangedSource for FakeSource {
         let limit = plan.after.map_or(u64::MAX, |(bytes, _)| bytes);
         let end = range.end.min(range.start.saturating_add(limit));
         let script = self.script.clone();
+        let salt = plan.salt;
         let chunks: Vec<Result<Bytes, SourceError>> = (start..end)
             .step_by(16 * 1024)
             .map(|from| {
                 let to = (from + 16 * 1024).min(end);
-                Ok(Bytes::from((from..to).map(byte).collect::<Vec<u8>>()))
+                Ok(Bytes::from(
+                    (from..to)
+                        .map(|position| byte_with(position, salt))
+                        .collect::<Vec<u8>>(),
+                ))
             })
             .collect();
         let ending: ByteStream = match plan.after {
@@ -299,20 +319,52 @@ pub enum Setup {
     Twins,
     /// A source, and no lane.
     NoLane,
+    /// Fake sources for `fake://` and `http://` (no network).
+    FakeHttp,
+    /// The real HTTP source and direct lane (for local fake HTTP servers).
+    RealHttp,
 }
 
 fn modules(script: &Arc<Script>, parts: Setup) -> Vec<Arc<dyn xd_core::module::Module>> {
-    let fake = |name| -> Arc<dyn Source> {
+    if parts == Setup::RealHttp {
+        let module = Pack {
+            id: "http",
+            sources: vec![Arc::new(xd_source_http::HttpSource::new())],
+            lane: false,
+        };
+        struct DirectPack;
+        #[async_trait]
+        impl Module for DirectPack {
+            fn manifest(&self) -> Manifest {
+                Manifest {
+                    id: "direct",
+                    requires: &[],
+                    capabilities: &[],
+                    settings_schema: "{}",
+                }
+            }
+            async fn start(&self, _cx: Context) -> Result<Contributions, ModuleError> {
+                let mut adds = Contributions::default();
+                adds.lanes.push(Arc::new(xd_lane_direct::DirectLane));
+                Ok(adds)
+            }
+        }
+        return vec![Arc::new(DirectPack), Arc::new(module)];
+    }
+    let fake = |scheme, name| -> Arc<dyn Source> {
         Arc::new(FakeSource {
             script: script.clone(),
-            scheme: "fake://",
+            scheme,
             name,
         })
     };
     let own: Arc<dyn Source> = Arc::new(OwnTransfer);
-    let mut sources = vec![fake("fake"), own];
+    let mut sources = vec![fake("fake://", "fake"), own];
     if parts == Setup::Twins {
-        sources.push(fake("twin"));
+        sources.push(fake("fake://", "twin"));
+    }
+    if parts == Setup::FakeHttp {
+        sources.push(fake("http://", "fake-http"));
     }
     let module = Pack {
         id: "fake",
@@ -545,6 +597,13 @@ impl Engine {
 /// The bytes of the fake file.
 pub fn content(size: u64) -> Vec<u8> {
     (0..size).map(byte).collect()
+}
+
+/// The bytes of the fake file with a version salt.
+pub fn content_with(size: u64, salt: u8) -> Vec<u8> {
+    (0..size)
+        .map(|position| byte_with(position, salt))
+        .collect()
 }
 
 /// The stream of `GET /events`, read as it comes.

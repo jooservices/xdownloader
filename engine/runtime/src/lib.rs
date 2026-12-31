@@ -34,6 +34,7 @@ pub use xd_core::control::Stop;
 use xd_core::control::{Downloads, Events, Secrets};
 use xd_core::files::Files;
 use xd_core::module::{Context, Module, Registry};
+use xd_core::supervisor::Supervisor;
 use xd_feature_library::Categories;
 use xd_platform_files::DiskFiles;
 use xd_platform_os::Os;
@@ -262,14 +263,15 @@ fn disk(folder: &Path) -> Result<Arc<DiskFiles>, StartError> {
 }
 
 /// What the core gives to the assembly: the modules, what they are lent, the desk, the scheduler
-/// of the downloads and the switch of the modules.
-type Core = (
-    Arc<RwLock<Registry>>,
-    Context,
-    http::Desk,
-    schedule::Scheduler,
-    Arc<modules::Modules>,
-);
+/// of the downloads, the switch of the modules and the supervisor.
+struct Core {
+    registry: Arc<RwLock<Registry>>,
+    cx: Context,
+    desk: http::Desk,
+    turns: schedule::Scheduler,
+    switch: Arc<modules::Modules>,
+    supervisor: Arc<Supervisor>,
+}
 
 /// The modules that run, the settings store that records a folder when a download is added, and
 /// the disk the engine may write to.
@@ -317,7 +319,15 @@ async fn core(
     adopted.map_err(StartError::Store)?;
     let desk = desk(&pool, store, os, hub).await?;
     let turns = commands.scheduler();
-    Ok((registry, cx, desk, turns, switch))
+    let supervisor = commands.supervisor();
+    Ok(Core {
+        registry,
+        cx,
+        desk,
+        turns,
+        switch,
+        supervisor,
+    })
 }
 
 /// The routes of every part of the API, put under `/api/v1`.
@@ -413,7 +423,14 @@ pub async fn serve(
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let wired: Vec<_> = all.into_iter().map(|m| settings.wire(m)).collect();
     let hub = Arc::new(xd_api_kit::ProgressHub::new());
-    let (registry, cx, desk, turns, switch) = core(
+    let Core {
+        registry,
+        cx,
+        desk,
+        turns,
+        switch,
+        supervisor,
+    } = core(
         Prepared {
             modules: wired,
             settings: settings.clone(),
@@ -426,7 +443,9 @@ pub async fn serve(
         hub.clone(),
     )
     .await?;
-    let app = Arc::new(http::App::new(registry.clone(), cx.files, &folder, desk));
+    let app = Arc::new(
+        http::App::new(registry.clone(), cx.files, &folder, desk).with_supervisor(supervisor),
+    );
     let modules = http::Modules::new(registry.clone(), manifests, settings).switching(switch);
     let folder = damaged::folder(&options.home);
     let backups = Arc::new(http::Backups::ready(
