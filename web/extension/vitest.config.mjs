@@ -10,6 +10,7 @@ export default defineConfig({
       include: [
         "bridge/port.ts",
         "capture/handoff.ts",
+        "capture/challenge.ts",
         "capture/context.ts",
         "capture/proxy.ts",
         "capture/key.ts",

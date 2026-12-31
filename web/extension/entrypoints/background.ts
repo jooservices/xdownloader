@@ -6,6 +6,8 @@ import { contextFor } from "../capture/context.ts";
 import { watchForms, type FormSessionArea, type FormTools } from "../capture/form.ts";
 import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type InlineTools } from "../capture/inline.ts";
 import { installCaught, type SessionArea } from "../capture/live.ts";
+import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
+import { headersFor } from "../capture/context.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
 
@@ -107,3 +109,52 @@ chrome.permissions.onAdded.addListener((added) => {
 
 void watchInline(inlineTools).catch(() => undefined);
 void watchForms(formTools).catch(() => undefined);
+
+const PAGE_MARKERS = ["challenges.cloudflare.com", "hcaptcha.com", "google.com/recaptcha"];
+
+const challengeTools: ChallengeTools = {
+  call: (method, path, body) => bridge.call(method, path, body),
+  openTab: async (url) => (await chrome.tabs.create({ url })).id ?? null,
+  stillChecks: async (tabId) => {
+    const [found] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (markers: string[]) => {
+        const html = document.documentElement.outerHTML.toLowerCase();
+        return markers.some((marker) => html.includes(marker));
+      },
+      args: [PAGE_MARKERS],
+    });
+    return found?.result === true;
+  },
+  headersFor: (url) => headersFor({ url, finalUrl: url, referrer: "", incognito: false }),
+  onLoaded: (listener) => {
+    const on = (tabId: number, change: { status?: string }): void => {
+      if (change.status === "complete") listener(tabId);
+    };
+    chrome.tabs.onUpdated.addListener(on);
+    return () => chrome.tabs.onUpdated.removeListener(on);
+  },
+  onClosed: (listener) => {
+    chrome.tabs.onRemoved.addListener(listener);
+    return () => chrome.tabs.onRemoved.removeListener(listener);
+  },
+};
+
+async function heldDownload(id: string): Promise<Held | null> {
+  const found = await bridge.call<Held>("GET", `/downloads/${encodeURIComponent(id)}`).catch(() => null);
+  return found !== null && needsCheck(found) ? found : null;
+}
+
+// The engine holds a download for a human check: list it as a miss, then wait for the press.
+bridge.listen([], (event) => {
+  const id = heldDownloadOf(event);
+  if (id === null) return;
+  void heldDownload(id).then((held) => (held === null ? undefined : reportMiss(held, challengeTools.call)));
+});
+
+// "Mở để xác minh" asks for the page of a held download to be opened.
+chrome.runtime.onMessage.addListener((message: unknown) => {
+  const row = message as { type?: unknown; downloadId?: unknown };
+  if (row.type !== VERIFY_COMMAND || typeof row.downloadId !== "string") return;
+  void heldDownload(row.downloadId).then((held) => (held === null ? undefined : verify(held, challengeTools)));
+});
