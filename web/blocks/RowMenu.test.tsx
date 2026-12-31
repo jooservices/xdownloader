@@ -24,6 +24,13 @@ describe("actionsFor", () => {
     expect(sorted(got)).toEqual(sorted([...ALWAYS, ...TABLE[state]]));
   });
 
+  it("a download held for a human check adds verify first, others do not have it", () => {
+    const held = actionsFor({ state: "held", page_url: null, hold: { code: "source.human_check", values: {} } }, []);
+    expect(held[0]).toBe("verify");
+    expect(actionsFor({ state: "held", page_url: null, hold: { code: "assist.needs_consent", values: {} } }, [])).not.toContain("verify");
+    expect(actionsFor({ state: "held", page_url: null, hold: null }, [])).not.toContain("verify");
+  });
+
   it("completed with system.open offers open and open_folder, not download_here", () => {
     const got = actionsFor({ state: "completed", page_url: null }, ["system.open"]);
     expect(sorted(got)).toEqual(sorted([...ALWAYS, "open", "open_folder", "move", "again"]));

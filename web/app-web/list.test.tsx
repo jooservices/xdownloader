@@ -524,3 +524,46 @@ test("with no choice and no cursor, P and Delete do nothing", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(engine.operations).toEqual([]);
 });
+
+const HELD = { code: "source.human_check", values: {} };
+
+// A stand-in for the content script of the extension: it answers the command of the page.
+function connectExtension(): () => void {
+  const hear = (event: MessageEvent) => {
+    const row = event.data as { channel?: string; type?: string; downloadId?: string };
+    if (row.channel !== "xdownloader-page") return;
+    const data = { channel: "xdownloader-extension", type: row.type, downloadId: row.downloadId };
+    window.dispatchEvent(new MessageEvent("message", { data, source: window }));
+  };
+  window.addEventListener("message", hear);
+  return () => window.removeEventListener("message", hear);
+}
+
+test("AC1 a download held for a human check shows 'Mở để xác minh' in its row, and others do not", async () => {
+  serve([
+    item(1, { state: "held", desired_state: "paused", hold: HELD }),
+    item(2, { state: "held", desired_state: "paused", hold: { code: "assist.needs_consent", values: {} } }),
+  ]);
+  open();
+  await screen.findByText("Chờ bạn xác nhận là người");
+  expect(screen.getAllByRole("button", { name: "Mở để xác minh" })).toHaveLength(1);
+});
+
+test("AC2 with no extension connected the press tells the user to install or open it", async () => {
+  serve([item(1, { state: "held", desired_state: "paused", hold: HELD })]);
+  open();
+  await userEvent.click(await screen.findByRole("button", { name: "Mở để xác minh" }));
+  expect(await screen.findByText("Chưa mở được trang xác minh", {}, { timeout: 4000 })).toBeTruthy();
+  expect(screen.getByText(/Hãy cài hoặc mở tiện ích/)).toBeTruthy();
+});
+
+test("with the extension connected the press shows no notice and clears an old one", async () => {
+  serve([item(1, { state: "held", desired_state: "paused", hold: HELD })]);
+  open();
+  await userEvent.click(await screen.findByRole("button", { name: "Mở để xác minh" }));
+  await screen.findByText("Chưa mở được trang xác minh", {}, { timeout: 4000 });
+  const off = connectExtension();
+  await userEvent.click(screen.getByRole("button", { name: "Mở để xác minh" }));
+  await waitFor(() => expect(screen.queryByText("Chưa mở được trang xác minh")).toBeNull());
+  off();
+});

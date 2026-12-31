@@ -11,6 +11,7 @@ const KNOWN: Record<string, Known> = {
   "source.link_expired": { text: "failure.source.link_expired", fix: "relink", chip: "chip.relink" },
   "disk.full": { text: "failure.disk.full", fix: "choose_folder", chip: "chip.choose_folder" },
   "assist.needs_consent": { text: "failure.assist.needs_consent", fix: "approve", chip: "chip.approve" },
+  "source.human_check": { text: "failure.source.human_check", fix: "verify", chip: "chip.verify" },
 };
 
 type Tone = "bad" | "warn" | "good";

@@ -103,6 +103,14 @@ it("a download held for the consent of the user offers to approve", async () => 
   expect(onFix).toHaveBeenCalledWith("approve");
 });
 
+it("a download held for a human check offers to open the check", async () => {
+  const item = download({ state: "held", hold: { code: "source.human_check", values: {} } });
+  const { container, onFix } = line(item);
+  expect(container).toHaveTextContent("Chờ bạn xác nhận là người");
+  await userEvent.click(screen.getByRole("button", { name: "Mở để xác minh" }));
+  expect(onFix).toHaveBeenCalledWith("verify");
+});
+
 it("a code without a sentence shows the code and no button", () => {
   const failed = line(download({ state: "failed", failure: { code: "x.y", values: {} } }), undefined, "en");
   expect(failed.container).toHaveTextContent("Error: x.y");

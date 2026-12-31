@@ -49,7 +49,7 @@ export type Download = {
 // download_here: completed and without system.open; it opens /content
 export type RowAction =
   | "download_here" | "details" | "urgent" | "settings" | "copy_link" | "open_page" | "again" | "move"
-  | "send" | "queue" | "pause" | "resume" | "open" | "open_folder" | "remove";
+  | "send" | "queue" | "pause" | "resume" | "open" | "open_folder" | "remove" | "verify";
 
 export interface RowActions {
   toggle(id: string): void;
@@ -59,7 +59,7 @@ export interface RowActions {
 }
 
 // What one row of the list can ask for. A fix is the one button of a stopped download.
-export type Fix = "relink" | "choose_folder" | "approve";
+export type Fix = "relink" | "choose_folder" | "approve" | "verify";
 
 export interface ListActions {
   toggle(id: string, range: boolean): void;
