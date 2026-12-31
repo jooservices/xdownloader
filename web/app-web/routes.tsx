@@ -1,4 +1,5 @@
 import { Navigate, useParams, type RouteObject } from "react-router";
+import { Welcome } from "../views/access/Welcome.tsx";
 import { Duplicate } from "../views/add/Duplicate.tsx";
 import { ConfirmDelete } from "../views/add/ConfirmDelete.tsx";
 import { AddOne } from "../views/add/AddOne.tsx";
@@ -49,7 +50,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         ...entries.filter((entry) => entry.path !== SETTINGS && entry.path !== QUEUES).map((entry) => ({ path: entry.path, element: null })),
       ],
     },
-    { path: "/setup", element: null },
+    { path: "/setup", element: <Welcome /> },
     { path: "/sign-in", element: null },
     { path: "*", element: <Navigate to={HOME} replace /> },
   ];

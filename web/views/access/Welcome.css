@@ -1,0 +1,80 @@
+.welcome-main {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100%;
+  background: var(--ground);
+}
+
+.welcome-main > .page {
+  min-height: 100%;
+}
+
+.welcome-quiet {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.welcome-push {
+  margin-left: auto;
+}
+
+.welcome-main .tag-good {
+  background: color-mix(in srgb, var(--good) 14%, var(--surface));
+  color: var(--good);
+}
+
+.welcome-field {
+  width: 260px;
+  max-width: 100%;
+}
+
+.welcome-main .mantine-Stepper-step:focus-visible,
+.welcome-main .mantine-PasswordInput-innerInput:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (min-width: 761px) {
+  .welcome-main .setting {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .welcome-main .setting-control {
+    justify-self: end;
+  }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .welcome-field {
+    width: 100%;
+  }
+
+  .welcome-main .mantine-TextInput-input,
+  .welcome-main .mantine-PasswordInput-input,
+  .welcome-main .mantine-PasswordInput-innerInput,
+  .welcome-main .mantine-Select-input {
+    min-height: 44px;
+  }
+
+  .welcome-main .mantine-PasswordInput-section {
+    width: 44px;
+  }
+
+  .welcome-main .mantine-Stepper-steps {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .welcome-main .mantine-Stepper-separator {
+    display: none;
+  }
+
+  .welcome-main .mantine-Stepper-step {
+    min-height: 44px;
+    padding: 4px 0;
+  }
+}
