@@ -63,9 +63,16 @@ function ListPanel(p: {
   );
 }
 
+function patternNotice(parsed: ReturnType<typeof parseBatchText>, t: ReturnType<typeof useText>): string | undefined {
+  if (parsed.tooMany) return t("add.many_too_many");
+  if (parsed.invalid.length > 0) return t("add.many_invalid", { lines: parsed.invalid.join(", ") });
+  return undefined;
+}
+
 function PatternPanel(p: { pattern: string; off: boolean; parsed: ReturnType<typeof parseBatchText>; setPattern(value: string): void }) {
   const t = useText();
   const count = p.parsed.links.length;
+  const notice = patternNotice(p.parsed, t);
   return (
     <div className="add-many-stack">
       <TextInput
@@ -78,7 +85,10 @@ function PatternPanel(p: { pattern: string; off: boolean; parsed: ReturnType<typ
       {count > 0 && (
         <pre className="add-many-preview" tabIndex={0} aria-label={t("add.many_pattern")}>{[p.parsed.links[0]?.url, p.parsed.links[1]?.url ?? "…", p.parsed.links.at(-1)?.url].filter((value): value is string => value !== undefined).join("\n")}</pre>
       )}
-      <p className="quiet num add-many-total">{t("add.many_pattern_count", { count })}</p>
+      <p className="quiet num add-many-total">
+        {t("add.many_pattern_count", { count })}
+        {notice !== undefined && <span className="add-many-inline-error"> · {notice}</span>}
+      </p>
     </div>
   );
 }
@@ -87,6 +97,7 @@ function InputTabs(p: {
   mode: string;
   text: string;
   pattern: string;
+  parsed: ReturnType<typeof parseBatchText>;
   off: boolean;
   sample: boolean;
   failed: boolean;
@@ -98,7 +109,6 @@ function InputTabs(p: {
   read(file: File | undefined): void;
 }) {
   const t = useText();
-  const parsed = useMemo(() => parseBatchText(p.mode === "pattern" ? p.pattern : p.text), [p.mode, p.pattern, p.text]);
   return (
     <Tabs value={p.mode} onChange={(value) => p.setMode(value as string)} keepMounted>
       <Tabs.List mb="md">
@@ -107,10 +117,10 @@ function InputTabs(p: {
         <Tabs.Tab value="file" disabled={p.off}>{t("add.many_file")}</Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="list">
-        <ListPanel text={p.text} off={p.off} sample={p.sample} parsed={parsed} available={p.available} duplicateLines={p.duplicateLines} setText={p.setText} />
+        <ListPanel text={p.text} off={p.off} sample={p.sample} parsed={p.parsed} available={p.available} duplicateLines={p.duplicateLines} setText={p.setText} />
       </Tabs.Panel>
       <Tabs.Panel value="pattern">
-        <PatternPanel pattern={p.pattern} off={p.off} parsed={parsed} setPattern={p.setPattern} />
+        <PatternPanel pattern={p.pattern} off={p.off} parsed={p.parsed} setPattern={p.setPattern} />
       </Tabs.Panel>
       <Tabs.Panel value="file"><FileTab off={p.off} failed={p.failed} read={p.read} /></Tabs.Panel>
     </Tabs>
@@ -306,6 +316,7 @@ export function AddMany(): JSX.Element {
         mode={mode}
         text={text}
         pattern={pattern}
+        parsed={parsed}
         off={off}
         sample={sample}
         failed={fileFailed}
