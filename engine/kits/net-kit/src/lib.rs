@@ -3,7 +3,9 @@
 mod address;
 mod http;
 mod listing;
+mod proxy;
 mod redirect;
+mod tunnel;
 
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use std::{net::IpAddr, time::Duration};
@@ -17,6 +19,7 @@ use xd_core::{
 pub use address::is_private;
 pub use http::{Client, bad_link, interrupted};
 pub use listing::{ListedEntry, Listing, PAGE, page, parse_list, parse_mlsd};
+pub use proxy::{PROXY_OPTION, Proxy, ProxyKind, is_bypassed, proxy_of};
 pub use redirect::next_hop;
 
 const STAGGER: Duration = Duration::from_millis(250);
@@ -145,11 +148,11 @@ fn push_attempt<'a>(
     attempts.push(async move { lane.connect(&endpoint).await }.boxed());
 }
 
-fn is_localhost(host: &str) -> bool {
+pub(crate) fn is_localhost(host: &str) -> bool {
     host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
 }
 
-fn private_address() -> Failure {
+pub(crate) fn private_address() -> Failure {
     Failure::new("network.private_address")
 }
 

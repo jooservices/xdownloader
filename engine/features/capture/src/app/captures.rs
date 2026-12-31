@@ -9,6 +9,7 @@ use xd_store_kit::{Pool, StoreError};
 use crate::app::fallback;
 use crate::domain::capture::{Capture, State};
 use crate::domain::fallback::plain_request;
+use crate::domain::input::proxy_refusal;
 use crate::store::{self, Claim, RetryData};
 
 /// The same key within this time is one capture.
@@ -40,6 +41,16 @@ async fn start(
     id: String,
     mut new: New,
 ) -> Result<Capture, Offer> {
+    if let Some(reason) = proxy_refusal(&new.request) {
+        let made = Capture {
+            id,
+            state: State::Refused,
+            download_id: None,
+            reason: Some(reason.to_owned()),
+        };
+        store::save_started(pool, &made, None).await?;
+        return refusal(made);
+    }
     let retry = RetryData::from_new(&new);
     new.request = plain_request(new.request);
     let (state, download_id, reason) = match downloads.add(new).await {
