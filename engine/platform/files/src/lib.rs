@@ -20,6 +20,7 @@ pub use trash::{Disk, move_to_bin, purge, put_back};
 
 mod errors;
 mod publish;
+mod rename;
 mod reserve;
 mod space;
 mod trash;
@@ -151,6 +152,10 @@ impl Files for DiskFiles {
             return Err(Failure::new("disk.folder_missing"));
         }
         fs4::available_space(path).map_err(io_failure)
+    }
+
+    async fn rename_finished(&self, pairs: Vec<(Place, Place)>) -> Result<(), Failure> {
+        rename::apply(self, &pairs)
     }
 }
 

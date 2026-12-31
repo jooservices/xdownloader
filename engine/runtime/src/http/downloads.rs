@@ -9,7 +9,7 @@ use bytes::Bytes;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use xd_api_kit::{ApiState, IfMatch, MAX_LIMIT, Problem, etag};
-use xd_core::control::{ControlError, Downloads, Page, Query as Asked, Snapshot, Target};
+use xd_core::control::{ControlError, Downloads, New, Page, Query as Asked, Snapshot, Target};
 use xd_core::files::Removal;
 use xd_feature_library::{result_of, save_text, text_of};
 
@@ -101,13 +101,12 @@ pub(super) async fn list(
     }))
 }
 
-/// The download and its answer, without the key.
+/// The download and its answer, without the key. A pattern or a paste adds every link and answers
+/// with the first one. Several links share one bundle when the client did not name one.
 async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Problem> {
     let new: NewDownload = parse(body)?;
     let draft = new.draft.clone();
-    let new = new.build()?;
-    app.allow(&new.target).await?;
-    let id = api.downloads.add(new).await.map_err(control)?;
+    let id = added(api, app, &new).await?;
     draft.iter().for_each(|draft| {
         app.drafts.take(draft);
     });
@@ -115,6 +114,47 @@ async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Prob
     let location = AppendHeaders([(header::LOCATION, format!("{PREFIX}/downloads/{id}"))]);
     let shown = shown(api, StatusCode::CREATED, &snapshot).await?;
     Ok((location, shown).into_response())
+}
+
+async fn added(api: &ApiState, app: &App, new: &NewDownload) -> Result<String, Problem> {
+    let urls = super::batch::expand_urls(&new.url)?;
+    let group = super::batch::shared_group(&api.pool, &new.group, &urls, &new.url).await?;
+    let prepared = drafts(app, new, &urls, group.as_deref()).await?;
+    let mut first = None;
+    for item in prepared {
+        let id = api.downloads.add(item).await.map_err(control)?;
+        first.get_or_insert(id);
+    }
+    first.ok_or_else(invalid)
+}
+
+async fn drafts(
+    app: &App,
+    new: &NewDownload,
+    urls: &[String],
+    group: Option<&str>,
+) -> Result<Vec<New>, Problem> {
+    let mut all = Vec::with_capacity(urls.len());
+    for url in urls {
+        all.push(one_download(app, new, url, group).await?);
+    }
+    Ok(all)
+}
+
+async fn one_download(
+    app: &App,
+    new: &NewDownload,
+    url: &str,
+    group: Option<&str>,
+) -> Result<New, Problem> {
+    let mut copy = new.clone();
+    copy.url = url.to_owned();
+    if let Some(group) = group {
+        copy.group = Some(group.to_owned());
+    }
+    let made = copy.build()?;
+    app.allow(&made.target).await?;
+    Ok(made)
 }
 
 /// Adds a download. One `Idempotency-Key` makes one download; the same key with another body is
@@ -127,7 +167,7 @@ async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Prob
     responses(
         (status = 201, description = "Created", body = Download),
         (status = 403, description = "gate.denied", body = ProblemBody),
-        (status = 422, description = "link.invalid, folder.not_allowed", body = ProblemBody),
+        (status = 422, description = "link.invalid, folder.not_allowed, batch.too_many, batch.line", body = ProblemBody),
     ),
 )]
 pub(super) async fn add(

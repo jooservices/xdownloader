@@ -425,3 +425,83 @@ async fn folders_can_be_added_and_taken_away() {
     assert!(!files.remove_root("r_1"));
     assert!(files.free("r_1").await.is_err());
 }
+
+#[tokio::test]
+async fn rename_finished_moves_swaps_and_chains_inside_the_root() {
+    let folder = Folder::new();
+    fs::write(folder.root.join("a.bin"), b"aaa").unwrap();
+    fs::write(folder.root.join("b.bin"), b"bbb").unwrap();
+    let files = folder.files();
+    files
+        .rename_finished(vec![
+            (folder.place("a.bin"), folder.place("b.bin")),
+            (folder.place("b.bin"), folder.place("a.bin")),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(fs::read(folder.root.join("a.bin")).unwrap(), b"bbb");
+    assert_eq!(fs::read(folder.root.join("b.bin")).unwrap(), b"aaa");
+
+    fs::write(folder.root.join("c.bin"), b"ccc").unwrap();
+    files
+        .rename_finished(vec![
+            (folder.place("a.bin"), folder.place("b.bin")),
+            (folder.place("b.bin"), folder.place("c.bin")),
+            (folder.place("c.bin"), folder.place("d.bin")),
+        ])
+        .await
+        .unwrap();
+    assert!(!folder.root.join("a.bin").exists());
+    assert_eq!(fs::read(folder.root.join("b.bin")).unwrap(), b"bbb");
+    assert_eq!(fs::read(folder.root.join("c.bin")).unwrap(), b"aaa");
+    assert_eq!(fs::read(folder.root.join("d.bin")).unwrap(), b"ccc");
+}
+
+#[tokio::test]
+async fn rename_finished_skips_a_file_that_keeps_its_name() {
+    let folder = Folder::new();
+    fs::write(folder.root.join("a.bin"), b"aaa").unwrap();
+    folder
+        .files()
+        .rename_finished(vec![(folder.place("a.bin"), folder.place("a.bin"))])
+        .await
+        .unwrap();
+    assert_eq!(fs::read(folder.root.join("a.bin")).unwrap(), b"aaa");
+    let held = fs::read_dir(&folder.root).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("xdl-rename")
+    });
+    assert!(!held);
+}
+
+#[tokio::test]
+async fn rename_finished_refuses_a_blocked_a_missing_or_an_outside_name() {
+    let folder = Folder::new();
+    fs::write(folder.root.join("a.bin"), b"aaa").unwrap();
+    fs::write(folder.root.join("taken.bin"), b"old").unwrap();
+    let files = folder.files();
+    let blocked = files.rename_finished(vec![(folder.place("a.bin"), folder.place("taken.bin"))]);
+    assert_eq!(failure_of(blocked).await, "file.exists");
+    assert_eq!(fs::read(folder.root.join("a.bin")).unwrap(), b"aaa");
+
+    let missing = files.rename_finished(vec![(folder.place("gone.bin"), folder.place("new.bin"))]);
+    assert_eq!(failure_of(missing).await, "file.missing");
+    assert!(!folder.root.join("new.bin").exists());
+
+    let outside = files.rename_finished(vec![(
+        folder.place("a.bin"),
+        folder.place("../outside/a.bin"),
+    )]);
+    assert_eq!(failure_of(outside).await, "disk.outside");
+
+    fs::write(folder.root.join("b.bin"), b"bbb").unwrap();
+    let twice = files.rename_finished(vec![
+        (folder.place("a.bin"), folder.place("same.bin")),
+        (folder.place("b.bin"), folder.place("same.bin")),
+    ]);
+    assert_eq!(failure_of(twice).await, "file.exists");
+    assert_eq!(fs::read(folder.root.join("b.bin")).unwrap(), b"bbb");
+}

@@ -4,6 +4,7 @@
 mod coverage;
 mod downloads;
 mod open;
+mod rename;
 mod show;
 mod table;
 mod watch;
@@ -46,16 +47,29 @@ pub fn tree() -> Vec<Command> {
         .iter()
         .filter(|noun| noun.name != "queue")
         .map(|noun| table::noun_command(noun));
-    [show::command(), open::command(), watch::command()]
-        .into_iter()
-        .chain(nouns)
-        .chain(std::iter::once(queue::command()))
-        .collect()
+    [
+        show::command(),
+        open::command(),
+        watch::command(),
+        rename::command(),
+    ]
+    .into_iter()
+    .chain(nouns)
+    .chain(std::iter::once(queue::command()))
+    .collect()
 }
 
-/// What the user asked for.
+/// What the user asked for. The two groups keep each `run` match small enough for the complexity gate.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Job {
+    Download(DownloadJob),
+    Single(SingleJob),
+    Noun(NounJob),
+}
+
+/// `xdl add`, `list`, `pause`, `resume`, and `remove`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DownloadJob {
     /// `xdl add <link> [--to DIR] [--connections N] [--wait]`
     Add {
         link: String,
@@ -67,26 +81,19 @@ pub enum Job {
         when_done: Option<String>,
         wait: bool,
     },
-    Noun(NounJob),
     /// `xdl list [--json]`
-    List {
-        json: bool,
-    },
+    List { json: bool },
     /// `xdl pause <id>` (the wish is `paused`) and `xdl resume <id>` (`running`)
-    Change {
-        id: String,
-        wish: &'static str,
-    },
+    Change { id: String, wish: &'static str },
     /// `xdl remove <id> [--files=trash|delete]`
-    Remove {
-        id: String,
-        files: Option<String>,
-    },
+    Remove { id: String, files: Option<String> },
+}
+
+/// `xdl show`, `open`, `watch`, and `rename`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SingleJob {
     /// `xdl show <id> [--part PART]`
-    Show {
-        id: String,
-        part: Option<String>,
-    },
+    Show { id: String, part: Option<String> },
     /// `xdl open <id> [--folder] [--accept-risk]`
     Open {
         id: String,
@@ -98,6 +105,14 @@ pub enum Job {
         kinds: Option<String>,
         after: Option<String>,
     },
+    /// `xdl rename [--dry-run] PATTERN ID...`
+    Rename {
+        pattern: String,
+        ids: Vec<String>,
+        dry_run: bool,
+    },
+    /// `xdl rename --undo OPERATION`
+    Undo { operation: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,78 +127,95 @@ impl Job {
     /// The job that the words of the command `name` ask for; clap has checked them.
     pub fn read(name: &str, words: &ArgMatches) -> Self {
         match name {
-            "add" | "list" | "pause" | "resume" | "remove" => Self::download(name, words),
-            "show" | "open" | "watch" => Self::single(name, words),
-            _ => Self::noun(name, words),
+            "add" | "list" | "pause" | "resume" | "remove" => Self::Download(download(name, words)),
+            "show" | "open" | "watch" | "rename" => Self::Single(single(name, words)),
+            _ => noun(name, words),
         }
     }
+}
 
-    fn download(name: &str, words: &ArgMatches) -> Self {
-        let text = |key: &str| words.get_one::<String>(key).cloned();
-        let id = || text("id").expect("the id is required");
-        match name {
-            "add" => Self::Add {
-                link: text("link").expect("the link is required"),
-                to: text("to"),
-                name: text("name"),
-                connections: words.get_one::<u16>("connections").copied(),
-                no_questions: words.get_flag("no_questions"),
-                paused: words.get_flag("paused"),
-                when_done: text("when_done"),
-                wait: words.get_flag("wait"),
-            },
-            "list" => Self::List {
-                json: words.get_flag("json"),
-            },
-            "pause" | "resume" => Self::Change {
-                id: id(),
-                wish: if name == "pause" { "paused" } else { "running" },
-            },
-            _ => Self::Remove {
-                id: id(),
-                files: text("files"),
-            },
-        }
+fn download(name: &str, words: &ArgMatches) -> DownloadJob {
+    let text = |key: &str| words.get_one::<String>(key).cloned();
+    let id = || text("id").expect("the id is required");
+    match name {
+        "add" => DownloadJob::Add {
+            link: text("link").expect("the link is required"),
+            to: text("to"),
+            name: text("name"),
+            connections: words.get_one::<u16>("connections").copied(),
+            no_questions: words.get_flag("no_questions"),
+            paused: words.get_flag("paused"),
+            when_done: text("when_done"),
+            wait: words.get_flag("wait"),
+        },
+        "list" => DownloadJob::List {
+            json: words.get_flag("json"),
+        },
+        "pause" | "resume" => DownloadJob::Change {
+            id: id(),
+            wish: if name == "pause" { "paused" } else { "running" },
+        },
+        _ => DownloadJob::Remove {
+            id: id(),
+            files: text("files"),
+        },
     }
+}
 
-    fn single(name: &str, words: &ArgMatches) -> Self {
-        let text = |key: &str| words.get_one::<String>(key).cloned();
-        match name {
-            "show" => Self::Show {
-                id: text("id").expect("the id is required"),
-                part: text("part"),
-            },
-            "open" => Self::Open {
-                id: text("id").expect("the id is required"),
-                folder: words.get_flag("folder"),
-                accept_risk: words.get_flag("accept_risk"),
-            },
-            _ => Self::Watch {
-                kinds: text("kinds"),
-                after: text("after"),
-            },
-        }
+fn single(name: &str, words: &ArgMatches) -> SingleJob {
+    let text = |key: &str| words.get_one::<String>(key).cloned();
+    match name {
+        "show" => SingleJob::Show {
+            id: text("id").expect("the id is required"),
+            part: text("part"),
+        },
+        "open" => SingleJob::Open {
+            id: text("id").expect("the id is required"),
+            folder: words.get_flag("folder"),
+            accept_risk: words.get_flag("accept_risk"),
+        },
+        "rename" => rename_job(text, words),
+        _ => SingleJob::Watch {
+            kinds: text("kinds"),
+            after: text("after"),
+        },
     }
+}
 
-    fn noun(name: &str, words: &ArgMatches) -> Self {
-        let noun = NOUNS
-            .iter()
-            .find(|noun| noun.name == name)
-            .expect("a noun of the tree");
-        let (word, rest) = words.subcommand().expect("a verb is required");
-        if noun.name == "queue" && word == "start" {
-            return Self::Noun(NounJob::StartQueue);
-        }
-        let verb = noun
-            .verbs
-            .iter()
-            .find(|verb| verb.name == word)
-            .expect("a verb of the noun");
-        Self::Noun(NounJob::Verb {
-            verb,
-            words: table::read(rest),
-        })
+fn rename_job(text: impl Fn(&str) -> Option<String>, words: &ArgMatches) -> SingleJob {
+    if let Some(operation) = text("undo") {
+        return SingleJob::Undo { operation };
     }
+    let ids = words
+        .get_many::<String>("id")
+        .expect("the ids are required")
+        .cloned()
+        .collect();
+    SingleJob::Rename {
+        pattern: text("pattern").expect("the pattern is required"),
+        ids,
+        dry_run: words.get_flag("dry_run"),
+    }
+}
+
+fn noun(name: &str, words: &ArgMatches) -> Job {
+    let noun = NOUNS
+        .iter()
+        .find(|noun| noun.name == name)
+        .expect("a noun of the tree");
+    let (word, rest) = words.subcommand().expect("a verb is required");
+    if noun.name == "queue" && word == "start" {
+        return Job::Noun(NounJob::StartQueue);
+    }
+    let verb = noun
+        .verbs
+        .iter()
+        .find(|verb| verb.name == word)
+        .expect("a verb of the noun");
+    Job::Noun(NounJob::Verb {
+        verb,
+        words: table::read(rest),
+    })
 }
 
 /// Runs the command; what it prints goes to `out` (answers) and `err` (progress).
@@ -197,7 +229,20 @@ pub async fn run(
     err: &mut dyn Write,
 ) -> Result<(), CliError> {
     match job {
-        Job::Add {
+        Job::Download(job) => run_download(client, job, out, err).await,
+        Job::Single(job) => run_single(client, job, out).await,
+        Job::Noun(job) => run_noun(client, job, out).await,
+    }
+}
+
+async fn run_download(
+    client: &Client,
+    job: DownloadJob,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
+    match job {
+        DownloadJob::Add {
             link,
             to,
             name,
@@ -224,17 +269,27 @@ pub async fn run(
             )
             .await
         }
-        Job::List { json } => downloads::list(client, json, out).await,
-        Job::Change { id, wish } => downloads::change(client, &id, wish).await,
-        Job::Remove { id, files } => downloads::remove(client, &id, files).await,
-        Job::Show { id, part } => show::run(client, &id, part.as_deref(), out).await,
-        Job::Open {
+        DownloadJob::List { json } => downloads::list(client, json, out).await,
+        DownloadJob::Change { id, wish } => downloads::change(client, &id, wish).await,
+        DownloadJob::Remove { id, files } => downloads::remove(client, &id, files).await,
+    }
+}
+
+async fn run_single(client: &Client, job: SingleJob, out: &mut dyn Write) -> Result<(), CliError> {
+    match job {
+        SingleJob::Show { id, part } => show::run(client, &id, part.as_deref(), out).await,
+        SingleJob::Open {
             id,
             folder,
             accept_risk,
         } => open::run(client, &id, (folder, accept_risk)).await,
-        Job::Watch { kinds, after } => watch::run(client, (kinds, after), out).await,
-        Job::Noun(job) => run_noun(client, job, out).await,
+        SingleJob::Watch { kinds, after } => watch::run(client, (kinds, after), out).await,
+        SingleJob::Rename {
+            pattern,
+            ids,
+            dry_run,
+        } => rename::run(client, &pattern, &ids, dry_run, out).await,
+        SingleJob::Undo { operation } => rename::undo(client, &operation, out).await,
     }
 }
 
@@ -313,7 +368,7 @@ mod tests {
                 "4",
                 "--wait"
             ]),
-            Job::Add {
+            Job::Download(DownloadJob::Add {
                 link: "http://a/b".into(),
                 to: Some("d".into()),
                 name: None,
@@ -322,29 +377,32 @@ mod tests {
                 paused: false,
                 when_done: None,
                 wait: true
-            }
+            })
         );
-        assert_eq!(job(&["xdl", "list", "--json"]), Job::List { json: true });
+        assert_eq!(
+            job(&["xdl", "list", "--json"]),
+            Job::Download(DownloadJob::List { json: true })
+        );
         assert_eq!(
             job(&["xdl", "pause", "d1"]),
-            Job::Change {
+            Job::Download(DownloadJob::Change {
                 id: "d1".into(),
                 wish: "paused"
-            }
+            })
         );
         assert_eq!(
             job(&["xdl", "resume", "d1"]),
-            Job::Change {
+            Job::Download(DownloadJob::Change {
                 id: "d1".into(),
                 wish: "running"
-            }
+            })
         );
         assert_eq!(
             job(&["xdl", "remove", "d1", "--files", "trash"]),
-            Job::Remove {
+            Job::Download(DownloadJob::Remove {
                 id: "d1".into(),
                 files: Some("trash".into())
-            }
+            })
         );
     }
 
@@ -352,25 +410,39 @@ mod tests {
     fn the_single_commands_are_read() {
         assert_eq!(
             job(&["xdl", "show", "d1", "--part", "log"]),
-            Job::Show {
+            Job::Single(SingleJob::Show {
                 id: "d1".into(),
                 part: Some("log".into())
-            }
+            })
         );
         assert_eq!(
             job(&["xdl", "open", "d1", "--folder"]),
-            Job::Open {
+            Job::Single(SingleJob::Open {
                 id: "d1".into(),
                 folder: true,
                 accept_risk: false
-            }
+            })
         );
         assert_eq!(
             job(&["xdl", "watch", "--kinds", "a", "--after", "3"]),
-            Job::Watch {
+            Job::Single(SingleJob::Watch {
                 kinds: Some("a".into()),
                 after: Some("3".into())
-            }
+            })
+        );
+        assert_eq!(
+            job(&["xdl", "rename", "--dry-run", "clip-{n}", "d1", "d2"]),
+            Job::Single(SingleJob::Rename {
+                pattern: "clip-{n}".into(),
+                ids: vec!["d1".into(), "d2".into()],
+                dry_run: true
+            })
+        );
+        assert_eq!(
+            job(&["xdl", "rename", "--undo", "op_1"]),
+            Job::Single(SingleJob::Undo {
+                operation: "op_1".into()
+            })
         );
     }
 

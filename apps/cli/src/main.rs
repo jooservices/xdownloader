@@ -1,4 +1,4 @@
-//! The command line: `xdl add`, `list`, `show`, `pause`, `resume`, `remove`, `open`, `watch` and one
+//! The command line: `xdl add`, `list`, `show`, `pause`, `resume`, `remove`, `open`, `watch`, `rename` and one
 //! word for each noun of the API. It speaks the API to the engine and starts the engine when it does not run. The words that Tab completes are here too.
 mod client;
 mod commands;
@@ -79,7 +79,7 @@ fn nouns(ids: &ArgValueCandidates) -> Vec<Command> {
     commands::tree()
         .into_iter()
         .map(|command| match command.get_name() {
-            "show" | "open" => command.mut_arg("id", |id| id.add(ids.clone())),
+            "show" | "open" | "rename" => command.mut_arg("id", |id| id.add(ids.clone())),
             _ => command,
         })
         .collect()

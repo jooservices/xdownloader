@@ -407,7 +407,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: link.invalid, folder.not_allowed
+          description: link.invalid, folder.not_allowed, batch.too_many, batch.line
           content:
             application/problem+json:
               schema:
@@ -1013,8 +1013,26 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '404':
+          description: download.missing, file.missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: file.exists, file.in_use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
-          description: operation.invalid
+          description: operation.invalid, rename.conflict, rename.unfinished, batch.too_many, batch.line
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: engine.not_ready
           content:
             application/problem+json:
               schema:

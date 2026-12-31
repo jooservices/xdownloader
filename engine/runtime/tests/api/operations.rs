@@ -9,7 +9,7 @@ use xd_core::files::Removal;
 use xd_core::control::New;
 use xd_runtime::http::{Action, Keep, OperationInput, OperationTarget, run};
 
-use crate::common::{Answer, Rig, link, rig};
+use crate::common::{Answer, Rig, link, one_new_group, rig};
 
 const OPERATIONS: &str = "/api/v1/operations";
 
@@ -382,7 +382,12 @@ async fn a_request_that_cannot_be_run_is_a_422() {
         json!({ "action": "add" }),
         json!({ "action": "move", "ids": ["a"] }),
         json!({ "action": "pause", "filter": "colour:red" }),
-        json!({ "action": "rename", "ids": ["a"], "pattern": "x" }),
+        json!({ "action": "rename", "ids": ["a"] }),
+        json!({ "action": "rename", "ids": ["a"], "pattern": "  " }),
+        json!({ "action": "rename", "ids": ["a"], "pattern": "x", "links": one }),
+        json!({ "action": "rename", "ids": ["a"], "pattern": "x", "queue": "q" }),
+        json!({ "action": "rename", "pattern": "x", "target": { "root": "downloads", "folder": "", "name": null } }),
+        json!({ "action": "rename", "ids": ["a"], "filter": "state:queued", "pattern": "x" }),
         json!({ "action": "pause", "ids": ["a"], "dry_run": true }),
         json!({ "action": "pause", "ids": ["a"], "pattern": "x" }),
         json!({ "action": "move", "ids": ["a"], "queue": "q", "target": { "root": "downloads", "folder": "", "name": null } }),
@@ -465,6 +470,115 @@ async fn a_download_that_a_gate_refuses_now_is_named_by_its_place_when_restored(
     assert_eq!(results(&back)[0]["id"], "#0");
     assert_eq!(results(&back)[0]["problem"]["code"], "gate.denied");
     assert_eq!(results(&back)[1]["ok"], true);
+}
+
+fn finish(rig: &Rig, id: &str) {
+    let mut all = rig.fake.all.lock().unwrap();
+    let found = all
+        .iter_mut()
+        .find(|item| item.id == id)
+        .expect("the download");
+    found.state = State::Completed;
+}
+
+#[tokio::test]
+async fn a_dry_run_plans_finished_files_and_names_the_others() {
+    let rig = rig().await;
+    let done = rig.fake.seed("/file1.bin", 1);
+    let busy = rig.fake.seed("/file2.bin", 1);
+    finish(&rig, &done);
+    let answer = start(
+        &rig,
+        &json!({
+            "action": "rename",
+            "pattern": "clip-{n}",
+            "dry_run": true,
+            "ids": [done, busy, "dl_missing"]
+        }),
+    )
+    .await;
+    assert_eq!(answer.status, 202, "{}", answer.body);
+    assert!(answer.body["undo_until"].is_null());
+    let plan = answer.body["plan"].as_array().unwrap();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0]["from"], "file1.bin");
+    assert_eq!(plan[0]["to"], "clip-1.bin");
+    assert_eq!(plan[0]["conflict"], false);
+    let codes: Vec<_> = results(&answer)
+        .iter()
+        .map(|item| item["problem"]["code"].as_str().unwrap_or("ok"))
+        .collect();
+    assert_eq!(codes, ["ok", "rename.unfinished", "download.missing"]);
+}
+
+#[tokio::test]
+async fn an_unfinished_file_refuses_the_whole_rename() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/a.bin", 1);
+    let answer = start(
+        &rig,
+        &json!({"action": "rename", "pattern": "clip-{n}", "ids": [id]}),
+    )
+    .await;
+    answer.problem(422, "rename.unfinished");
+}
+
+#[tokio::test]
+async fn a_missing_download_refuses_the_rename() {
+    let rig = rig().await;
+    let answer = start(
+        &rig,
+        &json!({"action": "rename", "pattern": "clip-{n}", "ids": ["dl_missing"]}),
+    )
+    .await;
+    answer.problem(404, "download.missing");
+}
+
+#[tokio::test]
+async fn the_same_new_name_is_a_conflict() {
+    let rig = rig().await;
+    let first = rig.fake.seed("/a.jpg", 1);
+    let second = rig.fake.seed("/b.jpg", 1);
+    finish(&rig, &first);
+    finish(&rig, &second);
+    let answer = start(
+        &rig,
+        &json!({"action": "rename", "pattern": "anh", "ids": [first.clone(), second]}),
+    )
+    .await;
+    answer.problem(422, "rename.conflict");
+    assert_eq!(rig.fake.snapshot(&first).name, "a.jpg");
+}
+
+#[tokio::test]
+async fn a_rename_without_a_disk_is_not_ready() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/a.bin", 1);
+    finish(&rig, &id);
+    let answer = start(
+        &rig,
+        &json!({"action": "rename", "pattern": "clip-{n}", "ids": [id.clone()]}),
+    )
+    .await;
+    let values = answer.problem(503, "engine.not_ready");
+    assert_eq!(values["part"], "files");
+    assert_eq!(rig.fake.snapshot(&id).name, "a.bin");
+}
+
+#[tokio::test]
+async fn a_numbered_link_in_an_operation_adds_one_bundle() {
+    let rig = rig().await;
+    let answer = start(
+        &rig,
+        &json!({"action": "add", "links": [{"url": link("/file[1-3].zip")}]}),
+    )
+    .await;
+    assert_eq!(answer.status, 202, "{}", answer.body);
+    one_new_group(&rig);
+    let all = rig.fake.all.lock().unwrap();
+    let mut names: Vec<_> = all.iter().map(|item| item.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["file1.zip", "file2.zip", "file3.zip"]);
 }
 
 fn broken(rig: &Rig, sql: &str) {

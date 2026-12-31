@@ -6,7 +6,7 @@ use xd_core::files::Removal;
 use xd_runtime::show;
 use xd_test_kit::FakeServer;
 
-use crate::common::{Parts, START, headers_of, link, rig, rig_with};
+use crate::common::{Parts, START, headers_of, link, one_new_group, rig, rig_with};
 
 const DOWNLOADS: &str = "/api/v1/downloads";
 
@@ -972,4 +972,33 @@ async fn a_download_that_is_gone_before_the_answer_is_a_404() {
     let rig = rig().await;
     let answer = rig.post(DOWNLOADS, &json!({ "url": link("/ghost") })).await;
     answer.problem(404, "download.missing");
+}
+
+#[tokio::test]
+async fn a_numbered_pattern_adds_three_downloads_in_one_group() {
+    let rig = rig().await;
+    let body = json!({"url": link("/file[1-3].zip"), "desired_state": "paused"});
+    let answer = rig.post(DOWNLOADS, &body).await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    assert_eq!(answer.body["group"], one_new_group(&rig));
+}
+
+#[tokio::test]
+async fn a_pasted_line_with_a_space_names_that_line() {
+    let rig = rig().await;
+    let url = format!("{}\n{} b\n", link("/a"), link("/a"));
+    let answer = rig.post(DOWNLOADS, &json!({"url": url})).await;
+    let values = answer.problem(422, "batch.line");
+    assert_eq!(values["line"], "2");
+    assert!(rig.fake.all.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pattern_past_the_limit_adds_nothing() {
+    let rig = rig().await;
+    let url = "http://127.0.0.1:17999/f[0-10000].bin";
+    let answer = rig.post(DOWNLOADS, &json!({"url": url})).await;
+    let values = answer.problem(422, "batch.too_many");
+    assert_eq!(values["limit"], "10000");
+    assert!(rig.fake.all.lock().unwrap().is_empty());
 }

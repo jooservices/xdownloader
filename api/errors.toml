@@ -62,6 +62,16 @@ actions = ["close"]
 status = 404
 actions = ["close"]
 
+["batch.line"]
+status = 422
+values = ["line"]
+actions = ["close"]
+
+["batch.too_many"]
+status = 422
+values = ["limit"]
+actions = ["close"]
+
 ["capture.confirmed"]
 status = 409
 actions = ["close"]
@@ -632,6 +642,14 @@ actions = ["close"]
 
 ["remote.missing"]
 status = 404
+actions = ["close"]
+
+["rename.conflict"]
+status = 422
+actions = ["close"]
+
+["rename.unfinished"]
+status = 422
 actions = ["close"]
 
 ["report.hours"]

@@ -77,9 +77,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("GET /storage/roots", NONE),
     ("POST /storage/roots", NONE),
     ("DELETE /storage/roots/{id}", NONE),
-    ("POST /operations", NONE),
     ("GET /operations/{id}", NONE),
-    ("POST /operations/{id}/reversals", NONE),
     ("GET /credentials", SECRET),
     ("POST /credentials", SECRET),
     ("DELETE /credentials/{id}", SECRET),
@@ -213,15 +211,15 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::super::{
-        backup, category, downloads, export, import, lane, node, open, queue, schedule, settings,
-        show, site, watch,
+        backup, category, downloads, export, import, lane, node, open, queue, rename, schedule,
+        settings, show, site, watch,
     };
     use super::*;
 
     /// The commands of the program, with the operations that they call.
     fn commands() -> Vec<CommandInfo> {
         let mut all = downloads::INFOS.into_iter().collect::<Vec<_>>();
-        all.extend([show::INFO, open::INFO, watch::INFO]);
+        all.extend([show::INFO, open::INFO, watch::INFO, rename::INFO]);
         all.extend([
             queue::INFO,
             schedule::INFO,
