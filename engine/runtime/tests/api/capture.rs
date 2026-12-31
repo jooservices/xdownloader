@@ -189,6 +189,114 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
     assert_eq!(checked.body[0]["size"], 1000);
 }
 
+const HTML_PAGE: &str = "http://127.0.0.1:9/library/page";
+
+async fn post_html(router: &Router, body: Value) -> Answer {
+    send_as(
+        router,
+        Method::POST,
+        "/api/v1/resolutions",
+        Some(Bytes::from(body.to_string())),
+        "bob",
+        Role::Member,
+        Via::Extension,
+    )
+    .await
+}
+
+async fn read_done(router: &Router, id: &str) -> Value {
+    for _ in 0..2_000 {
+        let read = send_as(
+            router,
+            Method::GET,
+            &format!("/api/v1/resolutions/{id}"),
+            None,
+            "bob",
+            Role::Viewer,
+            Via::Extension,
+        )
+        .await;
+        assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+        if read.body["state"] != "running" {
+            return read.body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("resolution {id} did not finish");
+}
+
+#[tokio::test]
+async fn posted_html_lists_its_three_files_and_keeps_the_page_link_ac1() {
+    let rig = rig().await;
+    let (router, _) = assemble(
+        capture(&rig.state.pool, &rig.registry).await.unwrap(),
+        rig.state.clone(),
+    );
+    // The page address and the files are on a closed local port: the engine opens no page.
+    let html = r#"<html><head><title>Rendered</title></head><body>
+        <a href="/files/a.zip">a</a><a href="/files/b.zip">b</a>
+        <a href="http://127.0.0.1:9/files/c.zip#top">c</a></body></html>"#;
+    let started = post_html(&router, json!({ "links": [HTML_PAGE], "html": html })).await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.body);
+    assert_eq!(started.body["page_url"], HTML_PAGE);
+    let done = read_done(&router, started.body["id"].as_str().unwrap()).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["page_url"], HTML_PAGE);
+    assert_eq!(done["title"], "Rendered");
+    let links: Vec<&str> = done["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["link"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "http://127.0.0.1:9/files/a.zip",
+            "http://127.0.0.1:9/files/b.zip",
+            "http://127.0.0.1:9/files/c.zip"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn html_larger_than_the_page_limit_is_refused_with_html_too_large_ac2() {
+    let rig = rig().await;
+    let (router, _) = assemble(
+        capture(&rig.state.pool, &rig.registry).await.unwrap(),
+        rig.state.clone(),
+    );
+    let limit = xd_feature_capture::app::resolve::MAX_HTML_BYTES;
+    let at_limit = "a".repeat(limit);
+    let fits = post_html(&router, json!({ "links": [HTML_PAGE], "html": at_limit })).await;
+    assert_eq!(fits.status, StatusCode::ACCEPTED, "{}", fits.body);
+
+    let too_big = "a".repeat(limit + 1);
+    let refused = post_html(&router, json!({ "links": [HTML_PAGE], "html": too_big })).await;
+    refused.problem(413, "html.too_large");
+
+    // A body far beyond the limit, even before it is decoded, gets the same answer.
+    let huge = "a".repeat(3 * limit);
+    let refused = post_html(&router, json!({ "links": [HTML_PAGE], "html": huge })).await;
+    refused.problem(413, "html.too_large");
+}
+
+#[tokio::test]
+async fn html_needs_exactly_one_page_link() {
+    let rig = rig().await;
+    let (router, _) = assemble(
+        capture(&rig.state.pool, &rig.registry).await.unwrap(),
+        rig.state.clone(),
+    );
+    let two = post_html(
+        &router,
+        json!({ "links": [HTML_PAGE, "http://127.0.0.1:9/other"], "html": "<a href=\"/a\">a</a>" }),
+    )
+    .await;
+    let values = two.problem(422, "link.invalid");
+    assert_eq!(values["field"], "links");
+}
+
 #[tokio::test]
 async fn mount_returns_store_error_when_capture_schema_is_newer() {
     let dir = tempfile::tempdir().unwrap();

@@ -3474,6 +3474,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '413':
+          description: html.too_large
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
           description: link.invalid
           content:
@@ -3498,6 +3504,9 @@ paths:
                 credential:
                   type: string
                   description: id
+                html:
+                  type: string
+                  description: The page as the browser has it. When present, links holds exactly one link, the address of that page, and the engine reads the files from this HTML instead of fetching the page. At most 5 MB.
               additionalProperties: false
               required:
               - links

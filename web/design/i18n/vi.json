@@ -406,6 +406,8 @@
   "error.host.too_big.text": "Câu trả lời của engine không vừa trong một tin gửi tới trình duyệt. Hãy dùng giao diện web.",
   "error.host.version.title": "Phần mở rộng và cầu nối không khớp phiên bản",
   "error.host.version.text": "Phần mở rộng và chương trình cầu nối dùng phiên bản khác nhau. Hãy cập nhật cả hai trong thiết lập.",
+  "error.html.too_large.title": "Trang quá lớn",
+  "error.html.too_large.text": "Trang do trình duyệt gửi lớn hơn 5 MB nên không thể liệt kê các tệp. Hãy chọn tệp từ một trang nhỏ hơn.",
   "error.idempotency.mismatch.title": "Mã gửi lại không khớp",
   "error.idempotency.mismatch.text": "Cùng một mã yêu cầu nhưng nội dung khác. Thử lại với yêu cầu mới.",
   "error.image.fallback.title": "Dùng ảnh thay thế",

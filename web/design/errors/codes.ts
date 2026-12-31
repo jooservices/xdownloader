@@ -85,6 +85,7 @@ export const CODES = [
   "host.sandbox",
   "host.too_big",
   "host.version",
+  "html.too_large",
   "idempotency.mismatch",
   "image.fallback",
   "import.invalid",

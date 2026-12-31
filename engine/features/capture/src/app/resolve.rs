@@ -212,6 +212,23 @@ pub struct Resolution {
     pub failure: Option<FailureView>,
 }
 
+/// Key of [`Request::options`] that carries the page the browser has.
+const PAGE_OPTION: &str = "page";
+
+/// Marks `request` as a page the browser already has: the resolver reads `html` instead of
+/// fetching `request.link`, which stays the base of its relative links.
+#[must_use]
+pub fn with_html(mut request: Request, html: &str) -> Request {
+    request
+        .options
+        .insert(PAGE_OPTION.to_owned(), serde_json::json!({ "html": html }));
+    request
+}
+
+fn posted_html(request: &Request) -> Option<&str> {
+    request.options.get(PAGE_OPTION)?.get("html")?.as_str()
+}
+
 /// Resolves an HTML page into its links, pictures, and media sources, probing sizes with `HEAD`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PageResolver;
@@ -228,6 +245,17 @@ impl PageResolver {
     ) -> Result<Vec<Found>, SourceError> {
         let deadline = Instant::now() + RESOLVE_TIMEOUT;
         let initial_url = parse_http_url(&req.link)?;
+        if let Some(html) = posted_html(req) {
+            return Ok(read_page(
+                client,
+                lane,
+                (&initial_url, &initial_url),
+                req,
+                html,
+                deadline,
+            )
+            .await);
+        }
         let fetched = fetch_chain(
             client,
             lane,
@@ -248,11 +276,33 @@ impl PageResolver {
         }
         let body = read_limited(fetched.response.into_body(), MAX_HTML_BYTES, deadline).await?;
         let html = String::from_utf8_lossy(&body);
-        let (page_title, mut items) = page_links(&html, &fetched.url);
-        probe_sizes(client, lane, &initial_url, req, &mut items, deadline).await;
-        attach_title(&mut items, page_title);
-        Ok(items)
+        Ok(read_page(
+            client,
+            lane,
+            (&fetched.url, &initial_url),
+            req,
+            &html,
+            deadline,
+        )
+        .await)
     }
+}
+
+/// Lists the links of `html` and probes the sizes that are not known. `pages` is the address the
+/// page ended at (the base of its relative links) and the one it was asked for (its origin).
+async fn read_page(
+    client: &Client,
+    lane: &dyn Lane,
+    pages: (&Url, &Url),
+    req: &Request,
+    html: &str,
+    deadline: Instant,
+) -> Vec<Found> {
+    let (base, asked) = pages;
+    let (page_title, mut items) = page_links(html, base);
+    probe_sizes(client, lane, asked, req, &mut items, deadline).await;
+    attach_title(&mut items, page_title);
+    items
 }
 
 #[async_trait]
