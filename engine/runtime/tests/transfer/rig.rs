@@ -54,7 +54,7 @@ pub struct Plan {
     pub salt: u8,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Ending {
     /// The connection breaks.
     Cut,
@@ -62,6 +62,8 @@ pub enum Ending {
     Hang,
     /// The answer ends early, without an error.
     Short,
+    /// Waits until the watch channel becomes `true`, then sends the rest of the file.
+    Wait(watch::Receiver<bool>),
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +188,7 @@ impl RangedSource for FakeSource {
             });
         }
         let start = if plan.from_start { 0 } else { range.start };
-        let limit = plan.after.map_or(u64::MAX, |(bytes, _)| bytes);
+        let limit = plan.after.as_ref().map_or(u64::MAX, |(bytes, _)| *bytes);
         let end = range.end.min(range.start.saturating_add(limit));
         let script = self.script.clone();
         let salt = plan.salt;
@@ -208,6 +210,28 @@ impl RangedSource for FakeSource {
                 })]))
                 .boxed(),
             Some((_, Ending::Hang)) => stream::iter(chunks).chain(stream::pending()).boxed(),
+            Some((_, Ending::Wait(mut gate))) => {
+                let tail: Vec<Result<Bytes, SourceError>> = (end..range.end)
+                    .step_by(16 * 1024)
+                    .map(|from| {
+                        let to = (from + 16 * 1024).min(range.end);
+                        Ok(Bytes::from(
+                            (from..to)
+                                .map(|position| byte_with(position, salt))
+                                .collect::<Vec<u8>>(),
+                        ))
+                    })
+                    .collect();
+                stream::iter(chunks)
+                    .chain(
+                        stream::once(async move {
+                            let _ = gate.wait_for(|open| *open).await;
+                            stream::iter(tail)
+                        })
+                        .flatten(),
+                    )
+                    .boxed()
+            }
             _ => stream::iter(chunks).boxed(),
         };
         let counted = ending.inspect(move |chunk| {
