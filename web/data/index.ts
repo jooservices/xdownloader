@@ -23,3 +23,5 @@ export { createQueue, putQueueOrder, removeQueue, useQueueBoard } from "./queues
 export type { Board, QueueInput } from "./queues.ts";
 export { createSavedFilter, deleteSavedFilter, updateSavedFilter, useTags } from "./filters.ts";
 export type { FilterSaved, SavedFilterChange, SavedFilterInput, Tag } from "./filters.ts";
+export { CLIENTS_POLL_MS, createFirstUser, dismissSetup, needsSetup, readClients, resetSetupDismissed, useClients, useCreateFirstUser } from "./setup.ts";
+export type { Client, SetupInput, SetupResult, User } from "./setup.ts";
