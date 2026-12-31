@@ -39,7 +39,12 @@ impl Scheduler {
     pub(crate) async fn fill(&self) {
         let mut turns = self.store.turns().await.unwrap_or_default();
         admission::order(&mut turns.waiting, &turns.places);
-        let ids = admission::start(&turns.waiting, &turns.running, &turns.limits);
+        let ids = admission::start_unless_paused(
+            &turns.waiting,
+            &turns.running,
+            &turns.limits,
+            &turns.paused_queues,
+        );
         for id in ids {
             self.supervisor.signal(&id, 0, Signal::Turn).await;
         }

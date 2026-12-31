@@ -266,6 +266,11 @@ impl Raw {
     }
 }
 
+/// The request as JSON, as stored in `core_download.request_json`.
+pub(super) fn request_text(request: &Request) -> String {
+    json(&RequestRow::of(request))
+}
+
 /// The mark as JSON, and back.
 pub(super) fn mark_text(mark: &xd_core::resume::Mark) -> String {
     json(mark)

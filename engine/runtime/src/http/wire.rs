@@ -56,7 +56,7 @@ pub struct ProblemBody {
 }
 
 /// A name and a value.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Header {
     pub name: String,
@@ -94,7 +94,7 @@ pub struct Failure {
 }
 
 /// A proxy, as a client sends it.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Proxy {
     #[serde(rename = "type")]
@@ -116,7 +116,7 @@ pub struct Proxy {
 }
 
 /// A checksum the file must have.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Checksum {
     pub algorithm: String,
@@ -124,7 +124,7 @@ pub struct Checksum {
 }
 
 /// What belongs to a download besides the link.
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Extras {
     #[schema(schema_with = nullable_string)]

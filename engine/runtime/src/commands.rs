@@ -18,7 +18,7 @@ use xd_platform_files::DiskFiles;
 use xd_store_kit::StoreError;
 
 use crate::diary::Diary;
-use crate::http::DEFAULT_ROOT;
+use crate::http::{DEFAULT_ROOT, only_stop_queue_after};
 use crate::recover::recover;
 use crate::schedule::Scheduler;
 use crate::settings::Settings;
@@ -145,6 +145,52 @@ impl Commands {
             _ => Ok(now),
         }
     }
+
+    async fn apply_stop_after(
+        &self,
+        id: &str,
+        stop: bool,
+        revision: u64,
+    ) -> Result<u64, ControlError> {
+        let next = revision.saturating_add(1);
+        let event = Event::Changed {
+            id: id.to_owned(),
+            revision: next,
+        };
+        let updated = self
+            .store
+            .set_stop_queue_after(id, stop, next, &event)
+            .await
+            .map_err(kept)?;
+        if !updated {
+            return Err(ControlError::NotFound);
+        }
+        let _ = self.events.0.send(event);
+        Ok(next)
+    }
+
+    async fn apply_group(
+        &self,
+        id: &str,
+        group: Option<&str>,
+        revision: u64,
+    ) -> Result<(), ControlError> {
+        let next = revision.saturating_add(1);
+        let event = Event::Changed {
+            id: id.to_owned(),
+            revision: next,
+        };
+        let updated = self
+            .store
+            .set_group(id, group, next, &event)
+            .await
+            .map_err(kept)?;
+        if !updated {
+            return Err(ControlError::NotFound);
+        }
+        let _ = self.events.0.send(event);
+        Ok(())
+    }
 }
 
 fn denied(code: &str) -> ControlError {
@@ -227,9 +273,9 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// `group` and `urgent` are wired. The other choices cannot be changed while the supervisor
-    /// holds the download, so a change of them is refused with `engine.not_ready` and nothing is
-    /// done.
+    /// `group`, `urgent` and `Extras.stop_queue_after` are wired. The other choices cannot be
+    /// changed while the supervisor holds the download, so a change of them is refused with
+    /// `engine.not_ready` and nothing is done.
     async fn patch(
         &self,
         id: &str,
@@ -237,28 +283,24 @@ impl Downloads for Commands {
         if_revision: Option<u64>,
     ) -> Result<(), ControlError> {
         let now = self.current(id, if_revision).await?;
-        let others = patch.request.is_some() || patch.plan.is_some() || patch.target.is_some();
-        if others {
+        let stop_after = match &patch.request {
+            None => None,
+            Some(request) => {
+                Some(only_stop_queue_after(&now.request, request).ok_or_else(not_ready)?)
+            }
+        };
+        if patch.plan.is_some() || patch.target.is_some() {
             return Err(not_ready());
         }
         if patch.urgent == Some(true) && now.state == State::Completed {
             return Err(denied("download.completed"));
         }
+        let mut revision = now.revision;
+        if let Some(stop) = stop_after {
+            revision = self.apply_stop_after(id, stop, revision).await?;
+        }
         if let Some(group) = patch.group {
-            let revision = now.revision.saturating_add(1);
-            let event = Event::Changed {
-                id: id.to_owned(),
-                revision,
-            };
-            let updated = self
-                .store
-                .set_group(id, group.as_deref(), revision, &event)
-                .await
-                .map_err(kept)?;
-            if !updated {
-                return Err(ControlError::NotFound);
-            }
-            let _ = self.events.0.send(event);
+            self.apply_group(id, group.as_deref(), revision).await?;
         }
         match patch.urgent {
             Some(true) => self.supervisor.urgent(id).await,
@@ -507,6 +549,50 @@ mod tests {
             assert_eq!(commands.patch(&id, patch, None).await, Err(not_ready()));
         }
         assert_eq!(commands.get(&id).await.unwrap().state, State::Paused);
+    }
+
+    #[tokio::test]
+    async fn patch_stop_queue_after_persists_and_survives_transitions_ac2() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let current = commands.get(&id).await.unwrap();
+        assert!(!crate::http::stop_queue_after_of(&current.request));
+
+        let mut marked = current.request.clone();
+        crate::http::set_stop_queue_after(&mut marked, true);
+        let patch = Patch {
+            request: Some(marked),
+            ..Patch::default()
+        };
+        assert_eq!(commands.patch(&id, patch, Some(1)).await, Ok(()));
+        let after = commands.get(&id).await.unwrap();
+        assert!(crate::http::stop_queue_after_of(&after.request));
+        assert_eq!(after.revision, 2);
+
+        // State transitions preserve stop_queue_after.
+        assert_eq!(commands.set(&id, Desired::Running, Some(2)).await, Ok(()));
+        let queued = commands.get(&id).await.unwrap();
+        assert_eq!(queued.state, State::Queued);
+        assert!(crate::http::stop_queue_after_of(&queued.request));
+
+        // Changing another extra field alongside stop_queue_after is still refused.
+        let mut other_extra = queued.request.clone();
+        other_extra.options.insert(
+            "downloads".into(),
+            serde_json::json!({ "extras": { "lane": "direct", "stop_queue_after": false } }),
+        );
+        let bad = Patch {
+            request: Some(other_extra),
+            ..Patch::default()
+        };
+        assert_eq!(commands.patch(&id, bad, None).await, Err(not_ready()));
+        assert!(crate::http::stop_queue_after_of(
+            &commands.get(&id).await.unwrap().request
+        ));
     }
 
     #[tokio::test]

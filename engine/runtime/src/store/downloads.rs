@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use xd_core::admission::Limits;
 use xd_core::control::{Event, Failure, Page, Query, Snapshot, State};
 use xd_core::resume::Mark;
@@ -15,7 +15,7 @@ use xd_store_kit::{StoreError as Error, Tx};
 use xd_test_kit::store_suite::{DownloadStore, StoreError};
 
 use super::page::{Key, build, place_key, token};
-use super::row::{COLUMNS, Raw, mark_of, mark_text, state_of};
+use super::row::{COLUMNS, Raw, mark_of, mark_text, request_text, state_of};
 
 const MIGRATIONS: [Migration; 4] = [
     Migration {
@@ -40,7 +40,7 @@ const MIGRATIONS: [Migration; 4] = [
     },
 ];
 
-/// The downloads that wait, the downloads that run and the limits of the queues.
+/// The downloads that wait, the downloads that run, the limits of the queues and the paused queues.
 #[derive(Default)]
 pub struct Turns {
     pub waiting: Vec<Snapshot>,
@@ -48,26 +48,29 @@ pub struct Turns {
     pub places: BTreeMap<String, u32>,
     pub running: Vec<Snapshot>,
     pub limits: Limits,
+    /// Queues that are paused: nothing new starts from them.
+    pub paused_queues: BTreeSet<String>,
 }
 
 /// A queue as stored: id, files at once, files per site, paused.
 type Stored = (String, i64, Option<i64>, bool);
 
-/// The limits of the stored queues. There is no limit over all queues yet. A paused queue allows
-/// no file, so what waits in it stays; what runs goes on.
-fn limits(queues: Vec<Stored>) -> Limits {
+/// The limits and paused set of the stored queues. There is no limit over all queues yet.
+fn queue_rules(queues: Vec<Stored>) -> (Limits, BTreeSet<String>) {
     let mut limits = Limits {
         total: u16::MAX,
         ..Limits::default()
     };
+    let mut paused_queues = BTreeSet::new();
     let files = |n: i64| u16::try_from(n).unwrap_or(u16::MAX);
     for (id, at_once, per_site, paused) in queues {
-        limits
-            .queues
-            .insert(id.clone(), if paused { 0 } else { files(at_once) });
+        if paused {
+            paused_queues.insert(id.clone());
+        }
+        limits.queues.insert(id.clone(), files(at_once));
         limits.per_site.extend(per_site.map(|n| (id, files(n))));
     }
-    limits
+    (limits, paused_queues)
 }
 
 /// The store of downloads on the pool of the engine.
@@ -129,11 +132,15 @@ impl SqliteDownloads {
     where
         F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
     {
-        self.put_inner(s, mark, events, false, after).await
+        self.put_inner(s, mark, events, false, move |tx, before, _| {
+            after(tx, before)
+        })
+        .await
     }
 
-    /// Like [`Self::put_with`], preserving an existing row's `group_id` and monotonic `revision`
-    /// when saving supervisor transitions (the supervisor never mutates `group` after creation).
+    /// Like [`Self::put_with`], preserving an existing row's `group_id`, `stop_queue_after` and
+    /// monotonic `revision` when saving supervisor transitions (the supervisor never mutates
+    /// `group` or `stop_queue_after` after creation).
     ///
     /// # Errors
     /// The same as [`Self::put`]: then nothing was written.
@@ -145,7 +152,7 @@ impl SqliteDownloads {
         after: F,
     ) -> Result<(), Error>
     where
-        F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
+        F: FnOnce(&Tx<'_>, Option<State>, &Snapshot) -> Result<(), Error> + Send + 'static,
     {
         self.put_inner(s, mark, events, true, after).await
     }
@@ -155,11 +162,11 @@ impl SqliteDownloads {
         s: &Snapshot,
         mark: Option<&Mark>,
         events: &[Event],
-        keep_group: bool,
+        keep_patched: bool,
         after: F,
     ) -> Result<(), Error>
     where
-        F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
+        F: FnOnce(&Tx<'_>, Option<State>, &Snapshot) -> Result<(), Error> + Send + 'static,
     {
         let mut snapshot = s.clone();
         let id = s.id.clone();
@@ -172,10 +179,10 @@ impl SqliteDownloads {
                 let existing = read_existing(tx, &id)?;
                 let previous = existing
                     .as_ref()
-                    .map(|(state, _, _)| state_of(state))
+                    .map(|row| state_of(&row.state))
                     .transpose()?;
-                if keep_group && let Some((_, group, rev)) = existing {
-                    apply_preserved(&mut snapshot, &mut events, group, rev);
+                if keep_patched && let Some(row) = existing {
+                    apply_preserved(&mut snapshot, &mut events, row);
                 }
                 let row = Raw::of(&snapshot);
                 tx.execute(
@@ -193,7 +200,43 @@ impl SqliteDownloads {
                 events
                     .iter()
                     .try_for_each(|event| append(tx, event).map(drop))?;
-                after(tx, previous)
+                after(tx, previous, &snapshot)
+            })
+            .await
+    }
+
+    /// Updates `Extras.stop_queue_after` inside `request_json` and `revision` of an existing
+    /// download and appends `event` in one transaction.
+    ///
+    /// # Errors
+    /// The error of the store; then nothing was changed.
+    pub(crate) async fn set_stop_queue_after(
+        &self,
+        id: &str,
+        stop_queue_after: bool,
+        revision: u64,
+        event: &Event,
+    ) -> Result<bool, Error> {
+        let id = id.to_owned();
+        let rev = i64::try_from(revision).unwrap_or(i64::MAX);
+        let event = event.clone();
+        self.0
+            .write(move |tx| {
+                let sql = format!("SELECT {COLUMNS} FROM core_download WHERE id = ?1");
+                let Some(raw) = tx.query_row(&sql, params![id], Raw::read).optional()? else {
+                    return Ok(false);
+                };
+                let mut snapshot = raw.into_snapshot()?;
+                crate::http::set_stop_queue_after(&mut snapshot.request, stop_queue_after);
+                let json = request_text(&snapshot.request);
+                let changed = tx.execute(
+                    "UPDATE core_download SET request_json = ?1, revision = ?2 WHERE id = ?3",
+                    params![json, rev, id],
+                )?;
+                if changed > 0 {
+                    append(tx, &event)?;
+                }
+                Ok(changed > 0)
             })
             .await
     }
@@ -300,11 +343,13 @@ impl SqliteDownloads {
                 .map(Raw::into_snapshot)
                 .collect::<Result<Vec<_>, _>>()
         };
+        let (limits, paused_queues) = queue_rules(queues);
         Ok(Turns {
             waiting: snapshots(waiting)?,
             places: places.into_iter().collect(),
             running: snapshots(running)?,
-            limits: limits(queues),
+            limits,
+            paused_queues,
         })
     }
 
@@ -508,29 +553,41 @@ fn marks() -> String {
     vec!["?"; 21].join(", ")
 }
 
-fn read_existing(tx: &Tx<'_>, id: &str) -> Result<Option<(String, Option<String>, u64)>, Error> {
-    let row: Option<(String, Option<String>, i64)> = tx
-        .query_row(
-            "SELECT state, group_id, revision FROM core_download WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(row.map(|(state, group, rev)| (state, group, u64::try_from(rev).unwrap_or(0))))
+struct Existing {
+    state: String,
+    group: Option<String>,
+    revision: u64,
+    stop_queue_after: Option<bool>,
 }
 
-fn apply_preserved(
-    snapshot: &mut Snapshot,
-    events: &mut [Event],
-    group: Option<String>,
-    existing_rev: u64,
-) {
-    snapshot.group = group;
-    if snapshot.revision <= existing_rev {
+fn read_existing(tx: &Tx<'_>, id: &str) -> Result<Option<Existing>, Error> {
+    let row: Option<(String, Option<String>, i64, Option<bool>)> = tx
+        .query_row(
+            "SELECT state, group_id, revision, \
+             json_extract(request_json, '$.options.downloads.extras.stop_queue_after') \
+             FROM core_download WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(state, group, rev, stop_queue_after)| Existing {
+        state,
+        group,
+        revision: u64::try_from(rev).unwrap_or(0),
+        stop_queue_after,
+    }))
+}
+
+fn apply_preserved(snapshot: &mut Snapshot, events: &mut [Event], existing: Existing) {
+    snapshot.group = existing.group;
+    if let Some(stop) = existing.stop_queue_after {
+        crate::http::set_stop_queue_after(&mut snapshot.request, stop);
+    }
+    if snapshot.revision <= existing.revision {
         let next = if events.is_empty() {
-            existing_rev
+            existing.revision
         } else {
-            existing_rev.saturating_add(1)
+            existing.revision.saturating_add(1)
         };
         snapshot.revision = next;
         for event in events {
@@ -613,6 +670,19 @@ impl DownloadStore for SqliteDownloads {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_rules_keeps_real_limits_and_collects_paused_queues() {
+        let queues = vec![
+            ("main".into(), 3, Some(2), false),
+            ("night".into(), 5, None, true),
+        ];
+        let (limits, paused) = queue_rules(queues);
+        assert_eq!(limits.queues.get("main"), Some(&3));
+        assert_eq!(limits.queues.get("night"), Some(&5));
+        assert_eq!(limits.per_site.get("main"), Some(&2));
+        assert_eq!(paused, BTreeSet::from(["night".to_owned()]));
+    }
 
     #[test]
     fn a_refused_step_names_the_error_of_the_store() {

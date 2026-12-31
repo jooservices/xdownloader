@@ -57,6 +57,7 @@ pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
 pub use capture::mount as capture;
 pub use categories::mount as categories;
 pub use content::available;
+pub(crate) use convert::{only_stop_queue_after, set_stop_queue_after, stop_queue_after_of};
 pub use groups::mount as groups;
 pub use insight::mount as insight;
 pub use listen::Listen;
