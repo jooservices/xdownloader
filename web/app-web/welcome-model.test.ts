@@ -109,4 +109,5 @@ test("mapSetupError routes code, password and banner errors and shouldSaveRoot a
   expect(shouldSaveRoot("rt_1", "rt_1")).toBe(false);
   expect(shouldSaveRoot("rt_2", "rt_1")).toBe(true);
   expect(shouldSaveRoot("rt_1", undefined)).toBe(true);
+  expect(shouldSaveRoot("rt_1", undefined, false)).toBe(false);
 });

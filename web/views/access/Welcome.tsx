@@ -12,6 +12,7 @@ import {
   useClients,
   useConnection,
   useCreateFirstUser,
+  useModules,
   useRoots,
   useSetting,
   type Client,
@@ -296,7 +297,8 @@ function useWelcomeFlow() {
   const capabilities = useCapabilities();
   const connection = useConnection();
   const roots = writableRoots(useRoots());
-  const defaultRoot = useSetting<string>(CORE, "default_root");
+  const hasCore = useModules().some((module) => module.id === "core");
+  const defaultRoot = useSetting<string>(CORE, "default_root", hasCore);
   const createFirstUser = useCreateFirstUser();
   const add = useAdd();
 
@@ -346,7 +348,7 @@ function useWelcomeFlow() {
   }
 
   async function saveFolder(): Promise<boolean> {
-    if (!shouldSaveRoot(selectedRoot, defaultRoot.value)) {
+    if (!shouldSaveRoot(selectedRoot, defaultRoot.value, defaultRoot.ready)) {
       return true;
     }
     const saved = await defaultRoot.save(selectedRoot);

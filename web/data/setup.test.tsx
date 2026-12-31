@@ -234,4 +234,9 @@ test("needsSetup checks setup.needed capability and respects dismissal", () => {
   expect(needsSetup({ ...base, capabilities: ["setup.needed"] })).toBe(false);
   resetSetupDismissed();
   expect(needsSetup({ ...base, capabilities: ["setup.needed"] })).toBe(true);
+  // Persisted dismissal in sessionStorage survives a page reload within the same session.
+  globalThis.sessionStorage.setItem("xd.setup.dismissed", "1");
+  expect(needsSetup({ ...base, capabilities: ["setup.needed"] })).toBe(false);
+  resetSetupDismissed();
+  expect(needsSetup({ ...base, capabilities: ["setup.needed"] })).toBe(true);
 });

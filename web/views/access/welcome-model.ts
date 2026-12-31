@@ -62,6 +62,6 @@ export function mapSetupError(code: string): Step1Error {
   return { field: "banner", code };
 }
 
-export function shouldSaveRoot(selected: string, current: string | undefined): boolean {
-  return selected !== "" && selected !== current;
+export function shouldSaveRoot(selected: string, current: string | undefined, ready = true): boolean {
+  return ready && selected !== "" && selected !== current;
 }

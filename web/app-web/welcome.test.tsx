@@ -26,6 +26,7 @@ let capabilities: Capabilities;
 let roots: { id: string; path: string; free_bytes: number; total_bytes: number; writable: boolean; default: boolean }[];
 let coreSettings: { default_root: string };
 let coreEtag: string;
+let modules: { id: string; name: string; enabled: boolean; state: string; needs: string[]; failure: null }[];
 let clients: Client[];
 let onSetup: (body: Record<string, unknown>) => Response;
 let onSettingsPatch: (body: Record<string, unknown>) => Response;
@@ -86,7 +87,7 @@ const ROUTES: Record<string, (body: Record<string, unknown>) => Response> = {
   "GET /api/v1/summary": () => replyJson({ bytes_per_sec: 0, counts: { all: 0, running: 0, queued: 0, paused: 0, completed: 0, attention: 0 } }),
   "GET /api/v1/me/preferences": () => replyJson(PREFS),
   "GET /api/v1/saved-filters": () => replyJson([]),
-  "GET /api/v1/modules": () => replyJson([{ id: "core", name: "core", enabled: true, state: "running", needs: [], failure: null }]),
+  "GET /api/v1/modules": () => replyJson(modules),
   "GET /api/v1/downloads": () => replyJson({ items: [], next: null, total: 0 }),
 };
 
@@ -108,6 +109,7 @@ beforeEach(() => {
   ];
   coreSettings = { default_root: "rt_1" };
   coreEtag = '"1"';
+  modules = [{ id: "core", name: "core", enabled: true, state: "running", needs: [], failure: null }];
   clients = [];
   onSetup = () => {
     capabilities = makeCaps({ capabilities: [] });
@@ -473,4 +475,16 @@ test("Step 1 shows folder patch refusal on 422 and 412 conflict", async () => {
   onSettingsPatch = () => replyProblem(412, "revision.old");
   await user.click(screen.getByRole("button", { name: "Tiếp" }));
   expect(await screen.findByRole("alert")).toBeInTheDocument();
+});
+
+test("Step 1 skips core settings read and patch when core module is not present", async () => {
+  const user = userEvent.setup();
+  modules = [];
+  open("/setup");
+  await screen.findByText("Còn trống 1,8 TB");
+
+  await user.type(screen.getByRole("textbox", { name: "Tên của bạn" }), "an");
+  await user.click(screen.getByRole("button", { name: "Tiếp" }));
+  await screen.findByText("Cài extension để bấm tải ở đâu cũng vào app.");
+  expect(seen.some((c) => c.path === "/api/v1/modules/core/settings")).toBe(false);
 });

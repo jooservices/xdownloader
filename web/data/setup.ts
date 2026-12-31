@@ -12,8 +12,13 @@ export type SetupResult =
 
 export const CLIENTS_POLL_MS = 3000;
 
+const DISMISSED_KEY = "xd.setup.dismissed";
 const viaGlobal = (request: Request) => globalThis.fetch(request);
 let setupDismissed = false;
+
+function readDismissed(): boolean {
+  return setupDismissed || globalThis.sessionStorage.getItem(DISMISSED_KEY) === "1";
+}
 
 function failureOf(error: unknown): SetupResult {
   if (error instanceof ProblemError) {
@@ -85,13 +90,15 @@ export function useClients(active: boolean, pollMs = CLIENTS_POLL_MS): Client[] 
 
 /** True while the engine asks for the first user and the user has not chosen "Later" in this session. */
 export function needsSetup(capabilities: Capabilities | undefined): boolean {
-  return capabilities?.capabilities.includes("setup.needed") === true && !setupDismissed;
+  return capabilities?.capabilities.includes("setup.needed") === true && !readDismissed();
 }
 
 export function dismissSetup(): void {
   setupDismissed = true;
+  globalThis.sessionStorage.setItem(DISMISSED_KEY, "1");
 }
 
 export function resetSetupDismissed(): void {
   setupDismissed = false;
+  globalThis.sessionStorage.removeItem(DISMISSED_KEY);
 }
