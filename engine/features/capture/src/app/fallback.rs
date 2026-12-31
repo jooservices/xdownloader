@@ -55,11 +55,10 @@ async fn hold_for_check(
     capture: &Capture,
     download_id: &str,
 ) -> Result<Option<Capture>, StoreError> {
-    // A failed download ignores a hold, so it is started again first.
-    let held = match downloads.set(download_id, Desired::Running, None).await {
-        Ok(()) => downloads.hold(download_id, Failure::new(HUMAN_CHECK)).await,
-        Err(error) => Err(error),
-    };
+    // A failed download ignores a hold, so the core starts it again and holds it in one step.
+    let held = downloads
+        .hold_failed(download_id, Failure::new(HUMAN_CHECK))
+        .await;
     if held.is_err() {
         return Ok(None);
     }

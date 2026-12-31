@@ -288,6 +288,14 @@ pub trait Downloads: Send + Sync {
     ) -> Result<(), ControlError>;
     /// Forbids it for now, also while it runs. A module calls this when its rule changes (battery, metered network, quota, schedule).
     async fn hold(&self, id: &str, reason: Failure) -> Result<(), ControlError>;
+    /// Holds a download that has failed. A failed download ignores `hold`, so the plain way is a
+    /// start and a hold after it; the download may fail again between the two. An implementation
+    /// that can do both in one step should, and should leave a download that has not failed as it
+    /// is. The default does the plain way.
+    async fn hold_failed(&self, id: &str, reason: Failure) -> Result<(), ControlError> {
+        self.set(id, Desired::Running, None).await?;
+        self.hold(id, reason).await
+    }
     /// Takes the reason away when it is still held with this code; then it goes on by the wish of the user.
     async fn clear(&self, id: &str, code: &str) -> Result<(), ControlError>;
     /// Change the link, the choices, the bundle or the place.
