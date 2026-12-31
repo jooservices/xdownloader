@@ -686,6 +686,7 @@ async fn prepared(
 ) -> Result<New, Problem> {
     let mut one = link.clone();
     one.url = url.to_owned();
+    app.adopt_resolution(&mut one);
     if let Some(group) = group {
         one.group = Some(group.to_owned());
     }

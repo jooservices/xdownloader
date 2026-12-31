@@ -48,6 +48,7 @@ use xd_api_kit::{ApiState, ProgressHub, Routes};
 use xd_core::files::Files;
 use xd_core::module::Registry;
 use xd_core::supervisor::Supervisor;
+use xd_feature_capture::app::resolve::Resolutions;
 use xd_platform_os::Os;
 
 use crate::store::SqliteDownloads;
@@ -56,6 +57,9 @@ pub use assets::{assets, complete};
 pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
 pub use capture::looker as capture_looker;
 pub use capture::mount as capture;
+pub use capture::mount_with as capture_with;
+pub use capture::resolutions;
+pub use capture::shared as capture_shared;
 pub use categories::mount as categories;
 pub use content::available;
 pub(crate) use convert::{RequestPatch, request_patch, set_stop_queue_after, stop_queue_after_of};
@@ -107,6 +111,7 @@ pub struct App {
     drafts: Kept<Draft>,
     channels: Channels,
     undo: Kept<operations::Undone>,
+    resolutions: Option<Arc<Resolutions>>,
 }
 
 impl App {
@@ -127,7 +132,40 @@ impl App {
             drafts: Kept::new(DRAFT_LIFE),
             channels: Channels::default(),
             undo: Kept::new(operations::UNDO_LIFE),
+            resolutions: None,
         }
+    }
+
+    /// Connects the page resolutions: a link added with the id of one gets its page and headers.
+    #[must_use]
+    pub fn with_resolutions(mut self, resolutions: Arc<Resolutions>) -> Self {
+        self.resolutions = Some(resolutions);
+        self
+    }
+
+    /// Gives `link` (a download added from a resolution) the page and the headers of the
+    /// resolution; what the client sent itself stays.
+    fn adopt_resolution(&self, link: &mut wire::NewDownload) {
+        let context = link
+            .resolution
+            .as_deref()
+            .and_then(|id| self.resolutions.as_ref()?.context(id));
+        let Some(context) = context else {
+            return;
+        };
+        if link.page_url.is_none() {
+            link.page_url.clone_from(&context.page_url);
+        }
+        let mut headers = link.headers.take().unwrap_or_default();
+        for (name, value) in context.headers_for(&link.url) {
+            if !headers
+                .iter()
+                .any(|own| own.name.eq_ignore_ascii_case(&name))
+            {
+                headers.push(wire::Header { name, value });
+            }
+        }
+        link.headers = Some(headers);
     }
 
     /// Connects the supervisor so probe requests can ask it for duplicate links.

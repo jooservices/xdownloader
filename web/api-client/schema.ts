@@ -2926,6 +2926,7 @@ export interface components {
             /** @enum {string} */
             state: "running" | "done" | "failed";
             title: string | null;
+            page_url: string | null;
             items: components["schemas"]["Found"][];
             failure: components["schemas"]["Failure"] | null;
         };

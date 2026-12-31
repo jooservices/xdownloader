@@ -446,8 +446,14 @@ pub async fn serve(
         hub.clone(),
     )
     .await?;
-    let app = Arc::new(
-        http::App::new(registry.clone(), cx.files, &folder, desk).with_supervisor(supervisor),
+    let (challenges, resolutions) = http::capture_shared(&registry).await;
+    let app = download_app(
+        &registry,
+        cx.files,
+        &folder,
+        desk,
+        supervisor,
+        resolutions.clone(),
     );
     let runner = checksum::after_runner(
         pool.clone(),
@@ -472,10 +478,15 @@ pub async fn serve(
         log: log.clone(),
         clock: Arc::new(daily::system_clock),
     };
-    let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
-    let challenges = http::capture_looker(&registry).await;
-    let features =
-        feature_routes(&pool, &registry, cx.downloads.clone(), module_ids, files).await?;
+    let features = feature_routes(
+        &pool,
+        &registry,
+        cx.downloads.clone(),
+        &ids,
+        files,
+        resolutions,
+    )
+    .await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let after = tokio::spawn(runner.listen(stop.clone()));
     // Subscribe and reconcile waiting captures before starting the scheduler so no early failure
@@ -534,19 +545,39 @@ async fn stop_modules(registry: &RwLock<Registry>, ids: &[&str]) {
     }
 }
 
+/// The shared state of the routes of the downloads, with the page resolutions it reads.
+fn download_app(
+    registry: &Arc<RwLock<Registry>>,
+    files: Arc<dyn xd_core::files::Files>,
+    folder: &Path,
+    desk: http::Desk,
+    supervisor: Arc<xd_core::supervisor::Supervisor>,
+    resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
+) -> Arc<http::App> {
+    let app = http::App::new(registry.clone(), files, folder, desk)
+        .with_supervisor(supervisor)
+        .with_resolutions(resolutions);
+    Arc::new(app)
+}
+
 /// Prepares the feature tables and returns the guarded routes of the mounted features.
 async fn feature_routes(
     pool: &xd_store_kit::Pool,
     registry: &RwLock<Registry>,
     downloads: Arc<dyn Downloads>,
-    module_ids: Vec<String>,
+    ids: &[&str],
     files: Arc<DiskFiles>,
+    resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
 ) -> Result<Vec<xd_api_kit::Routes>, StartError> {
-    let mut routes = http::insight(pool, downloads, module_ids)
-        .await
-        .map_err(StartError::Store)?;
+    let mut routes = http::insight(
+        pool,
+        downloads,
+        ids.iter().map(|id| (*id).to_owned()).collect(),
+    )
+    .await
+    .map_err(StartError::Store)?;
     routes.extend(
-        http::capture(pool, registry)
+        http::capture_with(pool, registry, resolutions)
             .await
             .map_err(StartError::Store)?,
     );
@@ -1008,7 +1039,8 @@ mod tests {
         let downloads: Arc<dyn Downloads> = Arc::new(unready::stubs::NoDownloads);
         let files = disk(&dir.path().join("downloads")).unwrap();
         let registry = RwLock::new(Registry::default());
-        let err = feature_routes(&pool, &registry, downloads, Vec::new(), files)
+        let resolutions = http::resolutions(&registry).await;
+        let err = feature_routes(&pool, &registry, downloads, &[], files, resolutions)
             .await
             .err()
             .expect("newer insight schema");

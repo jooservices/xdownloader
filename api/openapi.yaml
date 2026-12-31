@@ -10465,6 +10465,10 @@ components:
           oneOf:
           - type: string
           - type: 'null'
+        page_url:
+          oneOf:
+          - type: string
+          - type: 'null'
         items:
           type: array
           items:
@@ -10478,6 +10482,7 @@ components:
       - id
       - state
       - title
+      - page_url
       - items
       - failure
     Node:

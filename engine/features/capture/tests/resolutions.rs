@@ -747,3 +747,113 @@ fn test_roles_and_openapi_match_approved_api_file() {
     let approved: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     assert_eq!(compare(&code, &approved), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn test_resolution_shows_page_url_and_never_a_cookie_value_ac2_xdwl_531() {
+    let mut replies = HashMap::new();
+    replies.insert("/page".into(), MockReply::html(r#"<a href="/a.bin">a</a>"#));
+    replies.insert("/a.bin".into(), MockReply::sized(5));
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let page = format!("{}/page", server.url);
+    let started = service.start(vec![Request {
+        link: page.clone(),
+        headers: vec![
+            ("Cookie".into(), "sid=hunter2".into()),
+            ("Authorization".into(), "Bearer topsecret".into()),
+        ],
+        purpose: Purpose::User,
+        ..Request::default()
+    }]);
+    assert_eq!(started.page_url.as_deref(), Some(page.as_str()));
+    let done = wait_finished(&service, &started.id).await;
+    assert_eq!(done.page_url.as_deref(), Some(page.as_str()));
+    let text = serde_json::to_string(&done).unwrap();
+    assert!(
+        !text.contains("hunter2") && !text.contains("topsecret"),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("cookie"), "{text}");
+}
+
+#[tokio::test]
+async fn test_page_url_drops_user_info_and_fragment_xdwl_531() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let started = service.start(vec![Request {
+        link: "http://user:pw@127.0.0.1:1/page?x=1#top".into(),
+        ..Request::default()
+    }]);
+    assert_eq!(
+        started.page_url.as_deref(),
+        Some("http://127.0.0.1:1/page?x=1")
+    );
+}
+
+#[tokio::test]
+async fn test_context_gives_stored_headers_only_to_the_page_origin_xdwl_531() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let started = service.start(vec![Request {
+        link: "http://127.0.0.1:1/page".into(),
+        headers: vec![
+            ("Cookie".into(), "sid=1".into()),
+            ("Authorization".into(), "Bearer t".into()),
+            ("Proxy-Authorization".into(), "Basic x".into()),
+            ("X-Token".into(), "abc".into()),
+        ],
+        ..Request::default()
+    }]);
+    let context = service.context(&started.id).expect("kept");
+    assert_eq!(context.page_url.as_deref(), Some("http://127.0.0.1:1/page"));
+    let page = ("Referer".to_owned(), "http://127.0.0.1:1/page".to_owned());
+    assert_eq!(context.headers_for("http://127.0.0.1:1/f.bin").len(), 5);
+    let token = ("X-Token".to_owned(), "abc".to_owned());
+    let other = context.headers_for("http://127.0.0.1:2/f.bin");
+    assert_eq!(other, vec![token.clone(), page.clone()]);
+    let bad = context.headers_for("not a link");
+    assert_eq!(bad, vec![token, page]);
+    assert!(service.context("res_missing").is_none());
+}
+
+#[tokio::test]
+async fn test_a_finished_resolution_keeps_its_context_xdwl_531() {
+    let mut replies = HashMap::new();
+    replies.insert("/page".into(), MockReply::html(r#"<a href="/a.bin">a</a>"#));
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let started = service.start(vec![Request {
+        link: format!("{}/page", server.url),
+        headers: vec![("Cookie".into(), "sid=1".into())],
+        ..Request::default()
+    }]);
+    wait_finished(&service, &started.id).await;
+    let context = service.context(&started.id).expect("kept");
+    assert_eq!(
+        context.headers_for(&format!("{}/a.bin", server.url)),
+        vec![
+            ("Cookie".to_owned(), "sid=1".to_owned()),
+            ("Referer".to_owned(), format!("{}/page", server.url)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_a_referer_of_the_request_is_not_replaced_and_no_page_means_no_referer_xdwl_531() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let named = service.start(vec![Request {
+        link: "http://127.0.0.1:1/page".into(),
+        headers: vec![("referer".into(), "http://elsewhere.test/".into())],
+        ..Request::default()
+    }]);
+    let kept = service.context(&named.id).unwrap();
+    assert_eq!(
+        kept.headers_for("http://127.0.0.1:1/f.bin"),
+        vec![("referer".to_owned(), "http://elsewhere.test/".to_owned())]
+    );
+    let broken = service.start(vec![Request {
+        link: "no page".into(),
+        ..Request::default()
+    }]);
+    assert_eq!(broken.page_url, None);
+    let none = service.context(&broken.id).unwrap();
+    assert!(none.headers_for("http://127.0.0.1:1/f.bin").is_empty());
+}

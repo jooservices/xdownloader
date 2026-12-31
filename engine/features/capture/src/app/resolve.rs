@@ -202,6 +202,9 @@ pub struct Resolution {
     /// Page title when available.
     #[schema(schema_with = text)]
     pub title: Option<String>,
+    /// The page the files were found on (no user info, no fragment).
+    #[schema(schema_with = text)]
+    pub page_url: Option<String>,
     /// Resolved items.
     pub items: Vec<FoundItem>,
     /// Coded failure when `state` is `failed`.
@@ -561,7 +564,57 @@ fn failure_of(error: SourceError) -> Failure {
     }
 }
 
+/// What a resolution was made with and what a download of its files needs: the page as referrer
+/// and the request headers. The headers are never part of [`Resolution`], so no view shows them.
+#[derive(Clone, Default)]
+pub struct Context {
+    /// The page the files were found on.
+    pub page_url: Option<String>,
+    headers: Vec<(String, String)>,
+}
+
+impl Context {
+    fn of(requests: &[Request]) -> Self {
+        let first = requests.first();
+        Self {
+            page_url: first.and_then(|request| shown(&request.link)),
+            headers: first
+                .map(|request| request.headers.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The headers for a download of `link`: all of them on the origin of the page, and on any
+    /// other origin without `Cookie` and `Authorization` (they stay on the page's site). The page
+    /// is the `Referer`, unless the headers name one.
+    #[must_use]
+    pub fn headers_for(&self, link: &str) -> Vec<(String, String)> {
+        let same = match (self.page_url.as_deref().map(Url::parse), Url::parse(link)) {
+            (Some(Ok(page)), Ok(target)) => page.origin() == target.origin(),
+            _ => false,
+        };
+        let mut headers = head_headers(&self.headers, same);
+        let named = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("referer"));
+        if let (Some(page), false) = (&self.page_url, named) {
+            headers.push(("Referer".to_owned(), page.clone()));
+        }
+        headers
+    }
+}
+
+/// The address as it may be shown: without user info and fragment.
+fn shown(link: &str) -> Option<String> {
+    let mut url = Url::parse(link).ok()?;
+    url.set_fragment(None);
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    Some(url.into())
+}
+
 struct Stored {
+    context: Context,
     resolution: Resolution,
     updated_at: Instant,
 }
@@ -599,10 +652,12 @@ impl Resolutions {
     pub fn start(&self, requests: Vec<Request>) -> Resolution {
         let now = Instant::now();
         let id = new_id();
+        let context = Context::of(&requests);
         let initial = Resolution {
             id: id.clone(),
             state: ResolutionState::Running,
             title: None,
+            page_url: context.page_url.clone(),
             items: Vec::new(),
             failure: None,
         };
@@ -612,6 +667,7 @@ impl Resolutions {
             guard.insert(
                 id.clone(),
                 Stored {
+                    context: context.clone(),
                     resolution: initial.clone(),
                     updated_at: now,
                 },
@@ -622,18 +678,29 @@ impl Resolutions {
         let entries = Arc::clone(&self.entries);
         let (system, arch) = (self.system, self.arch);
         tokio::spawn(async move {
-            let finished =
+            let mut finished =
                 run_requests(&id, &resolvers, lane.as_ref(), requests, system, arch).await;
+            finished.page_url.clone_from(&context.page_url);
             let mut guard = lock(&entries);
             guard.insert(
                 id,
                 Stored {
+                    context,
                     resolution: finished,
                     updated_at: Instant::now(),
                 },
             );
         });
         initial
+    }
+
+    /// What downloads of the files of resolution `id` need (page and headers), `None` when it is
+    /// missing or expired.
+    #[must_use]
+    pub fn context(&self, id: &str) -> Option<Context> {
+        let mut guard = lock(&self.entries);
+        prune(&mut guard, Instant::now());
+        guard.get(id).map(|stored| stored.context.clone())
     }
 
     /// Looks up a resolution by id, returning `None` if missing or expired.
@@ -680,6 +747,7 @@ async fn run_requests(
         id: id.to_owned(),
         state: ResolutionState::Done,
         title,
+        page_url: None,
         items,
         failure: None,
     }
@@ -713,6 +781,7 @@ fn failed(id: &str, failure: Failure) -> Resolution {
         id: id.to_owned(),
         state: ResolutionState::Failed,
         title: None,
+        page_url: None,
         items: Vec::new(),
         failure: Some(failure.into()),
     }

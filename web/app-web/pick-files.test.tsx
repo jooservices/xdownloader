@@ -17,6 +17,8 @@ const views = routes.flatMap((route) => route.children ?? [route]);
 vi.mock("../data/events.ts", () => ({ getClient: () => ({ start: () => () => undefined, retry: () => undefined }), subscribe: () => () => undefined }));
 stubRequest();
 
+const PAGE = "https://download.blender.org/release/";
+
 const ITEMS = [
   ["blender-5.0.1-windows-x64.msi", 378_000_000, { fits: true }],
   ["blender-5.0.1-windows-x64.zip", 412_000_000, {}],
@@ -30,6 +32,7 @@ function resolution(overrides: Partial<Resolution> = {}): Resolution {
     id: "res_1",
     state: "done",
     title: "download.blender.org",
+    page_url: PAGE,
     items: ITEMS.map(([name, size, extra]) => ({
       name,
       link: `https://download.blender.org/release/${name}`,
@@ -127,6 +130,7 @@ test("AC2 *.zip shows and selects only the matching item, then sends one add lin
     links: [{
       url: "https://download.blender.org/release/blender-5.0.1-windows-x64.zip",
       resolution: "res_1",
+      page_url: PAGE,
       target: { root: "root_1", folder: "", name: "blender-5.0.1-windows-x64.zip" },
     }],
   }]);
@@ -264,9 +268,21 @@ test("without a writable root the selected link is added without a target", asyn
   await user.click(screen.getByRole("button", { name: "Tải file đã chọn" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
   expect(engine.operations).toEqual([{ action: "add", links: [
-    { url: "https://download.blender.org/release/blender-5.0.1-windows-x64.msi", resolution: "res_1" },
-    { url: "https://download.blender.org/release/blender-5.0.1.sha256", resolution: "res_1" },
+    { url: "https://download.blender.org/release/blender-5.0.1-windows-x64.msi", resolution: "res_1", page_url: PAGE },
+    { url: "https://download.blender.org/release/blender-5.0.1.sha256", resolution: "res_1", page_url: PAGE },
   ] }]);
+});
+
+test("a resolution without a page sends its links without page_url", async () => {
+  const user = userEvent.setup();
+  engine.resolutions.set("res_1", resolution({ page_url: null }));
+  const router = await ready();
+  await user.click(screen.getByRole("button", { name: "Tải file đã chọn" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+  expect(engine.operations[0]?.links).toEqual([
+    { url: "https://download.blender.org/release/blender-5.0.1-windows-x64.msi", resolution: "res_1", target: { root: "root_1", folder: "", name: "blender-5.0.1-windows-x64.msi" } },
+    { url: "https://download.blender.org/release/blender-5.0.1.sha256", resolution: "res_1", target: { root: "root_1", folder: "", name: "blender-5.0.1.sha256" } },
+  ]);
 });
 
 test("English names and file sizes handle null, decimal, large, and byte values", async () => {

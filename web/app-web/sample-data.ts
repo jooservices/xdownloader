@@ -58,6 +58,7 @@ const sampleResolution: Resolution = {
   id: "res_sample",
   state: "done",
   title: "download.blender.org",
+  page_url: "https://download.blender.org/release/",
   items: [
     found("blender-5.0.1-windows-x64.msi", 378_000_000, { fits: true }),
     found("blender-5.0.1-windows-x64.zip", 412_000_000),
