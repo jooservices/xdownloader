@@ -453,6 +453,23 @@ describe("handoff integration and edge cases", () => {
     expect(getRefusedHost.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
+  it("shows cookie help after a refused capture when cookie permission is missing", async () => {
+    createSessionMock();
+    const host = createFakeHost({
+      helloEngine: "0.1.0",
+      onPost: () => ({
+        status: 201,
+        body: { id: "cap_auth", state: "refused", download_id: null, reason: "source.refused" } satisfies Capture,
+      }),
+    });
+    const fake = createFakeBrowser({ connectHost: host.connectHost });
+    const help = vi.fn();
+
+    expect(await handle(downloadItem({ id: 62 }), fake.browser, help)).toBe("returned");
+    expect(fake.downloads.resume).toHaveBeenCalledWith(62);
+    expect(help).toHaveBeenCalledOnce();
+  });
+
   it("handles GET errors by sending DELETE, confirming on 409 capture.confirmed and returning on 404/other errors", async () => {
     createSessionMock();
     const confirmedHost = createFakeHost({

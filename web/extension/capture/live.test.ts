@@ -185,6 +185,28 @@ describe("notice wiring", () => {
     box.release();
   });
 
+  it("routes cookie permission help to the page that started the download", async () => {
+    const box = rig(memory());
+    const page = new Port("caught", { tab: { id: 4 } });
+    box.hub.connect(page);
+    await page.receive({ type: "ready", href: item.referrer });
+
+    await box.live.cookieHelp(item);
+
+    expect(page.sent).toContainEqual({ type: "cookie-help" });
+    page.disconnect();
+    box.release();
+  });
+
+  it("does nothing when cookie help has no connected page", async () => {
+    const box = rig(memory());
+    await box.live.cookieHelp(item);
+    await box.live.cookieHelp({ ...item, referrer: undefined });
+    box.setActive(async () => []);
+    await box.live.cookieHelp({ ...item, referrer: "" });
+    box.release();
+  });
+
   it("does not count or offer a download the user sent back to the browser", async () => {
     const area = memory({ [SKIP_KEY]: ["https://files.example/a.zip"] });
     const box = rig(area);

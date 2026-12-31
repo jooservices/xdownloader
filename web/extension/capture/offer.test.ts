@@ -74,6 +74,32 @@ describe("AC1 one click is one capture", () => {
     ]);
   });
 
+  it("passes browser request context headers to the capture", async () => {
+    const call = vi.fn(async () => made);
+    const headers = [
+      { name: "Cookie", value: "sid=secret" },
+      { name: "Referer", value: "https://a.test/page" },
+    ];
+    await offerDownload(tools(call as unknown as OfferTools["call"]), started, async () => headers);
+    expect(call.mock.calls[0]?.[2]).toMatchObject({ headers });
+  });
+
+  it("reads request context only after the browser download is held", async () => {
+    const order: string[] = [];
+    const readHeaders = vi.fn(async () => {
+      order.push("headers");
+      return [{ name: "Cookie", value: "sid=secret" }];
+    });
+    const held = tools(async () => made);
+    held.pause.mockImplementation(async () => {
+      order.push("pause");
+    });
+
+    await offerDownload(held, started, readHeaders);
+
+    expect(order).toEqual(["pause", "headers"]);
+  });
+
   it("sends nulls and empty words for what the browser does not know", async () => {
     const call = vi.fn(async () => made);
     for (const extra of [{}, { fileSize: 0, filename: "", referrer: "" }, { filename: "dir\\" }]) {
@@ -112,9 +138,11 @@ describe("AC2 the browser keeps its download when the engine cannot help", () =>
   it("leaves a download that cannot be paused to the browser and asks nothing", async () => {
     const call = vi.fn();
     const done = tools(call as unknown as OfferTools["call"]);
+    const readHeaders = vi.fn(async () => [{ name: "Cookie", value: "sid=secret" }]);
     done.pause.mockRejectedValue(new Error("finished"));
-    expect(await offerDownload(done, started)).toBeNull();
+    expect(await offerDownload(done, started, readHeaders)).toBeNull();
     expect(call).not.toHaveBeenCalled();
+    expect(readHeaders).not.toHaveBeenCalled();
     expect(done.resume).not.toHaveBeenCalled();
   });
 });

@@ -120,6 +120,14 @@ pub(super) fn extras_of(request: &Request) -> Extras {
     extras
 }
 
+fn visible_extras_of(request: &Request) -> Extras {
+    let mut extras = extras_of(request);
+    extras
+        .headers
+        .retain(|header| !header.name.eq_ignore_ascii_case("cookie"));
+    extras
+}
+
 /// Puts extras into the request: headers and credential are the request's own, the rest is kept in the options.
 fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), Problem> {
     request.headers = pairs(&extras.headers)?;
@@ -332,7 +340,7 @@ pub(super) fn download(s: &Snapshot) -> Download {
         size: s.size,
         plan: wire_plan(&s.plan),
         failure: s.failure.as_ref().map(wire_failure),
-        extras: extras_of(&s.request),
+        extras: visible_extras_of(&s.request),
         resumable: false,
         verified: "unchecked",
         scan: "none",

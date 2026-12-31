@@ -466,6 +466,23 @@ async fn a_download_goes_from_queued_to_completed_with_a_revision_and_an_event_f
 }
 
 #[tokio::test]
+async fn a_completed_download_forgets_its_request_headers() {
+    let rig = rig();
+    let mut item = download("dl_a", State::Queued, "plain");
+    item.request.headers = vec![
+        ("Cookie".into(), "session-secret".into()),
+        ("User-Agent".into(), "Browser/1".into()),
+    ];
+    rig.supervisor.adopt(item, None).await;
+    rig.reaches("dl_a", State::Completed).await;
+
+    assert_eq!(
+        rig.store.last().request.headers,
+        [("User-Agent".into(), "Browser/1".into())]
+    );
+}
+
+#[tokio::test]
 async fn a_signal_of_an_older_attempt_is_dropped() {
     let rig = rig();
     rig.adopt("dl_a", State::Queued, "two-workers").await;
