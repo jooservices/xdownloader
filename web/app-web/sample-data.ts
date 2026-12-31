@@ -1,4 +1,4 @@
-import { ACCENTS, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution } from "@xdownloader/data";
+import { ACCENTS, type Category, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution, type Root } from "@xdownloader/data";
 
 type State = "running" | "queued" | "paused" | "done" | "failed" | "held";
 type Problem = "link_expired" | "refused" | "disk_full";
@@ -8,6 +8,10 @@ type Row = [string, string, string, Download["kind"], number, State, number, num
 const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 const ROOT_ID = "root-sample";
+const VIDEO_ROOT = "root_video";
+const MAIN_ROOT = "root_main";
+const PROGRAM_ROOT = "root_program";
+const LECTURE_ROOT = "root_lecture";
 const QUEUE_IDS: Record<QueueName, string> = { "Chính": "main", "Ban đêm": "night" };
 const rows: Row[] = [
   ["ubuntu-24.04.3-desktop-amd64.iso", "releases.ubuntu.com", "Phần mềm", "program", 5.9 * GB, "running", 0.62, 41.8, 3, "Chính"],
@@ -25,6 +29,21 @@ const rows: Row[] = [
   ["node-v24.11.0-x64.msi", "nodejs.org", "Phần mềm", "program", 31 * MB, "done", 1, 0, 1, "Chính"],
   ["Tears of Steel 1080p.mkv", "media.xiph.org", "Video", "video", 738 * MB, "done", 1, 0, 2, "Chính"],
   ["bao-cao-thuong-nien-2025.pdf", "intranet.congty.vn", "Tài liệu", "document", 8.7 * MB, "failed", 0, 0, 1, "Chính", "refused"],
+];
+
+const sampleCategories: Category[] = [
+  { id: "cat_video", name: "Video", extensions: ["mp4", "mkv", "webm"], sites: [], root: VIDEO_ROOT, pattern: "{loại}/{năm}-{tháng}", position: 0 },
+  { id: "cat_music", name: "Nhạc", extensions: ["mp3", "flac", "m4a"], sites: [], root: MAIN_ROOT, pattern: "Nhac", position: 1 },
+  { id: "cat_programs", name: "Phần mềm", extensions: ["exe", "msi", "dmg", "iso"], sites: [], root: PROGRAM_ROOT, pattern: "Phan mem", position: 2 },
+  { id: "cat_lectures", name: "Bài giảng", extensions: [], sites: ["lms.hust.edu.vn"], root: LECTURE_ROOT, pattern: "Hoc", position: 3 },
+];
+
+const sampleRoots: Root[] = [
+  { id: ROOT_ID, path: "/downloads", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: true },
+  { id: VIDEO_ROOT, path: "/volume1/Tai ve", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
+  { id: MAIN_ROOT, path: "/volume1", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
+  { id: PROGRAM_ROOT, path: "/volume1/Tai ve", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
+  { id: LECTURE_ROOT, path: "/volume1", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
 ];
 
 function found(name: string, size: number, extra: Partial<Resolution["items"][number]> = {}): Resolution["items"][number] {
@@ -174,7 +193,7 @@ const preferences: Preferences = {
 
 const settings: Record<string, Record<string, unknown>> = {
   core: { connections_per_file: null, bytes_per_sec: null, speed_presets: [1_000_000, 5_000_000, null], tries: 10, longest_pause_seconds: 30, replace_slow: true, slow_file_yields: true, check_joint: true, default_root: ROOT_ID, on_existing: "ask", keep_server_date: true, partial_suffix: ".dang-tai", http2: true, http3: false, browser_like: true },
-  library: { checksum: true, scan: "off", signature: true, extract: false },
+  library: { checksum: true, scan: "off", signature: true, extract: false, remove_after_days: 30 },
   torrent: { open_port: true },
 };
 
@@ -250,11 +269,12 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/me/preferences": () => json(preferences),
   "/api/v1/modules": () => json(sampleModules()),
   "/api/v1/queues": () => json(sampleQueues()),
-  "/api/v1/storage/roots": () => json([{ id: ROOT_ID, path: "/downloads", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: true }]),
+  "/api/v1/storage/roots": () => json(sampleRoots),
   "/api/v1/lanes": () => json([]),
   "/api/v1/credentials": () => json([]),
   "/api/v1/clients": () => json([{ id: "cl_chrome", name: "Chrome", kind: "extension", role: "member", scope: "add_only", created_at: "2026-12-22T20:00:00Z", last_used_at: "2026-12-22T20:30:00Z" }]),
-  "/api/v1/tags": () => json([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]),
+  "/api/v1/categories": () => json(sampleCategories),
+  "/api/v1/tags": () => json([{ name: "Linux", count: 3 }, { name: "3D", count: 2 }, { name: "Gia đình", count: 1 }]),
   "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
   "/api/v1/resolutions/res_sample": () => json(sampleResolution),
 };
