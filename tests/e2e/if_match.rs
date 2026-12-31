@@ -14,7 +14,7 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 
 struct Engine {
@@ -37,10 +37,9 @@ impl Engine {
         let home = tempfile::tempdir().expect("a home folder");
         let user = home.path().join("user");
         std::fs::create_dir_all(user.join("Downloads")).expect("a download folder");
-        let chosen = free_port().await.to_string();
         let mut command = Command::new(engine_program());
         command
-            .args(["--no-browser", "--port", &chosen, "--home"])
+            .args(["--no-browser", "--listen", "127.0.0.1:0", "--home"])
             .arg(home.path())
             .env("XDOWNLOADER_HOME", home.path())
             .env("HOME", &user)
@@ -149,7 +148,7 @@ async fn ready(home: &Path, pid: u32, child: &mut Child) -> (u16, String) {
         if json["pid"] == pid && !key.trim().is_empty() {
             let port =
                 u16::try_from(json["port"].as_u64().expect("a port")).expect("a port that fits");
-            if engine_ready(port).await {
+            if port > 0 && engine_ready(port).await {
                 return (port, key.trim().to_owned());
             }
         }
@@ -211,11 +210,6 @@ fn engine_program() -> PathBuf {
     });
     assert!(path.exists(), "the engine program is missing: {path:?}");
     path
-}
-
-async fn free_port() -> u16 {
-    let socket = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
-    socket.local_addr().expect("its address").port()
 }
 
 fn revision_of(download: &Value) -> String {

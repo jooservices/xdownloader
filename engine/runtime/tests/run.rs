@@ -1,4 +1,6 @@
 //! The engine started and stopped in the process of the test.
+use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,24 +21,22 @@ fn options(home: &Path, port: u16) -> Options {
     }
 }
 
-async fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+fn local(home: &Path) -> Options {
+    Options {
+        home: home.to_path_buf(),
+        port: 0,
+        open_browser: false,
+        web_dir: None,
+        listen: Some(Listen {
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            allow_remote: false,
+        }),
+    }
 }
 
 fn stop() -> (watch::Sender<bool>, Stop) {
     let (tx, rx) = watch::channel(false);
     (tx, Stop(rx))
-}
-
-async fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    for _ in 0..500 {
-        if ready() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("timeout: {what}");
 }
 
 /// One request on its own connection, with exactly these header lines; the whole answer as text.
@@ -74,14 +74,12 @@ async fn failure(home: &Path, port: u16) -> StartError {
 #[tokio::test]
 async fn it_runs_writes_engine_json_and_stops_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port().await;
-    let (tx, stop) = stop();
-    let mut opened = options(dir.path(), port);
+    let mut opened = local(dir.path());
     opened.open_browser = true;
-    let engine = tokio::spawn(run(opened, stop));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    let (port, tx, engine) = running(opened).await;
     let file = EngineFile::read(dir.path()).unwrap();
     assert_eq!((file.port, file.pid), (port, std::process::id()));
+    assert_ne!(port, 0);
     assert!(get(port, "/nothing").await.starts_with("HTTP/1.1 401"));
     let unknown = get_with_key(dir.path(), port, "/nothing").await;
     assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
@@ -119,11 +117,8 @@ async fn it_runs_writes_engine_json_and_stops_cleanly() {
 #[tokio::test]
 async fn a_second_engine_is_refused_with_the_port_of_the_first() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port().await;
-    let (tx, stop) = stop();
-    let first = tokio::spawn(run(options(dir.path(), port), stop));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
-    match failure(dir.path(), port).await {
+    let (port, tx, first) = running(local(dir.path())).await;
+    match run(local(dir.path()), stop().1).await.unwrap_err() {
         StartError::AlreadyRunning { port: seen } => assert_eq!(seen, port),
         other => panic!("{other}"),
     }
@@ -156,10 +151,7 @@ async fn a_taken_port_is_reported() {
 async fn a_stale_engine_json_is_replaced() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("engine.json"), "{").unwrap();
-    let port = free_port().await;
-    let (tx, stop) = stop();
-    let engine = tokio::spawn(run(options(dir.path(), port), stop));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    let (_port, tx, engine) = running(local(dir.path())).await;
     tx.send(true).unwrap();
     engine.await.unwrap().unwrap();
 }
@@ -174,7 +166,7 @@ async fn things_that_cannot_be_made_are_start_errors() {
         } else {
             std::fs::create_dir(&place).unwrap();
         }
-        let error = failure(dir.path(), free_port().await).await;
+        let error = run(local(dir.path()), stop().1).await.unwrap_err();
         assert!(matches!(error, StartError::Key(_)), "{blocker}: {error}");
     }
 }
@@ -196,7 +188,7 @@ async fn a_database_that_cannot_be_opened_is_a_start_error() {
     // A file that is no database is served as `engine.not_ready` (see tests/backups.rs).
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("engine.db")).unwrap();
-    let error = failure(dir.path(), free_port().await).await;
+    let error = run(local(dir.path()), stop().1).await.unwrap_err();
     assert!(matches!(error, StartError::Store(_)), "{error}");
     assert_eq!(error.exit_code(), 1);
 }
@@ -211,10 +203,7 @@ async fn a_lock_file_that_cannot_be_opened_is_a_start_error() {
 #[tokio::test]
 async fn the_downloads_api_answers_over_the_real_port() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port().await;
-    let (tx, stop) = stop();
-    let engine = tokio::spawn(run(options(dir.path(), port), stop));
-    until("engine.json", || EngineFile::read(dir.path()).is_some()).await;
+    let (port, tx, engine) = running(local(dir.path())).await;
     let missing = get_with_key(dir.path(), port, "/api/v1/downloads/dl_none").await;
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
     assert!(missing.contains("download.missing"), "{missing}");
@@ -242,27 +231,37 @@ fn built(dir: &Path) -> std::path::PathBuf {
     web
 }
 
-/// An engine that runs with these options until the returned sender fires.
+/// An engine that runs with these options until the returned sender fires; returns its real port.
 async fn running(
     options: Options,
 ) -> (
+    u16,
     watch::Sender<bool>,
     tokio::task::JoinHandle<Result<(), StartError>>,
 ) {
     let home = options.home.clone();
     let (tx, stop) = stop();
-    let engine = tokio::spawn(run(options, stop));
-    until("engine.json", || EngineFile::read(&home).is_some()).await;
-    (tx, engine)
+    let mut engine = tokio::spawn(run(options, stop));
+    let port = loop {
+        if let Some(file) = EngineFile::read(&home)
+            && file.port > 0
+        {
+            break file.port;
+        }
+        tokio::select! {
+            result = &mut engine => panic!("the engine ended before readiness: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+    };
+    (port, tx, engine)
 }
 
 #[tokio::test]
 async fn the_web_ui_is_served_at_the_root_and_the_api_keeps_its_guard() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port().await;
-    let mut options = options(dir.path(), port);
+    let mut options = local(dir.path());
     options.web_dir = Some(built(dir.path()));
-    let (tx, engine) = running(options).await;
+    let (port, tx, engine) = running(options).await;
     let page = get(port, "/").await;
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(page.contains("<html>page</html>"), "{page}");
@@ -308,8 +307,7 @@ async fn the_web_ui_is_served_at_the_root_and_the_api_keeps_its_guard() {
 #[tokio::test]
 async fn without_a_web_dir_the_engine_has_no_page() {
     let dir = tempfile::tempdir().unwrap();
-    let port = free_port().await;
-    let (tx, engine) = running(options(dir.path(), port)).await;
+    let (port, tx, engine) = running(local(dir.path())).await;
     let root = get_with_key(dir.path(), port, "/").await;
     assert!(root.starts_with("HTTP/1.1 404"), "{root}");
     tx.send(true).unwrap();
@@ -319,7 +317,7 @@ async fn without_a_web_dir_the_engine_has_no_page() {
 #[tokio::test]
 async fn a_folder_without_the_page_is_a_start_error() {
     let dir = tempfile::tempdir().unwrap();
-    let mut options = options(dir.path(), free_port().await);
+    let mut options = local(dir.path());
     options.web_dir = Some(dir.path().join("missing"));
     let error = run(options, stop().1).await.unwrap_err();
     assert!(matches!(&error, StartError::WebDir(_)), "{error}");
@@ -358,8 +356,7 @@ async fn an_address_for_other_devices_needs_the_flag_of_the_owner() {
 #[tokio::test]
 async fn a_named_loopback_address_is_opened_and_stays_local() {
     let dir = tempfile::tempdir().unwrap();
-    let (tx, engine) = running(listening(dir.path(), "127.0.0.1:0", false)).await;
-    let port = EngineFile::read(dir.path()).unwrap().port;
+    let (port, tx, engine) = running(listening(dir.path(), "127.0.0.1:0", false)).await;
     assert_ne!(port, 0);
     assert!(get(port, "/").await.starts_with("HTTP/1.1 200"));
     let named = ["Host: 192.168.1.5", &bearer(dir.path())];
@@ -372,8 +369,7 @@ async fn a_named_loopback_address_is_opened_and_stays_local() {
 #[tokio::test]
 async fn an_address_that_the_owner_opened_still_needs_the_key() {
     let dir = tempfile::tempdir().unwrap();
-    let (tx, engine) = running(listening(dir.path(), "0.0.0.0:0", true)).await;
-    let port = EngineFile::read(dir.path()).unwrap().port;
+    let (port, tx, engine) = running(listening(dir.path(), "0.0.0.0:0", true)).await;
     let host = format!("Host: 192.168.1.5:{port}");
     let roots = "/api/v1/storage/roots";
     let page = request(port, "/", &[&host]).await;
@@ -398,4 +394,30 @@ async fn an_address_that_the_owner_opened_still_needs_the_key() {
     );
     tx.send(true).unwrap();
     engine.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn test_ac1_parallel_engines_bind_port_zero_without_port_taken() {
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        tasks.spawn(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (port, tx, engine) = running(local(dir.path())).await;
+            let health = get(port, "/api/v1/health").await;
+            assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+            (dir, port, tx, engine)
+        });
+    }
+    let mut started = Vec::new();
+    let mut ports = HashSet::new();
+    while let Some(joined) = tasks.join_next().await {
+        let (dir, port, tx, engine) = joined.unwrap();
+        assert!(ports.insert(port), "duplicate port {port}");
+        started.push((dir, tx, engine));
+    }
+    assert_eq!(ports.len(), 16);
+    for (_dir, tx, engine) in started {
+        tx.send(true).unwrap();
+        engine.await.unwrap().unwrap();
+    }
 }

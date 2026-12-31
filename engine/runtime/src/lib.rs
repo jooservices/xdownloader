@@ -793,10 +793,13 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let options = Options {
             home: dir.path().to_path_buf(),
-            port: 17489,
+            port: 0,
             open_browser: false,
             web_dir: None,
-            listen: None,
+            listen: Some(http::Listen {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                allow_remote: false,
+            }),
         };
         let all: Vec<Arc<dyn Module>> = vec![Arc::new(Probe(&STEPS))];
         let computer = Computer {
@@ -864,26 +867,34 @@ mod tests {
     impl Running {
         async fn start(open_browser: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = free.local_addr().unwrap().port();
-            drop(free);
             let os = Arc::new(FakeOs::default());
             let (stop, rx) = watch::channel(false);
             let options = Options {
                 home: dir.path().to_path_buf(),
-                port,
+                port: 0,
                 open_browser,
                 web_dir: None,
-                listen: None,
+                listen: Some(http::Listen {
+                    address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    allow_remote: false,
+                }),
             };
             let computer = Computer {
                 os: os.clone(),
                 folder: dir.path().join("downloads"),
             };
-            let engine = tokio::spawn(serve(options, Stop(rx), vec![], computer));
-            while EngineFile::read(dir.path()).is_none() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            let mut engine = tokio::spawn(serve(options, Stop(rx), vec![], computer));
+            let port = loop {
+                if let Some(file) = EngineFile::read(dir.path())
+                    && file.port > 0
+                {
+                    break file.port;
+                }
+                tokio::select! {
+                    result = &mut engine => panic!("the engine ended before readiness: {result:?}"),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+                }
+            };
             Self {
                 dir,
                 port,
@@ -1066,10 +1077,13 @@ mod tests {
         let (_stop, rx) = watch::channel(false);
         let options = Options {
             home: home.path().to_path_buf(),
-            port: 17489,
+            port: 0,
             open_browser: false,
             web_dir: None,
-            listen: None,
+            listen: Some(http::Listen {
+                address: SocketAddr::from(([127, 0, 0, 1], 0)),
+                allow_remote: false,
+            }),
         };
         let computer = Computer {
             os: Arc::new(FakeOs::default()),

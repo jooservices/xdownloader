@@ -251,29 +251,35 @@ impl HttpEngine {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
         let (stop, rx) = watch::channel(false);
         let options = Options {
             home: home.clone(),
-            port,
+            port: 0,
             open_browser: false,
             web_dir: None,
-            listen: None,
+            listen: Some(xd_runtime::http::Listen {
+                address: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                allow_remote: false,
+            }),
         };
         let computer = Computer {
             os: Arc::new(FakeOs::default()),
             folder: dir.path().join("downloads"),
         };
         let all: Vec<Arc<dyn Module>> = vec![Arc::new(HttpPack)];
-        let task = tokio::spawn(serve(options, Stop(rx), all, computer));
-        for _ in 0..500 {
-            if std::fs::read_to_string(home.join("engine.json")).is_ok_and(|t| t.contains("pid")) {
-                break;
+        let mut task = tokio::spawn(serve(options, Stop(rx), all, computer));
+        let port = loop {
+            if let Some(file) = xd_runtime::EngineFile::read(&home)
+                && file.pid == std::process::id()
+                && file.port > 0
+            {
+                break file.port;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+            tokio::select! {
+                result = &mut task => panic!("the engine ended before readiness: {result:?}"),
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        };
         let key = std::fs::read_to_string(home.join("engine.key")).unwrap();
         let engine = Self {
             dir,
