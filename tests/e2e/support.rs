@@ -84,11 +84,6 @@ pub fn engine_program() -> PathBuf {
     build_program("xdownloader", "xdownloader")
 }
 
-async fn free_port() -> u16 {
-    let socket = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
-    socket.local_addr().expect("its address").port()
-}
-
 impl World {
     /// A server with the file `/a.bin` of 200,000,000 bytes.
     pub async fn new() -> Self {
@@ -142,12 +137,11 @@ impl World {
             .env("XDG_DOWNLOAD_DIR", self.downloads());
     }
 
-    /// Starts the engine on a free port and returns when `/health` reports ready.
+    /// Starts the engine on port 0 and returns when `/health` reports ready.
     pub async fn start_engine(&mut self) {
-        let port = free_port().await.to_string();
         let mut command = StdCommand::new(engine_program());
         command
-            .args(["--no-browser", "--port", &port, "--home"])
+            .args(["--no-browser", "--listen", "127.0.0.1:0", "--home"])
             .arg(self.home())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -260,6 +254,9 @@ async fn engine_ready(port: u64) -> bool {
     let Ok(port) = u16::try_from(port) else {
         return false;
     };
+    if port == 0 {
+        return false;
+    }
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
         return false;
     };

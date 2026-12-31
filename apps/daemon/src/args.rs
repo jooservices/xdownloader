@@ -122,6 +122,9 @@ mod tests {
         let local = parse(&words(&["--listen", "[::1]:17500"])).unwrap();
         assert_eq!(local.listen, Some("[::1]:17500".parse().unwrap()));
         assert!(!local.allow_remote);
+        let ephemeral = parse(&words(&["--listen", "127.0.0.1:0"])).unwrap();
+        assert_eq!(ephemeral.listen, Some("127.0.0.1:0".parse().unwrap()));
+        assert!(!ephemeral.allow_remote);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The engine program: started with a home folder of its own, asked through its API, killed.
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -37,12 +37,6 @@ impl Drop for Engine {
     }
 }
 
-/// A free port of 127.0.0.1.
-fn free_port() -> Result<u16, String> {
-    let socket = TcpListener::bind(("127.0.0.1", 0)).map_err(failed("no free port"))?;
-    Ok(socket.local_addr().map_err(failed("no free port"))?.port())
-}
-
 fn output(log: &Path) -> Result<File, String> {
     OpenOptions::new()
         .create(true)
@@ -52,12 +46,11 @@ fn output(log: &Path) -> Result<File, String> {
 }
 
 fn spawn(setup: &Setup) -> Result<Child, String> {
-    let address = format!("127.0.0.1:{}", free_port()?);
     let downloads = setup.user.join("Downloads");
     let log = output(&setup.log)?;
     let err = log.try_clone().map_err(failed("cannot write the log"))?;
     Command::new(&setup.program)
-        .args(["--no-browser", "--listen", &address, "--home"])
+        .args(["--no-browser", "--listen", "127.0.0.1:0", "--home"])
         .arg(&setup.home)
         .env("XDOWNLOADER_HOME", &setup.home)
         .env("HOME", &setup.user)
@@ -75,7 +68,9 @@ fn port_of(home: &Path, pid: u32) -> Option<u16> {
     let text = std::fs::read_to_string(home.join("engine.json")).ok()?;
     let file: Value = serde_json::from_str(&text).ok()?;
     let same = file["pid"].as_u64() == Some(u64::from(pid));
-    u16::try_from(file["port"].as_u64()?).ok().filter(|_| same)
+    u16::try_from(file["port"].as_u64()?)
+        .ok()
+        .filter(|&port| same && port > 0)
 }
 
 /// The port and the key once the engine has written `engine.json`; `None` while it has not.

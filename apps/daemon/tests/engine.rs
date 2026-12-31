@@ -1,20 +1,12 @@
 //! The program as a user starts it.
 mod support;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use support::ChildGuard;
-
-fn port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn command(home: &Path, extra: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_xdownloader"));
@@ -45,21 +37,32 @@ fn ready(port: u16) -> bool {
         && answer.contains("\"status\":\"ready\"")
 }
 
-fn start(home: &Path, port: u16) -> ChildGuard {
-    let child = command(home, &["--no-browser", "--port", &port.to_string()])
-        .spawn()
-        .unwrap();
-    let mut child = ChildGuard::new(child);
+fn wait_ready(home: &Path, child: &mut ChildGuard) -> u16 {
     let mine = u64::from(child.id());
     loop {
-        if engine_file(home).is_some_and(|file| file["pid"] == mine) && ready(port) {
-            return child;
+        if let Some(port) = engine_file(home)
+            .filter(|file| file["pid"] == mine)
+            .and_then(|file| file["port"].as_u64())
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|&port| port > 0)
+            && ready(port)
+        {
+            return port;
         }
         if let Some(status) = child.try_wait().unwrap() {
             panic!("the engine ended before readiness: {status}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn start(home: &Path) -> (ChildGuard, u16) {
+    let child = command(home, &["--no-browser", "--listen", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard::new(child);
+    let port = wait_ready(home, &mut child);
+    (child, port)
 }
 
 fn text(output: &Output) -> String {
@@ -93,8 +96,7 @@ fn stop(child: &mut ChildGuard, _signal: &str) -> Duration {
 #[test]
 fn a_second_engine_ends_with_three_and_prints_the_port() {
     let home = tempfile::tempdir().unwrap();
-    let port = port();
-    let mut first = start(home.path(), port);
+    let (mut first, port) = start(home.path());
     let second = command(home.path(), &["--no-browser"]).output().unwrap();
     assert_eq!(second.status.code(), Some(3));
     assert!(
@@ -108,8 +110,7 @@ fn a_second_engine_ends_with_three_and_prints_the_port() {
 #[test]
 fn a_second_engine_with_a_browser_ends_with_zero_and_names_the_address() {
     let home = tempfile::tempdir().unwrap();
-    let port = port();
-    let mut first = start(home.path(), port);
+    let (mut first, port) = start(home.path());
     let second = command(home.path(), &[]).output().unwrap();
     assert_eq!(second.status.code(), Some(0));
     assert!(text(&second).contains(&format!("http://127.0.0.1:{port}/")));
@@ -120,7 +121,7 @@ fn a_second_engine_with_a_browser_ends_with_zero_and_names_the_address() {
 fn a_stop_signal_ends_it_within_five_seconds_and_removes_engine_json() {
     for signal in ["-TERM", "-INT"] {
         let home = tempfile::tempdir().unwrap();
-        let mut engine = start(home.path(), port());
+        let (mut engine, _port) = start(home.path());
         let took = stop(&mut engine, signal);
         assert!(took < Duration::from_secs(5), "{took:?}");
         if cfg!(unix) {
@@ -133,10 +134,10 @@ fn a_stop_signal_ends_it_within_five_seconds_and_removes_engine_json() {
 #[test]
 fn after_a_kill_the_next_engine_starts() {
     let home = tempfile::tempdir().unwrap();
-    let mut engine = start(home.path(), port());
+    let (mut engine, _port) = start(home.path());
     engine.kill().unwrap();
     engine.wait().unwrap();
-    let mut again = start(home.path(), port());
+    let (mut again, _port) = start(home.path());
     stop(&mut again, "-TERM");
 }
 
@@ -159,21 +160,15 @@ fn mistakes_end_with_two_and_other_failures_with_one() {
 #[test]
 fn the_home_folder_can_come_from_the_environment() {
     let home = tempfile::tempdir().unwrap();
-    let port = port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_xdownloader"));
     command
         .env("XDOWNLOADER_HOME", home.path())
-        .args(["--no-browser", "--port", &port.to_string()])
+        .args(["--no-browser", "--listen", "127.0.0.1:0"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut engine = ChildGuard::new(command.spawn().unwrap());
-    let mine = u64::from(engine.id());
-    while engine_file(home.path()).is_none_or(|file| file["pid"] != mine) || !ready(port) {
-        if let Some(status) = engine.try_wait().unwrap() {
-            panic!("the engine ended before readiness: {status}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let port = wait_ready(home.path(), &mut engine);
+    assert_ne!(port, 0);
     stop(&mut engine, "-TERM");
 }
 
@@ -192,17 +187,10 @@ fn a_staging_run_serves_the_built_page_at_the_address_it_was_given() {
     let home = tempfile::tempdir().unwrap();
     let web = tempfile::tempdir().unwrap();
     std::fs::write(web.path().join("index.html"), "<html>staged</html>").unwrap();
-    let port = port();
-    let address = format!("127.0.0.1:{port}");
-    let mut command = command(home.path(), &["--no-browser", "--listen", &address]);
+    let mut command = command(home.path(), &["--no-browser", "--listen", "127.0.0.1:0"]);
     let mut engine = ChildGuard::new(command.arg("--web-dir").arg(web.path()).spawn().unwrap());
-    let mine = u64::from(engine.id());
-    while engine_file(home.path()).is_none_or(|file| file["pid"] != mine) || !ready(port) {
-        if let Some(status) = engine.try_wait().unwrap() {
-            panic!("the engine ended before readiness: {status}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let port = wait_ready(home.path(), &mut engine);
+    let address = format!("127.0.0.1:{port}");
     let answer = page(&address, "/some/route");
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(answer.contains("<html>staged</html>"), "{answer}");
@@ -214,8 +202,7 @@ fn a_staging_run_serves_the_built_page_at_the_address_it_was_given() {
 #[test]
 fn an_address_for_other_devices_is_refused_without_the_flag() {
     let home = tempfile::tempdir().unwrap();
-    let address = format!("0.0.0.0:{}", port());
-    let refused = command(home.path(), &["--no-browser", "--listen", &address])
+    let refused = command(home.path(), &["--no-browser", "--listen", "0.0.0.0:0"])
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
