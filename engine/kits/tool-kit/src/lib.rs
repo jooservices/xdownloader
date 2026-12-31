@@ -9,8 +9,11 @@
 mod catalogue;
 mod install;
 
+pub mod fits;
 pub mod hide;
 pub mod log;
+
+pub use fits::{Arch, best_fit, current_arch, current_system, fits_this_computer};
 
 use std::fmt;
 use std::path::{Path, PathBuf};

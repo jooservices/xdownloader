@@ -3,3 +3,4 @@
 pub mod alive;
 pub mod captures;
 pub mod fallback;
+pub mod resolve;

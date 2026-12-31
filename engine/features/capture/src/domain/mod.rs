@@ -4,4 +4,5 @@ pub mod capture;
 pub mod fallback;
 pub mod input;
 pub mod link;
+pub mod links;
 pub mod relink;
