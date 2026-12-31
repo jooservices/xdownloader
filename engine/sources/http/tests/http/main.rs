@@ -5,5 +5,6 @@ mod http2;
 mod if_range;
 mod open;
 mod probe;
+mod proxy;
 mod redirect;
 mod secure;

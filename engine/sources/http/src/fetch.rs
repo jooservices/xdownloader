@@ -16,8 +16,7 @@ use xd_core::{
     lane::Lane,
     source::{Purpose, Request, SourceError},
 };
-use xd_net_kit::bad_link;
-use xd_net_kit::next_hop;
+use xd_net_kit::{Proxy, bad_link, next_hop, proxy_of};
 
 /// The answer that ended the redirects, and the address it came from.
 pub(crate) struct Fetched {
@@ -34,6 +33,7 @@ struct Plan<'a> {
     range: &'a str,
     if_range: Option<&'a str>,
     purpose: Purpose,
+    proxy: Option<&'a Proxy>,
 }
 
 /// Headers the source sets itself, so the ones of the browser never replace them.
@@ -58,6 +58,7 @@ impl HttpSource {
         lane: &dyn Lane,
     ) -> Result<Fetched, SourceError> {
         let mut url = Url::parse(&req.link).map_err(|_| bad_link())?;
+        let proxy = proxy_of(req).map_err(SourceError::Permanent)?;
         let mut method = Method::from_bytes(req.method.as_bytes()).unwrap_or(Method::GET);
         let mut headers = req.headers.clone();
         let mut body = req.body.clone().unwrap_or_default();
@@ -71,6 +72,7 @@ impl HttpSource {
                 range,
                 if_range,
                 purpose: req.purpose,
+                proxy: proxy.as_ref(),
             };
             let response = self.client.send(lane, build_request(&plan)).await?;
             let status = response.status();
@@ -95,6 +97,9 @@ fn build_request(plan: &Plan<'_>) -> HttpRequest<Bytes> {
     *request.uri_mut() = address(plan.url).parse::<Uri>().unwrap_or_default();
     *request.headers_mut() = request_headers(plan);
     request.extensions_mut().insert(plan.purpose);
+    if let Some(proxy) = plan.proxy {
+        request.extensions_mut().insert(proxy.clone());
+    }
     request
 }
 

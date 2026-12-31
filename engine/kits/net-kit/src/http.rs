@@ -10,7 +10,7 @@
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{
-    HeaderMap, Request, Response, Uri,
+    HeaderMap, Request, Response, StatusCode, Uri,
     body::Incoming,
     client::conn::{http1, http2},
     header::{CONNECTION, HOST, HeaderValue},
@@ -20,7 +20,7 @@ use rustls::{
     ClientConfig, RootCertStore,
     pki_types::{CertificateDer, ServerName},
 };
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsConnector;
 use xd_core::{
@@ -29,7 +29,11 @@ use xd_core::{
     source::{Purpose, SourceError},
 };
 
-use crate::connect;
+use crate::{
+    connect, is_localhost, is_private, private_address,
+    proxy::{Proxy, ResolvedKind, ResolvedProxy, resolve},
+    tunnel::{http_connect, socks4_connect, socks5_connect},
+};
 
 /// Sends requests over the stream of a lane.
 pub struct Client {
@@ -87,10 +91,14 @@ impl Client {
         request: Request<Bytes>,
     ) -> Result<Response<Incoming>, SourceError> {
         let target = Target::of(&request)?;
-        let first = self.attempt(lane, &target, &request, self.h2).await;
+        let proxy = resolve_for(&request, &target)?;
+        let first = self
+            .attempt(lane, proxy.as_ref(), &target, &request, self.h2)
+            .await;
         let last = match first {
             Err(Failed::Http2) if request.method().is_idempotent() => {
-                self.attempt(lane, &target, &request, false).await
+                self.attempt(lane, proxy.as_ref(), &target, &request, false)
+                    .await
             }
             other => other,
         };
@@ -100,6 +108,23 @@ impl Client {
     async fn attempt(
         &self,
         lane: &dyn Lane,
+        proxy: Option<&ResolvedProxy>,
+        target: &Target,
+        request: &Request<Bytes>,
+        offer_h2: bool,
+    ) -> Result<Response<Incoming>, Failed> {
+        match proxy {
+            Some(resolved) => {
+                self.attempt_proxied(lane, resolved, target, request, offer_h2)
+                    .await
+            }
+            None => self.attempt_direct(lane, target, request, offer_h2).await,
+        }
+    }
+
+    async fn attempt_direct(
+        &self,
+        lane: &dyn Lane,
         target: &Target,
         request: &Request<Bytes>,
         offer_h2: bool,
@@ -107,6 +132,87 @@ impl Client {
         let stream = connect(lane, &target.endpoint, target.purpose)
             .await
             .map_err(|failure| Failed::Source(connect_error(failure)))?;
+        self.finish_stream(stream, target, request, offer_h2).await
+    }
+
+    async fn attempt_proxied(
+        &self,
+        lane: &dyn Lane,
+        proxy: &ResolvedProxy,
+        target: &Target,
+        request: &Request<Bytes>,
+        offer_h2: bool,
+    ) -> Result<Response<Incoming>, Failed> {
+        let stream = connect(lane, &proxy.endpoint, Purpose::User)
+            .await
+            .map_err(|failure| Failed::Source(proxy_connect_error(failure)))?;
+        match proxy.kind {
+            ResolvedKind::Http => {
+                self.over_http_proxy(stream, target, request, offer_h2)
+                    .await
+            }
+            ResolvedKind::Https => {
+                let name = ServerName::try_from(proxy.endpoint.host.clone()).map_err(|_| {
+                    Failed::Source(SourceError::Permanent(Failure::new("proxy.refused")))
+                })?;
+                let tls = TlsConnector::from(Arc::clone(&self.http1))
+                    .connect(name, stream)
+                    .await
+                    .map_err(|error| Failed::Source(tls_error(error)))?;
+                self.over_http_proxy(tls, target, request, offer_h2).await
+            }
+            ResolvedKind::Socks5 => {
+                let tunnel = socks5_connect(stream, &target.endpoint)
+                    .await
+                    .map_err(Failed::Source)?;
+                self.finish_stream(tunnel, target, request, offer_h2).await
+            }
+            ResolvedKind::Socks4 => {
+                let tunnel = socks4_connect(stream, &target.endpoint)
+                    .await
+                    .map_err(Failed::Source)?;
+                self.finish_stream(tunnel, target, request, offer_h2).await
+            }
+        }
+    }
+
+    async fn over_http_proxy<S>(
+        &self,
+        stream: S,
+        target: &Target,
+        request: &Request<Bytes>,
+        offer_h2: bool,
+    ) -> Result<Response<Incoming>, Failed>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        if !target.secure {
+            let response = over_http1(stream, http1_proxy_request(request))
+                .await
+                .map_err(broken)?;
+            if response.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+                return Err(Failed::Source(SourceError::Permanent(Failure::new(
+                    "proxy.sign_in",
+                ))));
+            }
+            return Ok(response);
+        }
+        let tunnel = http_connect(stream, &target.endpoint)
+            .await
+            .map_err(Failed::Source)?;
+        self.finish_stream(tunnel, target, request, offer_h2).await
+    }
+
+    async fn finish_stream<S>(
+        &self,
+        stream: S,
+        target: &Target,
+        request: &Request<Bytes>,
+        offer_h2: bool,
+    ) -> Result<Response<Incoming>, Failed>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         if !target.secure {
             return exchange(stream, false, request).await;
         }
@@ -122,6 +228,29 @@ impl Client {
         let h2 = matches!(tls.get_ref().1.alpn_protocol(), Some(b"h2"));
         exchange(tls, h2, request).await
     }
+}
+
+fn resolve_for(
+    request: &Request<Bytes>,
+    target: &Target,
+) -> Result<Option<ResolvedProxy>, SourceError> {
+    let Some(proxy) = request.extensions().get::<Proxy>() else {
+        return Ok(None);
+    };
+    let scheme = if target.secure { "https" } else { "http" };
+    let resolved = resolve(proxy, scheme, &target.endpoint.host, target.endpoint.port)
+        .map_err(SourceError::Permanent)?;
+    if resolved.is_some()
+        && target.purpose == Purpose::Page
+        && is_private_host(&target.endpoint.host)
+    {
+        return Err(SourceError::Permanent(private_address()));
+    }
+    Ok(resolved)
+}
+
+fn is_private_host(host: &str) -> bool {
+    is_localhost(host) || host.parse::<IpAddr>().is_ok_and(is_private)
 }
 
 fn tls_config(roots: &RootCertStore, protocols: &[&[u8]]) -> Arc<ClientConfig> {
@@ -235,6 +364,30 @@ where
 /// HTTP/1.1 wants the path only, the site in `Host`, and one request for the connection.
 fn http1_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
     let uri = request.uri();
+    let headers = http1_headers(request);
+    let path = uri
+        .path_and_query()
+        .cloned()
+        .map_or_else(Uri::default, Uri::from);
+    rebuilt(request, path, headers)
+}
+
+/// Plain HTTP over an HTTP proxy uses absolute-form URI (`http://host[:port]/path[?query]`).
+fn http1_proxy_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
+    let headers = http1_headers(request);
+    let uri = request.uri();
+    let absolute = if uri.path_and_query().is_some() {
+        uri.clone()
+    } else {
+        format!("{uri}/")
+            .parse::<Uri>()
+            .unwrap_or_else(|_| uri.clone())
+    };
+    rebuilt(request, absolute, headers)
+}
+
+fn http1_headers(request: &Request<Bytes>) -> HeaderMap {
+    let uri = request.uri();
     let mut headers = request.headers().clone();
     headers.remove(HOST);
     headers.extend(
@@ -243,11 +396,7 @@ fn http1_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
             .map(|site| (HOST, site)),
     );
     headers.insert(CONNECTION, HeaderValue::from_static("close"));
-    let path = uri
-        .path_and_query()
-        .cloned()
-        .map_or_else(Uri::default, Uri::from);
-    rebuilt(request, path, headers)
+    headers
 }
 
 /// HTTP/2 wants the whole address: it becomes `:scheme`, `:authority` and `:path`.
@@ -274,6 +423,14 @@ fn connect_error(failure: Failure) -> SourceError {
         interrupted()
     } else {
         SourceError::Permanent(failure)
+    }
+}
+
+fn proxy_connect_error(failure: Failure) -> SourceError {
+    match failure.code.as_str() {
+        "network.unreachable" => interrupted(),
+        "network.refused" => SourceError::Permanent(Failure::new("proxy.refused")),
+        _ => SourceError::Permanent(failure),
     }
 }
 
