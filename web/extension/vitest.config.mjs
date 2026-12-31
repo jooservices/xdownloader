@@ -10,6 +10,7 @@ export default defineConfig({
       include: [
         "bridge/port.ts",
         "capture/handoff.ts",
+        "capture/context.ts",
         "capture/key.ts",
         "capture/offer.ts",
         "capture/notice.ts",

@@ -1,4 +1,5 @@
 import { captureKey } from "./key.ts";
+import type { Header } from "./context.ts";
 
 /** What the extension knows of a download that the browser has started. */
 export interface Started {
@@ -36,7 +37,11 @@ function nameOf(filename: string | undefined): string | null {
  * download back at once when the engine or the host does not answer, or refuses; nothing is shown.
  * Returns the capture, or `null` when the browser keeps the download.
  */
-export async function offerDownload(tools: OfferTools, started: Started): Promise<Capture | null> {
+export async function offerDownload(
+  tools: OfferTools,
+  started: Started,
+  readHeaders?: () => Promise<Header[]>,
+): Promise<Capture | null> {
   try {
     await tools.pause(started.id);
   } catch {
@@ -44,16 +49,16 @@ export async function offerDownload(tools: OfferTools, started: Started): Promis
   }
   const link = started.finalUrl ?? started.url;
   const size = started.fileSize !== undefined && started.fileSize > 0 ? started.fileSize : null;
-  const input = {
-    link,
-    method: "GET",
-    page: started.referrer ?? "",
-    headers: [],
-    size,
-    name: nameOf(started.filename),
-    private: started.incognito ?? false,
-  };
   try {
+    const input = {
+      link,
+      method: "GET",
+      page: started.referrer ?? "",
+      headers: (await readHeaders?.()) ?? [],
+      size,
+      name: nameOf(started.filename),
+      private: started.incognito ?? false,
+    };
     const key = await captureKey("GET", link, null);
     return await tools.call<Capture>("POST", "/captures", input, [["Idempotency-Key", key]]);
   } catch {

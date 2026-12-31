@@ -35,6 +35,7 @@ export interface NoticeEnv {
 export interface CaughtState {
   items: CaughtModel[];
   lost: boolean;
+  cookieHelp: boolean;
 }
 
 const HOST_STYLE = [
@@ -107,6 +108,14 @@ function BrowserButton({
   );
 }
 
+function CookiePermissionHelp({ language }: { language: Language }): JSX.Element {
+  return (
+    <p className="notice cookie-help" role="alert">
+      {words(language).cookieHelp}
+    </p>
+  );
+}
+
 function lostProps(notice: CaughtModel): { "aria-describedby": string } | Record<string, never> {
   if (!notice.unreachable) return {};
   return { "aria-describedby": `${notice.downloadId}-lost` };
@@ -129,6 +138,7 @@ export function applyHostMessage(state: CaughtState, message: unknown, env: Noti
   if (parsed === null) return state;
   if (parsed.type === "health") return applyHealth(state, parsed.unreachable, env.now());
   if (parsed.type === "hide") return hideNotice(state, parsed.downloadId);
+  if (parsed.type === "cookie-help") return { ...state, cookieHelp: true };
   return applyShow(state, parsed.notice, env);
 }
 
@@ -141,7 +151,7 @@ function CaughtApp({
   env: NoticeEnv;
   bind: (apply: (message: unknown) => void) => void;
 }): JSX.Element {
-  const [state, setState] = useState<CaughtState>({ items: [], lost: false });
+  const [state, setState] = useState<CaughtState>({ items: [], lost: false, cookieHelp: false });
   useEffect(() => {
     bind((message) => {
       setState((current) => applyHostMessage(current, message, env));
@@ -153,8 +163,14 @@ function CaughtApp({
       for (const timer of timers) clearTimeout(timer);
     };
   }, [state, env]);
+  useEffect(() => {
+    if (!state.cookieHelp) return;
+    const timer = window.setTimeout(() => setState((current) => ({ ...current, cookieHelp: false })), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [state.cookieHelp]);
   return (
     <div className="stack">
+      {state.cookieHelp ? <CookiePermissionHelp language={env.language} /> : null}
       {state.items.map((notice) => (
         <Caught
           key={notice.downloadId === "" ? `open:${String(notice.shownAt)}` : notice.downloadId}
@@ -218,20 +234,20 @@ function arm(
 }
 
 function hideNotice(state: CaughtState, downloadId: string): CaughtState {
-  return { lost: state.lost, items: state.items.filter((item) => item.downloadId !== downloadId) };
+  return { lost: state.lost, items: state.items.filter((item) => item.downloadId !== downloadId), cookieHelp: state.cookieHelp };
 }
 
 function applyShow(state: CaughtState, notice: NoticeFacts, env: NoticeEnv): CaughtState {
   const next = decorate(notice, env.language, env.scheme, state.lost);
   const items = state.items.filter((item) => item.downloadId !== next.downloadId);
   items.push(next);
-  return { lost: state.lost, items };
+  return { lost: state.lost, items, cookieHelp: state.cookieHelp };
 }
 
 function applyHealth(state: CaughtState, lost: boolean, now: number): CaughtState {
   const items = state.items.map((item) => retint(item, lost, now));
   if (state.lost === lost && sameItems(state.items, items)) return state;
-  return { lost, items };
+  return { lost, items, cookieHelp: state.cookieHelp };
 }
 
 function retint(item: CaughtModel, lost: boolean, now: number): CaughtModel {
@@ -255,6 +271,7 @@ function parseHost(message: unknown): HostWire | null {
   if (row.type === "show") return showWire(row.notice);
   if (row.type === "health") return healthWire(row.unreachable);
   if (row.type === "hide") return hideWire(row.downloadId);
+  if (row.type === "cookie-help") return { type: "cookie-help" };
   return null;
 }
 

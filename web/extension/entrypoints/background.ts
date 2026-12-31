@@ -47,6 +47,6 @@ listenForDownloads(extension, (item) => {
     capturedCount += 1;
     // The count is stored before the handoff starts, so the handoff cannot disturb it.
     await chrome.storage.local.set({ lastDownloadId: item.id, capturedCount });
-    return handle(item, extension);
+    return handle(item, extension, () => caught.cookieHelp(item));
   });
 });

@@ -80,19 +80,21 @@ function zipBytes(): Uint8Array {
   return bytes;
 }
 
-describe("V68 words and sample", () => {
-  it("AC1 uses the Vietnamese and English lines from the approved pictures", () => {
+describe("V68 and V69 words and sample", () => {
+  it("keeps the Vietnamese and English notice copy", () => {
     expect(words("vi")).toEqual({
       title: "Đang tải bằng app",
       view: "Xem",
       browser: "Để trình duyệt tải",
       lost: "App không liên lạc được. Không mất gì; thao tác cần app tạm khóa.",
+      cookieHelp: "Tệp cần đăng nhập. Cho phép quyền Cookie trong cài đặt tiện ích có thể giúp tải tệp này.",
     });
     expect(words("en")).toEqual({
       title: "Downloading with the app",
       view: "View",
       browser: "Let the browser do it",
       lost: "The app cannot be reached. Nothing is lost; actions that need it are off.",
+      cookieHelp: "Cookie permission may help with downloads that need sign-in.",
     });
     expect(detailLine("node-v24.11.0-x64.msi", 31_000_000, "vi")).toBe("node-v24.11.0-x64.msi · 31 MB");
     expect(detailLine("node-v24.11.0-x64.msi", 31_000_000, "en")).toBe("node-v24.11.0-x64.msi · 31 MB");

@@ -18,6 +18,7 @@ export interface Words {
   view: string;
   browser: string;
   lost: string;
+  cookieHelp: string;
 }
 
 export interface NoticeFacts {
@@ -52,7 +53,11 @@ export interface HideWire {
   downloadId: string;
 }
 
-export type HostWire = ShowWire | HealthWire | HideWire;
+export interface CookieHelpWire {
+  type: "cookie-help";
+}
+
+export type HostWire = ShowWire | HealthWire | HideWire | CookieHelpWire;
 
 export interface Seed {
   name: string;
@@ -105,12 +110,14 @@ const COPY: Record<Language, Words> = {
     view: "Xem",
     browser: "Để trình duyệt tải",
     lost: "App không liên lạc được. Không mất gì; thao tác cần app tạm khóa.",
+    cookieHelp: "Tệp cần đăng nhập. Cho phép quyền Cookie trong cài đặt tiện ích có thể giúp tải tệp này.",
   },
   en: {
     title: "Downloading with the app",
     view: "View",
     browser: "Let the browser do it",
     lost: "The app cannot be reached. Nothing is lost; actions that need it are off.",
+    cookieHelp: "Cookie permission may help with downloads that need sign-in.",
   },
 };
 

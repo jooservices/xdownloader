@@ -108,6 +108,21 @@ describe("V68 notice", () => {
     expect(document.getElementById("xdl-caught")?.getAttribute("data-mantine-color-scheme")).toBe("dark");
   });
 
+  it("shows the V69 cookie permission hint", async () => {
+    vi.useFakeTimers();
+    const link = new FakeLink();
+    const shadow = await open(link, { ...env(), language: "en" });
+    await act(async () => {
+      link.say({ type: "cookie-help" });
+    });
+    expect(shadow.textContent).toContain("Cookie permission may help with downloads that need sign-in.");
+    expect(shadow.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(shadow.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("hides hand-back for a POST, a one-time link, or a missing link", async () => {
     const link = new FakeLink();
     const shadow = await open(link);
@@ -283,7 +298,7 @@ describe("V68 notice", () => {
     expect(css).not.toContain("@import");
     expect(css).not.toContain(":root");
     expect(css).toContain(":host[data-mantine-color-scheme='dark']");
-    const state = { items: [], lost: false };
+    const state = { items: [], lost: false, cookieHelp: false };
     expect(applyHostMessage(state, { type: "health", unreachable: false }, env())).toBe(state);
   });
 });

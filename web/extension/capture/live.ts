@@ -53,6 +53,7 @@ const SESSION_MS = 1_500;
 export interface CaughtLive {
   accept(item: CaughtItem, handle: () => Promise<string>): Promise<void>;
   afterResume(ids: number[]): Promise<void>;
+  cookieHelp(item: CaughtItem): Promise<void>;
 }
 
 interface Shown {
@@ -77,7 +78,13 @@ export function installCaught(deps: LiveDeps): CaughtLive {
   let lastLost = false;
 
   deps.onConnect.addListener(connect);
-  return { accept, afterResume };
+  return { accept, afterResume, cookieHelp };
+
+  async function cookieHelp(item: CaughtItem): Promise<void> {
+    const tabId = chooseTab(listed(), item.referrer ?? "", await currentTab());
+    if (tabId === null) return;
+    pages.get(tabId)?.port.postMessage({ type: "cookie-help" });
+  }
 
   function connect(port: LivePort): void {
     const tabId = tabOf(port);

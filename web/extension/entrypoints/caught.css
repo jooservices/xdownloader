@@ -26,6 +26,12 @@
   pointer-events: auto;
 }
 
+.cookie-help {
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  color: var(--ink);
+}
+
 .notice-ok {
   display: grid;
   place-items: center;

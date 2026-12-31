@@ -458,6 +458,11 @@ impl Inner {
             Signal::Turn => e.attempt += 1,
             Signal::Probed(probe) => keep_probe(e, probe),
             Signal::Checkpoint => self.pull(e).await,
+            Signal::Finished => e
+                .snapshot
+                .request
+                .headers
+                .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie")),
             _ => {}
         }
     }

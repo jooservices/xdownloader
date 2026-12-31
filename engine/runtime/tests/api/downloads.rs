@@ -154,9 +154,10 @@ async fn everything_a_client_sends_reaches_the_core() {
     assert_eq!(answer.body["extras"]["in_order"], true);
     assert_eq!(answer.body["extras"]["credential"], "cred_1");
     assert_eq!(
-        answer.body["extras"]["headers"].as_array().unwrap().len(),
-        2
+        answer.body["extras"]["headers"],
+        json!([{ "name": "X-Extra", "value": "1" }])
     );
+    assert!(!answer.body.to_string().contains("a=b"));
 }
 
 #[tokio::test]
@@ -246,6 +247,29 @@ async fn a_download_shows_the_fields_of_later_modules_empty() {
         (Some("none"), Some("here"), Some(false))
     );
     assert!(d.get("passage").is_none());
+}
+
+#[tokio::test]
+async fn a_download_view_never_returns_cookie_header_values() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/private.bin", 3);
+    {
+        let mut all = rig.fake.all.lock().unwrap();
+        all[0].request.headers = vec![
+            ("Cookie".into(), "session-secret".into()),
+            ("User-Agent".into(), "Browser/1".into()),
+        ];
+    }
+
+    let answer = rig.get(&format!("{DOWNLOADS}/{id}")).await;
+    assert_eq!(answer.status.as_u16(), 200);
+    assert_eq!(
+        answer.body["extras"]["headers"],
+        json!([
+            { "name": "User-Agent", "value": "Browser/1" }
+        ])
+    );
+    assert!(!answer.body.to_string().contains("session-secret"));
 }
 
 #[tokio::test]

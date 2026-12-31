@@ -1,6 +1,7 @@
 import { BridgeError, createBridge, type Bridge, type HostPort } from "../bridge/port.ts";
 import type { Browser } from "../browsers/index.ts";
 import { offerDownload, type Capture } from "./offer.ts";
+import { contextFor } from "./context.ts";
 
 export type State = "seen" | "offered" | "confirmed" | "returned";
 export type Signal = "accepted" | "receiving" | "refused" | "timeout" | "browser_done";
@@ -136,11 +137,20 @@ function watchBrowserDone(downloads: Browser["downloads"], id: number): BrowserW
   };
 }
 
-async function pollStep(entry: OfferedEntry, browser: Browser, bridge: Bridge): Promise<State | null> {
+async function pollStep(
+  entry: OfferedEntry,
+  browser: Browser,
+  bridge: Bridge,
+  cookiePermission: boolean,
+  onCookieHelp?: () => void | Promise<void>,
+): Promise<State | null> {
   try {
     const capture = await bridge.call<Capture>("GET", `/captures/${encodeURIComponent(entry.captureId)}`);
     if (capture.state === "receiving") return finish(entry, "receiving", browser);
-    if (capture.state === "refused") return finish(entry, "refused", browser);
+    if (capture.state === "refused") {
+      await tellCookieHelp(cookiePermission, onCookieHelp);
+      return finish(entry, "refused", browser);
+    }
     return null;
   } catch {
     return abandonCapture(entry, browser, bridge, "timeout");
@@ -152,6 +162,8 @@ async function pollCapture(
   browser: Browser,
   bridge: Bridge,
   immediate: boolean,
+  cookiePermission = true,
+  onCookieHelp?: () => void | Promise<void>,
 ): Promise<State> {
   if (await isBrowserComplete(browser.downloads, entry.id)) {
     return abandonCapture(entry, browser, bridge, "browser_done");
@@ -164,7 +176,7 @@ async function pollCapture(
       const remaining = entry.deadline - Date.now();
       if (remaining <= 0) return abandonCapture(entry, browser, bridge, "timeout");
       if (checkNow) {
-        const decided = await pollStep(entry, browser, bridge);
+        const decided = await pollStep(entry, browser, bridge, cookiePermission, onCookieHelp);
         if (decided !== null) return decided;
       } else {
         await watcher.wait(Math.min(POLL_INTERVAL_MS, remaining));
@@ -180,10 +192,29 @@ async function pollCapture(
  * Catches one browser download and cancels the browser's copy only after the engine reports
  * `receiving`; on every other outcome the browser keeps and finishes the download.
  */
-export async function handle(item: chrome.downloads.DownloadItem, browser: Browser): Promise<State> {
+async function tellCookieHelp(cookiePermission: boolean, onCookieHelp?: () => void | Promise<void>): Promise<void> {
+  if (cookiePermission || onCookieHelp === undefined) return;
+  try {
+    await onCookieHelp();
+  } catch {
+    // A closed page must not interrupt the browser's download.
+  }
+}
+
+export async function handle(
+  item: chrome.downloads.DownloadItem,
+  browser: Browser,
+  onCookieHelp?: () => void | Promise<void>,
+): Promise<State> {
   if (item.state === "complete") return next("seen", "browser_done");
   const link = itemLink(item);
   if (!canOfferUrl(link)) return next("seen", "refused");
+  let cookiePermission = true;
+  const readHeaders = async () => {
+    const context = await contextFor({ ...item, finalUrl: link });
+    cookiePermission = context.cookiePermission;
+    return context.headers;
+  };
 
   const startedAt = Date.now();
   const baseDeadline = startedAt + DATA_LIMIT_MS;
@@ -196,7 +227,7 @@ export async function handle(item: chrome.downloads.DownloadItem, browser: Brows
     pause: (id: number) => browser.downloads.pause(id),
     resume: (id: number) => browser.downloads.resume(id),
   };
-  const capture = await offerDownload(tools, { ...item, finalUrl: link });
+  const capture = await offerDownload(tools, { ...item, finalUrl: link }, readHeaders);
   if (capture === null) {
     const returned = next("seen", "refused");
     await saveEntry({ id: item.id, captureId: null, state: returned, deadline: baseDeadline });
@@ -206,12 +237,13 @@ export async function handle(item: chrome.downloads.DownloadItem, browser: Brows
   const limit = !wasReady && bridge.startedEngine() ? START_LIMIT_MS : DATA_LIMIT_MS;
   const deadline = startedAt + limit;
   if (capture.state === "refused") {
+    await tellCookieHelp(cookiePermission, onCookieHelp);
     return finish({ id: item.id, captureId: capture.id, state: "seen", deadline }, "refused", browser);
   }
   const offered: OfferedEntry = { id: item.id, captureId: capture.id, state: next("seen", "accepted"), deadline };
   if (capture.state === "receiving") return finish(offered, "receiving", browser);
   await saveEntry(offered);
-  return pollCapture(offered, browser, bridge, false);
+  return pollCapture(offered, browser, bridge, false, cookiePermission, onCookieHelp);
 }
 
 function isPendingEntry(value: unknown): value is HandoffEntry {
