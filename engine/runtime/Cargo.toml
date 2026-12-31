@@ -37,6 +37,7 @@ sha2 = "0.10"
 xd-lane-direct = { version = "0.1.0", path = "../lanes/direct" }
 xd-platform-files = { path = "../platform/files" }
 xd-source-http = { path = "../sources/http" }
+xd-step-checksum = { path = "../steps/checksum" }
 futures-util = "0.3"
 jsonschema = { version = "0.67.0", default-features = false }
 

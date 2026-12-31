@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use utoipa::ToSchema;
-use xd_api_kit::Problem;
-use xd_core::control::{Snapshot, State};
-use xd_feature_library::Local;
+use xd_api_kit::{ApiState, Problem};
+use xd_core::control::{Snapshot, State as DownloadState};
+use xd_feature_library::{Local, opening_risk, result_of};
 
 use super::App;
 use super::content::missing;
@@ -33,11 +33,9 @@ enum What {
 #[serde(deny_unknown_fields)]
 pub(super) struct Opening {
     what: What,
-    /// A file that a scan or a checksum refused is opened only with this; no step of the engine
-    /// refuses a file yet, so it changes nothing today.
-    #[serde(rename = "accept_risk")]
+    /// A file that a scan or a checksum refused is opened only when this is `true`.
     #[schema(value_type = bool)]
-    _accept_risk: Option<bool>,
+    accept_risk: Option<bool>,
 }
 
 impl App {
@@ -66,6 +64,7 @@ fn not_local() -> Problem {
     ),
 )]
 pub(super) async fn open(
+    State(api): State<ApiState>,
     Extension(app): Extension<Arc<App>>,
     local: Option<Extension<Local>>,
     Path(id): Path<String>,
@@ -76,8 +75,12 @@ pub(super) async fn open(
     let download = app.download(&id).await?;
     let path = app.on_disk(&download);
     let there = tokio::fs::try_exists(&path).await.unwrap_or(false);
-    if download.state != State::Completed || !there {
+    if download.state != DownloadState::Completed || !there {
         return Err(missing());
+    }
+    if let Some(result) = result_of(&api.pool, &id).await? {
+        opening_risk(&result, wanted.accept_risk.unwrap_or(false))
+            .map_err(|failure| Problem::from_failure(StatusCode::CONFLICT, failure))?;
     }
     let os = &app.desk.os;
     let done = match wanted.what {
