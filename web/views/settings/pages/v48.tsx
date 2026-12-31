@@ -22,13 +22,14 @@ const TEXT_SIZE: Choices<"text_size"> = [["small", "settings.general.t15"], ["no
 const MODE: Choices<"mode"> = [["simple", "side.simple"], ["full", "side.full"]];
 const SPEED_UNIT: Choices<"speed_unit"> = [["MB/s", "settings.general.t21"], ["Mbit/s", "settings.general.t22"]];
 
-/** The buttons of the toolbar, in the order of the API. */
+/** The buttons of the toolbar, in the order of the API followed by Remove. */
 const TOOLS: [Tool, Key][] = [
   ["add", "frame.add"],
   ["pause_all", "frame.pause_all"],
   ["resume_all", "settings.general.tb_resume_all"],
   ["stop_after", "settings.general.tb_stop_after"],
   ["schedule", "settings.general.tb_schedule"],
+  ["remove", "action.remove"],
 ];
 
 function Refusal(p: { code: string | null }): JSX.Element | null {

@@ -1,5 +1,6 @@
+import { act, renderHook } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { reduce, type Selection } from "../views/downloads/useSelection.ts";
+import { reduce, selectedTarget, setListSelection, useListSelection, type Selection } from "../views/downloads/useSelection.ts";
 
 const order = ["a", "b", "c", "d", "e"];
 const none: Selection = { cursor: null, anchor: null, ids: new Set(), all: false };
@@ -81,4 +82,19 @@ test("after escape a range begins at the cursor, and an anchor that left the lis
   const cleared = reduce(at("b", ["b"]), "escape", false, order);
   expect(ids(reduce(cleared, "down", true, order))).toEqual(["b", "c"]);
   expect(ids(reduce({ ...at("c"), anchor: "gone" }, "space", true, order))).toEqual(["c"]);
+});
+
+test("selectedTarget returns explicit ids, a filter for all, or undefined with no selection", () => {
+  expect(selectedTarget(none, "", 10)).toBeUndefined();
+  expect(selectedTarget(at("a"), "", 10)).toBeUndefined();
+  expect(selectedTarget(at("a", ["a", "b"]), "state:paused", 10)).toEqual({ scope: { ids: ["a", "b"] }, count: 2 });
+  expect(selectedTarget(reduce(at("a"), "all", false, order), "", 10)).toEqual({ scope: { filter: "" }, count: 10 });
+  expect(selectedTarget(reduce(at("a"), "all", false, order), "state:running", 4)).toEqual({ scope: { filter: "state:running" }, count: 4 });
+  const view = renderHook(() => useListSelection());
+  expect(view.result.current).toBeUndefined();
+  act(() => setListSelection({ scope: { ids: ["a", "b"] }, count: 2 }));
+  expect(view.result.current).toEqual({ scope: { ids: ["a", "b"] }, count: 2 });
+  act(() => setListSelection(undefined));
+  expect(view.result.current).toBeUndefined();
+  view.unmount();
 });

@@ -81,9 +81,10 @@ test("the controls show the preferences that the engine has", async () => {
   expect(screen.getByRole("switch", { name: "Hỏi trước khi tải" })).toBeChecked();
   expect(screen.getByRole("switch", { name: "Âm thanh" })).not.toBeChecked();
   const bar = screen.getByRole("group", { name: "Nút trên thanh công cụ" });
-  expect(within(bar).getAllByRole("switch").map((s) => [s.getAttribute("aria-label") ?? s.parentElement?.textContent, (s as HTMLInputElement).checked])).toHaveLength(5);
+  expect(within(bar).getAllByRole("switch").map((s) => [s.getAttribute("aria-label") ?? s.parentElement?.textContent, (s as HTMLInputElement).checked])).toHaveLength(6);
   expect(within(bar).getByRole("switch", { name: "Dừng tất cả" })).toBeChecked();
   expect(within(bar).getByRole("switch", { name: "Hẹn giờ" })).not.toBeChecked();
+  expect(within(bar).getByRole("switch", { name: "Xóa" })).not.toBeChecked();
 });
 
 test("each change is one PATCH with one field", async () => {

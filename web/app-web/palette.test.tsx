@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { store } from "../data/store.ts";
 import { download, replyJson, replyProblem, stubRequest } from "../data/testkit.ts";
+import { setListSelection } from "../views/downloads/useSelection.ts";
 import { fold } from "../views/settings/search-model.ts";
 import { Providers } from "./providers.tsx";
 import { routes } from "./routes.tsx";
@@ -59,6 +60,7 @@ beforeEach(() => {
   running = 0;
   mode = "simple";
   failOperation = false;
+  setListSelection(undefined);
   store.setConnection("open");
   vi.stubGlobal("matchMedia", () => ({ matches: false, media: "", addEventListener: () => undefined, removeEventListener: () => undefined, dispatchEvent: () => false }));
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -72,6 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setListSelection(undefined);
   vi.unstubAllGlobals();
   stubRequest();
 });
@@ -221,4 +224,69 @@ test("opened by its address alone, closing goes to the list", async () => {
   const router = open();
   await user.keyboard("{Escape}");
   await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+});
+
+test("AC2 given a selection in the list, when the palette Remove runs, then V28 opens with those ids", async () => {
+  const user = userEvent.setup();
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1000 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 720 });
+  const router = createMemoryRouter(routes, { initialEntries: ["/downloads"] });
+  render(
+    <Providers>
+      <RouterProvider router={router} />
+    </Providers>,
+  );
+  await screen.findByText("ubuntu-24.04.3-desktop-amd64.iso");
+  await user.click(screen.getByRole("checkbox", { name: "Chọn ubuntu-24.04.3-desktop-amd64.iso" }));
+  await user.click(screen.getByRole("checkbox", { name: "Chọn Big Buck Bunny 2160p 60fps.mp4" }));
+  await user.keyboard("{Control>}k{/Control}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/palette"));
+  await user.keyboard("xoa{Enter}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/remove"));
+  expect(router.state.location.search).toBe("?ids=dl_0,dl_1");
+  expect(await screen.findByRole("dialog", { name: "Xóa 2 mục?" })).toBeTruthy();
+});
+
+test("palette Remove uses all=1 when all downloads are selected and is absent with no selection", async () => {
+  const user = userEvent.setup();
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1000 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 720 });
+  const router = createMemoryRouter(routes, { initialEntries: ["/downloads"] });
+  render(
+    <Providers>
+      <RouterProvider router={router} />
+    </Providers>,
+  );
+  await screen.findByText("ubuntu-24.04.3-desktop-amd64.iso");
+  await user.keyboard("{Control>}k{/Control}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/palette"));
+  await user.keyboard("xoa");
+  expect(screen.queryByRole("button", { name: /^Xóa/ })).toBeNull();
+  await user.keyboard("{Escape}");
+  await screen.findByText("ubuntu-24.04.3-desktop-amd64.iso");
+  await user.click(screen.getByRole("checkbox", { name: "Chọn tất cả" }));
+  await user.keyboard("{Control>}k{/Control}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/palette"));
+  await user.keyboard("xoa{Enter}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/remove"));
+  expect(router.state.location.search).toBe("?all=1&count=9");
+});
+
+test("leaving the downloads list clears the selection so palette Remove is not offered on another page", async () => {
+  const user = userEvent.setup();
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 1000 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 720 });
+  const router = createMemoryRouter(routes, { initialEntries: ["/downloads"] });
+  render(
+    <Providers>
+      <RouterProvider router={router} />
+    </Providers>,
+  );
+  await screen.findByText("ubuntu-24.04.3-desktop-amd64.iso");
+  await user.click(screen.getByRole("checkbox", { name: "Chọn ubuntu-24.04.3-desktop-amd64.iso" }));
+  await router.navigate("/queues");
+  await user.keyboard("{Control>}k{/Control}");
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/palette"));
+  await user.keyboard("xoa");
+  expect(screen.queryByRole("button", { name: /^Xóa/ })).toBeNull();
 });
