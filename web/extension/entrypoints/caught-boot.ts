@@ -1,5 +1,6 @@
 import { languageOf, schemeOf } from "../capture/notice.ts";
-import { askEngineOrigin, relayVerify } from "../capture/relay.ts";
+import { RESCAN_COMMAND } from "../capture/rescan.ts";
+import { askEngineOrigin, relayRescan, relayVerify } from "../capture/relay.ts";
 import { startCaught, type NoticeEnv } from "./caught.content.tsx";
 
 function pageEnv(): NoticeEnv {
@@ -29,5 +30,17 @@ function relay(): void {
   });
 }
 
+function rescanRelay(): void {
+  relayRescan({
+    page: window,
+    engineOrigin: () => askEngineOrigin((message) => chrome.runtime.sendMessage(message)),
+    rescan: async (pageUrl) => {
+      const answer = (await chrome.runtime.sendMessage({ type: RESCAN_COMMAND, pageUrl }).catch(() => undefined)) as { id?: unknown } | undefined;
+      return typeof answer?.id === "string" ? answer.id : undefined;
+    },
+  });
+}
+
 relay();
+rescanRelay();
 boot();

@@ -1,5 +1,5 @@
 import { Button, Select, TextInput } from "@mantine/core";
-import { useAddResolvedFiles, useConnection, useResolution, useRoots, type Found, type NewDownload, type Resolution, type ResolutionResult } from "@xdownloader/data";
+import { askToRescan, useAddResolvedFiles, useConnection, useResolution, useRoots, type Found, type NewDownload, type Resolution, type ResolutionResult } from "@xdownloader/data";
 import { useLanguage } from "@xdownloader/design/i18n";
 import { Dialog, Picker } from "@xdownloader/design/kit";
 import { Message } from "@xdownloader/design/Message";
@@ -224,7 +224,9 @@ function useResolvedActions(p: { id: string; resolution: Resolution; chosen: Rea
   }
 
   function rescan() {
-    globalThis.dispatchEvent(new CustomEvent(RESCAN_EVENT, { detail: { resolutionId: p.id } }));
+    const pageUrl = p.resolution.page_url ?? null;
+    globalThis.dispatchEvent(new CustomEvent(RESCAN_EVENT, { detail: { resolutionId: p.id, pageUrl } }));
+    if (pageUrl !== null) askToRescan(pageUrl);
   }
 
   return { busy, failure, canAdd, addChosen, rescan };

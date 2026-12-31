@@ -22,3 +22,12 @@ curl -X POST -H "Authorization: Bearer $XDL_KEY" -H "Content-Type: application/j
 - The engine does not fetch the page. It reads the files from `html`, with the link as the base of relative addresses, and asks each file for its size as usual.
 - `links` must hold exactly one link when `html` is present, otherwise the answer is `422 link.invalid` with the value `field` = `links`.
 - `html` may be at most 5 MB (5 000 000 bytes), the same limit as a page the engine fetches. A larger page is refused with `413 html.too_large`; the same code answers a request body that is far larger than that.
+
+## Scan again after scrolling (V24)
+
+"Quét lại, cuộn hết trang" in V24 asks the browser extension to scan the page again:
+
+1. V24 posts a `rescan-resolution` message with the `page_url` of the resolution to its own window. Only the content script of the extension hears it, and only on a page of the engine the extension is connected to; a message on any other origin is ignored and nothing is sent.
+2. The background finds the tab whose address is `page_url` (the fragment is ignored; the tab the user looks at wins). It needs the optional host permission for the page; without it, or when the tab is closed, nothing happens.
+3. The tab is scrolled to the bottom again and again until its height stops growing (there is no time limit; a page that never ends is out of scope), then put back where the user left it.
+4. The HTML of the tab is sent with `POST /resolutions` as described above, and V24 opens on the new resolution.
