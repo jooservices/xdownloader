@@ -320,14 +320,50 @@ test("a link-check API failure keeps the editable list", async () => {
   expect(engine.operations).toHaveLength(0);
 });
 
-test("the numbered pattern tab blocks an expansion above the engine limit", async () => {
+test("AC2 typing file[1-3].zip pattern in V23 previews 3 links", async () => {
+  const user = userEvent.setup();
+  open();
+  await dialog();
+  await user.click(screen.getByRole("tab", { name: "Theo số thứ tự" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Mẫu link" }), { target: { value: "https://example.test/file[1-3].zip" } });
+
+  const panel = screen.getByRole("tabpanel", { name: "Theo số thứ tự" });
+  expect(within(panel).getByText("3 link sẽ được thêm")).toBeTruthy();
+  expect(within(panel).getByLabelText("Theo số thứ tự").textContent).toBe(
+    "https://example.test/file1.zip\nhttps://example.test/file2.zip\nhttps://example.test/file3.zip",
+  );
+  expect(screen.getByRole("button", { name: "Thêm tất cả" })).toBeEnabled();
+});
+
+test("AC2 a wrong pattern in V23 marks the line invalid and disables adding", async () => {
+  const user = userEvent.setup();
+  open();
+  await dialog();
+  await user.click(screen.getByRole("tab", { name: "Theo số thứ tự" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Mẫu link" }), { target: { value: "https://example.test/file[3-1].zip" } });
+
+  const panel = screen.getByRole("tabpanel", { name: "Theo số thứ tự" });
+  expect(within(panel).getByText(/0 link sẽ được thêm/).textContent).toContain("Dòng 1 không phải link hợp lệ");
+  expect(within(panel).queryByLabelText("Theo số thứ tự")).toBeNull();
+  expect(screen.getByRole("button", { name: "Thêm 0 link" })).toBeDisabled();
+
+  await user.click(screen.getByRole("tab", { name: "Danh sách link" }));
+  fireEvent.change(list(), { target: { value: "https://example.test/good.zip\nhttps://example.test/file[z-a].zip" } });
+  const description = document.getElementById(list().getAttribute("aria-describedby") ?? "");
+  expect(description?.textContent).toContain("1 link hợp lệ, 0 link trùng");
+  expect(description?.textContent).toContain("Dòng 2 không phải link hợp lệ");
+  expect(screen.getByRole("button", { name: "Thêm 1 link" })).toBeEnabled();
+});
+
+test("AC2 the numbered pattern tab blocks an expansion above the engine limit", async () => {
   const user = userEvent.setup();
   open();
   await dialog();
   await user.click(screen.getByRole("tab", { name: "Theo số thứ tự" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Mẫu link" }), { target: { value: "https://example.test/file[1-10001].zip" } });
 
-  expect(document.body.textContent).toContain("Mẫu tạo quá 10.000 link. Hãy chia danh sách.");
+  const panel = screen.getByRole("tabpanel", { name: "Theo số thứ tự" });
+  expect(within(panel).getByText(/0 link sẽ được thêm/).textContent).toContain("Mẫu tạo quá 10.000 link. Hãy chia danh sách.");
   expect(screen.getByRole("button", { name: "Thêm 0 link" })).toBeDisabled();
 });
 

@@ -30,14 +30,14 @@ describe("parseBatchText", () => {
     expect(parsed.invalid).toEqual([]);
   });
 
-  test("keeps the same line numbers across LF, CRLF, and CR files", () => {
-    const parsed = parseBatchText(`${url("a.zip")}\r\n${url("b.zip")}\r${url("c.zip")}`);
+  test("keeps the same line numbers across LF and CRLF files and rejects lone CR inside a line", () => {
+    const parsed = parseBatchText(`${url("a.zip")}\r\n${url("b.zip")}\r${url("c.zip")}\n${url("d.zip")}\r`);
 
     expect(parsed.links).toEqual([
       { url: url("a.zip"), line: 1 },
-      { url: url("b.zip"), line: 2 },
-      { url: url("c.zip"), line: 3 },
+      { url: url("d.zip"), line: 3 },
     ] satisfies BatchLink[]);
+    expect(parsed.invalid).toEqual([2]);
   });
 
   test("expands padded and letter ranges in the order the engine uses", () => {
@@ -63,12 +63,17 @@ describe("parseBatchText", () => {
     expect(parsed.invalid).toEqual([2, 3, 4]);
   });
 
-  test("does not expand malformed ranges and reports a range over the limit", () => {
+  test("rejects malformed ranges as invalid lines and reports a range over the limit", () => {
     const malformed = parseBatchText("https://example.test/file[1-x].zip");
+    const unterminated = parseBatchText("https://example.test/file[1-3.zip");
     const tooMany = parseBatchText("https://example.test/file[1-10001].zip");
 
-    expect(malformed.links).toEqual([{ url: "https://example.test/file[1-x].zip", line: 1 }]);
+    expect(malformed.links).toEqual([]);
+    expect(malformed.invalid).toEqual([1]);
+    expect(unterminated.links).toEqual([]);
+    expect(unterminated.invalid).toEqual([1]);
     expect(tooMany.tooMany).toBe(true);
+    expect(tooMany.invalid).toEqual([1]);
     expect(tooMany.links).toEqual([]);
   });
 
@@ -76,10 +81,11 @@ describe("parseBatchText", () => {
     const tooMany = parseBatchText("https://example.test/[001-101]/[001-100].zip");
 
     expect(tooMany.tooMany).toBe(true);
+    expect(tooMany.invalid).toEqual([1]);
     expect(tooMany.links).toEqual([]);
   });
 
-  test("supports multiple ascending ranges, rejects descending and mixed-case ranges as literals", () => {
+  test("supports multiple ascending ranges and rejects descending and mixed-case ranges as invalid", () => {
     const multiple = parseBatchText("https://example.test/[a-b]/file[01-02].zip");
     const descending = parseBatchText("https://example.test/file[3-1].zip");
     const mixed = parseBatchText("https://example.test/file[a-C].zip");
@@ -91,20 +97,21 @@ describe("parseBatchText", () => {
       "https://example.test/b/file01.zip",
       "https://example.test/b/file02.zip",
     ]);
-    expect(descending.links).toEqual([{ url: "https://example.test/file[3-1].zip", line: 1 }]);
-    expect(mixed.links).toEqual([{ url: "https://example.test/file[a-C].zip", line: 1 }]);
-    expect(descendingLetters.links).toEqual([{ url: "https://example.test/file[c-a].zip", line: 1 }]);
+    expect(descending.links).toEqual([]);
+    expect(descending.invalid).toEqual([1]);
+    expect(mixed.links).toEqual([]);
+    expect(mixed.invalid).toEqual([1]);
+    expect(descendingLetters.links).toEqual([]);
+    expect(descendingLetters.invalid).toEqual([1]);
   });
 
-  test("handles multiple malformed brackets, unsupported schemes, and numbered name patterns", () => {
-    const malformed = parseBatchText("https://example.test/file[1-2-3].zip\nhttps://example.test/file[1-].zip\nmagnet:?xt=urn:btih:abc\ndata:text/plain,abc");
+  test("marks malformed brackets, unsupported schemes, and empty-host sftp links invalid, and formats name patterns", () => {
+    const parsed = parseBatchText(
+      "https://example.test/file[1-2-3].zip\nhttps://example.test/file[1-].zip\nmagnet:?xt=urn:btih:abc\ndata:text/plain,abc\nsftp:///missing-host",
+    );
 
-    expect(malformed.links).toEqual([
-      { url: "https://example.test/file[1-2-3].zip", line: 1 },
-      { url: "https://example.test/file[1-].zip", line: 2 },
-      { url: "magnet:?xt=urn:btih:abc", line: 3 },
-    ]);
-    expect(malformed.invalid).toEqual([4]);
+    expect(parsed.links).toEqual([{ url: "magnet:?xt=urn:btih:abc", line: 3 }]);
+    expect(parsed.invalid).toEqual([1, 2, 4, 5]);
     expect(nameFromPattern("  image-{number}-{số}  ", 2)).toBe("image-3-3");
     expect(nameFromPattern("   ", 0)).toBeUndefined();
   });
