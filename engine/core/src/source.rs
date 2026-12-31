@@ -37,6 +37,13 @@ pub enum Purpose {
     Page,
 }
 
+/// Whether a request header carries credentials or session data that must stay hidden from views
+/// and be stripped once the download finishes.
+#[must_use]
+pub fn is_secret_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("authorization")
+}
+
 /// Everything the browser or the user gave with the link.
 ///
 /// Its debug text shows only the host, so a log never holds a cookie, a token or a body.

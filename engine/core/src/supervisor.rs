@@ -5,7 +5,7 @@ use crate::{
     files::OnExisting,
     names,
     resume::Mark,
-    source::{Probe, Request},
+    source::{Probe, Request, is_secret_header},
     transition::{Effect, Goal, Next, Signal, next},
 };
 use async_trait::async_trait;
@@ -183,6 +183,46 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Replaces the request headers of a held or paused download, storing the change and emitting
+    /// `Event::Changed` in one transaction.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id; `Denied` with `download.completed`, `download.running`,
+    /// `download.failed`, or the store failure code when the download cannot accept new headers.
+    pub async fn set_headers(
+        &self,
+        id: &str,
+        headers: Vec<(String, String)>,
+    ) -> Result<State, ControlError> {
+        let entry = self.inner.entry(id).ok_or(ControlError::NotFound)?;
+        let mut entry = entry.lock().await;
+        let state = entry.snapshot.state;
+        headers_allowed(state)?;
+        let old_headers = std::mem::replace(&mut entry.snapshot.request.headers, headers);
+        entry.snapshot.revision += 1;
+        let told = Event::Changed {
+            id: entry.snapshot.id.clone(),
+            revision: entry.snapshot.revision,
+        };
+        let saved = self
+            .inner
+            .keep
+            .save(
+                &entry.snapshot,
+                entry.mark.as_ref(),
+                std::slice::from_ref(&told),
+            )
+            .await;
+        if let Err(failure) = saved {
+            warn!(id = %entry.snapshot.id, code = %failure.code, "not saved, headers undone");
+            entry.snapshot.request.headers = old_headers;
+            entry.snapshot.revision -= 1;
+            return Err(ControlError::Denied { code: failure.code });
+        }
+        let _ = self.inner.events.0.send(told);
+        Ok(state)
+    }
+
     /// Takes a download out of the control: its workers are told to stop and later signals of it
     /// are ignored. Gives back what the supervisor knew, so the caller can take it back with
     /// [`Supervisor::adopt`] when the removal fails; `None` for an unknown id. The downloads it
@@ -271,6 +311,21 @@ impl Entry {
             probe: empty_probe(),
             stop: watch::channel(false).0,
         }
+    }
+}
+
+fn headers_allowed(state: State) -> Result<(), ControlError> {
+    match state {
+        State::Held | State::Paused => Ok(()),
+        State::Completed => Err(ControlError::Denied {
+            code: "download.completed".into(),
+        }),
+        State::Running | State::Queued => Err(ControlError::Denied {
+            code: "download.running".into(),
+        }),
+        State::Failed => Err(ControlError::Denied {
+            code: "download.failed".into(),
+        }),
     }
 }
 
@@ -469,7 +524,7 @@ impl Inner {
                 .snapshot
                 .request
                 .headers
-                .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie")),
+                .retain(|(name, _)| !is_secret_header(name)),
             _ => {}
         }
     }
