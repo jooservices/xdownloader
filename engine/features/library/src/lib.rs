@@ -24,15 +24,15 @@ pub use domain::category::{Categories, CategoryRow, Clock, choose};
 pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
 pub use http::{
-    Local, Preferences, Remotes, Storage, categories_routes, preferences_routes, routes,
-    saved_filter_routes, storage_routes, tags_routes,
+    DesiredState, Group, Local, Preferences, Remotes, Storage, categories_routes, groups_routes,
+    preferences_routes, progress, routes, saved_filter_routes, storage_routes, tags_routes,
 };
 pub use store::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 
 /// The name of the module, the prefix of its tables and the name of its routes.
 pub const MODULE: &str = "library";
 
-const MIGRATIONS: [Migration; 10] = [
+const MIGRATIONS: [Migration; 11] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -89,6 +89,11 @@ INSERT INTO library_category VALUES
         module: MODULE,
         version: 10,
         sql: "CREATE TABLE library_result(download_id TEXT PRIMARY KEY, verified TEXT, scan TEXT, failure_json TEXT)",
+    },
+    Migration {
+        module: MODULE,
+        version: 11,
+        sql: "CREATE TABLE library_group(id TEXT PRIMARY KEY, owner TEXT, name TEXT)",
     },
 ];
 

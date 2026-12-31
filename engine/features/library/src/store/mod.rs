@@ -1,7 +1,11 @@
 //! The table `library_remote`: one row per connection, the fields as JSON.
 
+mod groups;
 mod tags;
 
+pub(crate) use groups::{
+    GroupRow, all_groups, delete_group, insert_group, one_group, rename_group,
+};
 pub use tags::{Tag, Text, TextChange, clean_tag, save_text, text_of};
 pub(crate) use tags::{tag_counts, untag};
 
