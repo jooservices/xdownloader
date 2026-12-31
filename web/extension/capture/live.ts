@@ -11,6 +11,7 @@ import {
   forgetSkip,
   noticeForConfirmed,
   probeHealth,
+  raceTimeout,
   rememberSkip,
   returnToBrowser,
   seedFromItem,
@@ -46,6 +47,8 @@ export interface LiveDeps {
   now(): number;
   wait(ms: number): Promise<void>;
 }
+
+const SESSION_MS = 1_500;
 
 export interface CaughtLive {
   accept(item: CaughtItem, handle: () => Promise<string>): Promise<void>;
@@ -84,10 +87,17 @@ export function installCaught(deps: LiveDeps): CaughtLive {
   }
 
   async function accept(item: CaughtItem, handle: () => Promise<string>): Promise<void> {
-    if (await consumeDownload(deps.session(), item)) return;
+    if (await sessionSkip(item)) return;
     const state = await handle();
     if (state !== "confirmed") return;
     await publish(item);
+  }
+
+  function sessionSkip(item: CaughtItem): Promise<boolean> {
+    const area = deps.session();
+    if (area === undefined) return Promise.resolve(false);
+    // A session read that never answers must not swallow the download.
+    return raceTimeout(SESSION_MS, consumeDownload(area, item));
   }
 
   async function afterResume(ids: number[]): Promise<void> {

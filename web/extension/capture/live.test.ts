@@ -204,6 +204,29 @@ describe("notice wiring", () => {
     expect(shows(page)).toHaveLength(0);
   });
 
+  it("counts the download when session storage does not answer", async () => {
+    vi.useFakeTimers();
+    const hub = new Hub();
+    const live = installCaught({
+      call: async () => undefined,
+      session: () => ({
+        get: () => new Promise(() => undefined),
+        set: async () => undefined,
+      }),
+      download: async () => 1,
+      open: () => undefined,
+      activeTab: async () => [{ id: 1 }],
+      onConnect: hub,
+      now: () => 0,
+      wait: () => new Promise(() => undefined),
+    });
+    const handle = vi.fn(async () => "returned");
+    const pending = live.accept({ id: 1, url: "https://files.example/a.zip" }, handle);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await pending;
+    expect(handle).toHaveBeenCalledOnce();
+  });
+
   it("still runs the handoff when session storage is missing", async () => {
     const box = rig(undefined);
     const handle = vi.fn(async () => "confirmed");
