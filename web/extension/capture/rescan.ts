@@ -5,9 +5,9 @@ export const SETTLE_MS = 1000;
 
 /** The part of a browser tab that the search of a page needs. */
 export interface TabInfo {
-  id?: number;
-  url?: string;
-  active?: boolean;
+  id?: number | undefined;
+  url?: string | undefined;
+  active?: boolean | undefined;
 }
 
 /** What the rescan needs of the browser and of the engine. */

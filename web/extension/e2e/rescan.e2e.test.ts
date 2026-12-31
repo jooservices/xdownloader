@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { expect, request, test, type APIRequestContext } from "@playwright/test";
-import { DIST, buildCargo, startEngine } from "../../app-web/e2e/real-engine.ts";
 import { scrollToEnd } from "../capture/rescan.ts";
 
 // XDWL-533 AC1: a page that adds 10 links when it is scrolled to its end. The real engine reads the page
@@ -33,10 +33,43 @@ window.addEventListener("scroll", () => {
 });
 </script></body></html>`;
 
+const WEB = resolvePath(import.meta.dirname, "../..");
+const ROOT = resolvePath(WEB, "..");
+const DIST = join(WEB, "app-web/dist");
+const EXE = process.platform === "win32" ? ".exe" : "";
+
+/** Starts the engine on a fresh home and waits for its key; the engine is the test's own process. */
+async function startEngine(): Promise<{ base: string; key: string; stop(): Promise<void> }> {
+  const home = mkdtempSync(join(tmpdir(), "xd-rescan-"));
+  const server = createServer();
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as { port: number }).port;
+  await new Promise((ok) => server.close(ok));
+  const engine = spawn(join(ROOT, "target/debug", `xdownloader${EXE}`), ["--no-browser", "--port", String(port), "--home", home, "--web-dir", DIST], {
+    env: { ...process.env, XDOWNLOADER_HOME: home, HOME: home, USERPROFILE: home },
+    stdio: "ignore",
+  });
+  const stop = async (): Promise<void> => {
+    const ended = new Promise((ok) => engine.once("exit", ok));
+    if (engine.exitCode === null) engine.kill();
+    await ended;
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  };
+  const keyFile = join(home, "engine.key");
+  await expect.poll(() => engine.exitCode !== null || (existsSync(keyFile) && readFileSync(keyFile, "utf8").trim() !== ""), { message: "engine key", timeout: 0 }).toBe(true);
+  if (engine.exitCode !== null) throw new Error("the engine exited early");
+  return { base: `http://127.0.0.1:${String(port)}`, key: readFileSync(keyFile, "utf8").trim(), stop };
+}
+
+function buildEngine(): void {
+  const done = spawnSync("cargo", ["build", "--quiet", "--package", "xdownloader", "--bin", "xdownloader"], { cwd: ROOT, stdio: "inherit" });
+  expect(done.status, "cargo build xdownloader").toBe(0);
+}
+
 /** The engine serves the built Web UI and refuses to start without it. */
 function buildWeb(): void {
   if (existsSync(join(DIST, "index.html"))) return;
-  const done = spawnSync("npm", ["run", "build", "-w", "@xdownloader/app-web"], { cwd: resolvePath(import.meta.dirname, "../.."), stdio: "inherit", shell: process.platform === "win32" });
+  const done = spawnSync("npm", ["run", "build", "-w", "@xdownloader/app-web"], { cwd: WEB, stdio: "inherit", shell: process.platform === "win32" });
   expect(done.status, "npm run build -w @xdownloader/app-web").toBe(0);
 }
 
@@ -59,7 +92,7 @@ async function resolve(api: APIRequestContext, page: string, html: string): Prom
 }
 
 test("AC1: after scrollToEnd the resolution lists the 10 files that appear only after scrolling", async ({ browser }) => {
-  buildCargo("--package", "xdownloader", "--bin", "xdownloader");
+  buildEngine();
   buildWeb();
   const site = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
