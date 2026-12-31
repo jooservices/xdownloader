@@ -34,6 +34,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const benchmarkOff = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.XDL_BENCHMARK !== "1";
+
 function sevenTabs() {
   const engine = startEngine();
   const tabs = Array.from({ length: 7 }, () => {
@@ -55,7 +57,7 @@ test("AC1: seven tabs share one event stream and all see a progress", async () =
 
 // XDWL-212 AC1 promises the progress "within 500 ms"; a busy machine cannot prove it, so the
 // duration is measured here, by hand (XDL_BENCHMARK=1), and the behaviour is asserted above.
-test.skipIf(process.env.XDL_BENCHMARK !== "1")("benchmark AC1: seven tabs see a progress within 500 ms", async () => {
+test.skipIf(benchmarkOff)("benchmark AC1: seven tabs see a progress within 500 ms", async () => {
   const { engine, tabs } = sevenTabs();
   await vi.waitFor(() => expect(engine.opened()).toHaveLength(1), { timeout: 500 });
   engine.emit(frame(undefined, "progress", [progress("a", 42)]));
