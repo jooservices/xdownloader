@@ -151,8 +151,7 @@ function listed(body: unknown): { name: string | null; state: "completed"; categ
 }
 
 async function waitForCalls(calls: unknown[], count: number): Promise<void> {
-  const until = Date.now() + 2000;
-  while (calls.length < count && Date.now() < until) {
+  while (calls.length < count) {
     await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
 }
