@@ -178,7 +178,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_without_a_hello_ends_with_a_failure() {
-        let engine = Engine::new(PathBuf::new(), PathBuf::new(), Duration::ZERO);
+        let engine = Engine::new(PathBuf::new(), PathBuf::new());
         let (output, mut seen) = tokio::io::duplex(4096);
         let done = run(tokio::io::empty(), output, engine).await;
         assert!(done.is_ok());

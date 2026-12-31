@@ -8,17 +8,15 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+mod support;
+use support::fake_engine;
 use xd_browser_host::engine::{Call, Engine, Failure};
 use xd_browser_host::message::ToBrowser;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn engine(home: &Path, program: &str) -> Engine {
-    Engine::new(
-        home.to_path_buf(),
-        PathBuf::from(program),
-        Duration::from_millis(300),
-    )
+    Engine::new(home.to_path_buf(), PathBuf::from(program))
 }
 
 fn health() -> Call<'static> {
@@ -99,7 +97,7 @@ async fn damaged_files_are_the_same_as_no_files() {
 }
 
 #[tokio::test]
-async fn an_engine_that_never_answers_is_not_started_after_the_limit() {
+async fn an_engine_that_never_answers_is_not_started() {
     let home = TempDir::new().unwrap();
     std::fs::write(home.path().join("silent"), "").unwrap();
     let dead = TcpListener::bind("127.0.0.1:0")
@@ -248,10 +246,30 @@ async fn an_engine_that_does_not_answer_in_time_is_not_started() {
 }
 
 #[tokio::test]
-async fn a_program_that_writes_nothing_is_not_started_after_the_limit() {
+async fn a_program_that_writes_nothing_is_not_started() {
     let home = TempDir::new().unwrap();
     // The host program is no engine: it ends at once and never writes engine.json.
     let program = env!("CARGO_BIN_EXE_xdownloader-host");
     let result = engine(home.path(), program).call(&health()).await;
     assert_eq!(result.unwrap_err(), Failure::NotStarted);
+}
+
+const HEALTHY: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 18\r\n\r\n{\"status\":\"ready\"}";
+
+#[tokio::test]
+async fn a_start_that_ends_with_three_waits_for_the_engine_that_holds_the_home() {
+    let home = TempDir::new().unwrap();
+    std::fs::write(home.path().join("yield"), "").unwrap();
+    let path = home.path().to_path_buf();
+    let asking = tokio::spawn(async move {
+        let program = fake_engine();
+        Engine::new(path, program).call(&health()).await
+    });
+    // Only the other engine's readiness releases the host: no clock decides.
+    while !home.path().join("started").exists() {
+        tokio::task::yield_now().await;
+    }
+    announce(home.path(), serve(vec![HEALTHY]).await);
+    let (status, body) = asking.await.unwrap().unwrap();
+    assert_eq!((status, body["status"].as_str()), (200, Some("ready")));
 }

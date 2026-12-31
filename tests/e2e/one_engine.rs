@@ -218,7 +218,7 @@ async fn two_clients_start_one_engine() {
         cli_out.is_empty(),
         "expected an empty list, got {cli_out:?}"
     );
-    assert_eq!(browser["type"], "reply");
+    assert_eq!(browser["type"], "reply", "{browser}");
     assert_eq!(browser["status"], 200);
     assert_eq!(browser["body"]["status"], "ready");
 

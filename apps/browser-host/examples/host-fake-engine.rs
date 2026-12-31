@@ -89,6 +89,11 @@ async fn main() {
         tokio::time::sleep(Duration::from_secs(2)).await;
         return;
     }
+    if home.join("yield").exists() {
+        // Another engine holds the home: say that this one started, then end with code 3.
+        std::fs::write(home.join("started"), "").expect("the marker");
+        std::process::exit(3);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     announce(&home, listener.local_addr().expect("an address").port());
     serve(listener, home.join("stop")).await;
