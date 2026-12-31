@@ -52,10 +52,18 @@ export function Empty(p: { add(): void }) {
   );
 }
 
-export function NoMatch() {
+export function NoMatch(p: { clear(): void }) {
   const t = useText();
   return (
-    <Message icon={<Glyph name="inbox" size={44} />} title={t("list.none_title")}>
+    <Message
+      icon={<Glyph name="inbox" size={44} />}
+      title={t("list.none_title")}
+      actions={
+        <Button variant="default" onClick={p.clear}>
+          {t("filter.clear")}
+        </Button>
+      }
+    >
       {t("list.none_text")}
     </Message>
   );

@@ -186,7 +186,7 @@ function sampleModules(): Module[] {
 }
 
 function capabilitiesReply(): Response {
-  return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
+  return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams", "tags"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
 }
 
 function listReply(url: URL): Response {
@@ -211,7 +211,8 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/storage/roots": () => json([{ id: ROOT_ID, path: "/downloads", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: true }]),
   "/api/v1/lanes": () => json([]),
   "/api/v1/credentials": () => json([]),
-  "/api/v1/saved-filters": () => json([]),
+  "/api/v1/tags": () => json([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]),
+  "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
 };
 
 /** Answers API reads locally with the sample values from the design file. */
