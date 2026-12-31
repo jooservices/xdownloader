@@ -29,11 +29,26 @@ export function idsOf(text: string | null): string[] {
   return (text ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "");
 }
 
-export function scopeOf(ids: string[], filter: string): Scope | undefined {
+/** ids win, then a filter; with neither, only an explicit "everything" (all=1) means every download. */
+export function scopeOf(ids: string[], filter: string, everything = false): Scope | undefined {
   if (ids.length > 0) {
     return { ids };
   }
-  return filter === "" ? undefined : { filter };
+  if (filter === "") {
+    return everything ? { filter } : undefined;
+  }
+  return { filter };
+}
+
+const REMOVE = "/downloads/remove";
+
+/** The address of V28 for a choice: its ids, or the filter (or all=1 for no filter) with how many it matches. */
+export function removeAddress(scope: Scope, count: number): string {
+  if ("ids" in scope) {
+    return `${REMOVE}?ids=${scope.ids.map(encodeURIComponent).join(",")}`;
+  }
+  const how = scope.filter === "" ? "all=1" : `filter=${encodeURIComponent(scope.filter)}`;
+  return `${REMOVE}?${how}&count=${count}`;
 }
 
 export function countOf(text: string | null): number | undefined {
