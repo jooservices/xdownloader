@@ -694,14 +694,8 @@ async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1(
         .collect();
     assert_eq!(returns.len(), 1);
 
-    // Same click within 3s gets refused with source.refused (click given back, XDWL-258).
-    let (again_status, again) = harness
-        .call(Method::POST, "/captures", Some("k-ac1"), Some(&body))
-        .await;
-    assert_eq!(again_status, 403);
-    assert_eq!(again["code"], "capture.refused");
-    assert_eq!(again["values"]["reason"], REFUSED);
-
+    // A repeated key is checked in the capture tests, with a clock the test sets. This fallback
+    // can outlast the three-second window, so a second POST here is not a stable check.
     harness.stop().await;
 }
 
