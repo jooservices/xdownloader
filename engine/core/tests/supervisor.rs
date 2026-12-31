@@ -17,12 +17,13 @@ use std::{
 use tokio::sync::{Semaphore, broadcast};
 use tracing_subscriber::fmt::MakeWriter;
 use xd_core::control::{
-    ControlError, Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target,
+    ControlError, Desired, Event, Events, Failure, New, Plan, Snapshot, State, Stop, Target,
 };
+use xd_core::files::OnExisting;
 use xd_core::lane::{Endpoint, Lane, LaneError, Stream as Connection};
 use xd_core::resume::{Mark, SavedPiece};
 use xd_core::source::{Item, Opened, Probe, RangedSource, Request, SourceError};
-use xd_core::supervisor::{Keep, Report, Supervisor, Work, stamp};
+use xd_core::supervisor::{Keep, Report, Supervisor, Work, on_existing_of, stamp};
 use xd_core::transition::Signal;
 
 /// What the engine wrote to its log; the debug lines of the supervisor end here.
@@ -1000,4 +1001,427 @@ async fn a_signal_of_a_download_that_was_taken_out_is_ignored() {
     rig.supervisor.signal("dl_d", 1, Signal::Finished).await;
     assert_eq!(rig.saved_of("dl_d").len(), saved);
     assert_eq!(rig.supervisor.state("dl_d").await, None);
+}
+
+// ---- XDWL-150: add without starting, download a finished file again ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Succeed,
+    FailProbe,
+    FailLoad,
+    FailPublish,
+}
+
+/// Transfer lab backed by an in-memory file map: writes to `<name>.dang-tai` while running,
+/// and replaces `<name>` only inside `publish_with`.
+struct DiskLab {
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    payload: Mutex<Vec<u8>>,
+    outcome: Mutex<Outcome>,
+    probes: AtomicU32,
+    loads: AtomicU32,
+    rules: Mutex<Vec<(String, OnExisting)>>,
+    hold_load: AtomicBool,
+    load_entered: Semaphore,
+    load_release: Semaphore,
+}
+
+impl DiskLab {
+    fn new(payload: &[u8]) -> Self {
+        Self {
+            files: Mutex::default(),
+            payload: Mutex::new(payload.to_vec()),
+            outcome: Mutex::new(Outcome::Succeed),
+            probes: AtomicU32::new(0),
+            loads: AtomicU32::new(0),
+            rules: Mutex::default(),
+            hold_load: AtomicBool::new(false),
+            load_entered: Semaphore::new(0),
+            load_release: Semaphore::new(0),
+        }
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.files.lock().unwrap().get(name).cloned()
+    }
+
+    fn set_payload(&self, bytes: &[u8]) {
+        *self.payload.lock().unwrap() = bytes.to_vec();
+    }
+
+    fn set_outcome(&self, outcome: Outcome) {
+        *self.outcome.lock().unwrap() = outcome;
+    }
+
+    fn partial_name(download: &Snapshot) -> String {
+        format!("{}.dang-tai", download.name)
+    }
+}
+
+#[async_trait]
+impl Work for DiskLab {
+    async fn probe(&self, download: &Snapshot) -> Result<Probe, Failure> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        if *self.outcome.lock().unwrap() == Outcome::FailProbe {
+            return Err(Failure::new("source.missing"));
+        }
+        let len = self.payload.lock().unwrap().len() as u64;
+        Ok(Probe {
+            items: vec![Item {
+                name: download.name.clone(),
+                size: Some(len),
+                validator: None,
+                modified: None,
+                content_type: None,
+                digests: vec![],
+                mirrors: vec![],
+            }],
+            resumable: true,
+        })
+    }
+
+    async fn load(&self, download: &Snapshot, _: Probe, _: Option<Mark>, _: Stop, report: Report) {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        let bytes = self.payload.lock().unwrap().clone();
+        self.files
+            .lock()
+            .unwrap()
+            .insert(Self::partial_name(download), bytes);
+        if self.hold_load.load(Ordering::SeqCst) {
+            self.load_entered.add_permits(1);
+            self.load_release.acquire().await.unwrap().forget();
+        }
+        if *self.outcome.lock().unwrap() == Outcome::FailLoad {
+            report
+                .signal(Signal::Failed(Failure::new("source.interrupted")))
+                .await;
+            return;
+        }
+        report.signal(Signal::Finished).await;
+    }
+
+    async fn progress(&self, _: &Snapshot) -> Option<(u64, Mark)> {
+        None
+    }
+
+    async fn publish(&self, download: &Snapshot) -> Result<(), Failure> {
+        self.publish_with(download, OnExisting::Ask).await
+    }
+
+    async fn publish_with(&self, download: &Snapshot, rule: OnExisting) -> Result<(), Failure> {
+        self.rules.lock().unwrap().push((download.id.clone(), rule));
+        if *self.outcome.lock().unwrap() == Outcome::FailPublish {
+            return Err(Failure::new("disk.full"));
+        }
+        let mut files = self.files.lock().unwrap();
+        if files.contains_key(&download.name) && rule == OnExisting::Ask {
+            return Err(Failure::new("file.exists"));
+        }
+        let staged = files
+            .remove(&Self::partial_name(download))
+            .ok_or_else(|| Failure::new("file.missing"))?;
+        files.insert(download.name.clone(), staged);
+        Ok(())
+    }
+}
+
+struct DiskRig {
+    supervisor: Supervisor,
+    store: Arc<Store>,
+    lab: Arc<DiskLab>,
+    events: broadcast::Receiver<Event>,
+}
+
+fn disk_rig(
+    payload: &[u8],
+    make: fn(Arc<dyn Keep>, Arc<dyn Work>, Events) -> Supervisor,
+) -> DiskRig {
+    log();
+    let (tx, events) = broadcast::channel(64);
+    let store = Arc::new(Store::default());
+    let lab = Arc::new(DiskLab::new(payload));
+    DiskRig {
+        supervisor: make(store.clone(), lab.clone(), Events(tx)),
+        store,
+        lab,
+        events,
+    }
+}
+
+fn new_download(link: &str, name: Option<&str>, desired: Desired) -> New {
+    New {
+        request: Request {
+            link: link.into(),
+            ..Request::default()
+        },
+        target: Target {
+            root: "downloads".into(),
+            folder: String::new(),
+            name: name.map(Into::into),
+        },
+        desired,
+        owner: "local".into(),
+        by: "user".into(),
+        group: None,
+        plan: Plan::default(),
+    }
+}
+
+impl DiskRig {
+    async fn reaches(&self, id: &str, state: State) {
+        let wait = async {
+            while self.supervisor.state(id).await != Some(state) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .unwrap_or_else(|_| panic!("{id} never became {state:?}"));
+    }
+
+    async fn finish_initial(&self, name: &str) -> String {
+        let url = format!("https://files.example/{name}");
+        let id = self
+            .supervisor
+            .add(new_download(&url, Some(name), Desired::Running))
+            .await
+            .unwrap();
+        self.reaches(&id, State::Completed).await;
+        id
+    }
+}
+
+#[tokio::test]
+async fn test_ac1_finished_file_stays_readable_while_again_runs_and_is_replaced_on_completion() {
+    let mut rig = disk_rig(b"old-content-v1", Supervisor::new);
+    let first = rig.finish_initial("a.bin").await;
+    assert_eq!(
+        rig.lab.read("a.bin").as_deref(),
+        Some(&b"old-content-v1"[..])
+    );
+    assert_eq!(rig.lab.read("a.bin.dang-tai"), None);
+    while rig.events.try_recv().is_ok() {}
+
+    rig.lab.set_payload(b"new-content-v2-updated");
+    rig.lab.hold_load.store(true, Ordering::SeqCst);
+
+    let second = rig.supervisor.again(&first).await.unwrap();
+    assert_ne!(second, first);
+    assert!(second.starts_with("dl_") && second.len() == 29, "{second}");
+    assert_eq!(rig.supervisor.state(&first).await, Some(State::Completed));
+
+    // Wait until the second download is mid-flight with bytes written to the temporary file.
+    tokio::time::timeout(Duration::from_secs(10), rig.lab.load_entered.acquire())
+        .await
+        .expect("second download starts loading")
+        .unwrap()
+        .forget();
+    assert_eq!(rig.supervisor.state(&second).await, Some(State::Running));
+    // Old a.bin stays readable with its original bytes while the new download runs.
+    assert_eq!(
+        rig.lab.read("a.bin").as_deref(),
+        Some(&b"old-content-v1"[..])
+    );
+    assert_eq!(
+        rig.lab.read("a.bin.dang-tai").as_deref(),
+        Some(&b"new-content-v2-updated"[..])
+    );
+
+    // Let the second download complete: a.bin is replaced only now.
+    rig.lab.load_release.add_permits(1);
+    rig.reaches(&second, State::Completed).await;
+    assert_eq!(
+        rig.lab.read("a.bin").as_deref(),
+        Some(&b"new-content-v2-updated"[..])
+    );
+    assert_eq!(rig.lab.read("a.bin.dang-tai"), None);
+
+    let rules = rig.lab.rules.lock().unwrap();
+    assert!(
+        rules
+            .iter()
+            .any(|(id, rule)| id == &second && *rule == OnExisting::Replace)
+    );
+    let mut told = vec![];
+    while let Ok(event) = rig.events.try_recv() {
+        told.push(event);
+    }
+    assert!(told.contains(&Event::Changed {
+        id: second.clone(),
+        revision: 1,
+    }));
+    assert!(told.contains(&Event::Completed { id: second }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_ac2_paused_add_stays_paused_with_done_zero_and_no_server_request() {
+    let mut rig = disk_rig(b"payload", Supervisor::new);
+    let id = rig
+        .supervisor
+        .add(new_download(
+            "https://files.example/later.bin",
+            None,
+            Desired::Paused,
+        ))
+        .await
+        .unwrap();
+
+    // Let a full minute pass: state stays paused, done stays 0, server sees zero requests.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(rig.supervisor.state(&id).await, Some(State::Paused));
+    let snap = rig.supervisor.snapshot(&id).await.unwrap();
+    assert_eq!(snap.state, State::Paused);
+    assert_eq!(snap.desired, Desired::Paused);
+    assert_eq!(snap.done, 0);
+    assert_eq!(snap.name, "later.bin");
+    assert_eq!(rig.store.last().state, State::Paused);
+    assert_eq!(rig.store.last().done, 0);
+    assert_eq!(rig.lab.probes.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.lab.loads.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        rig.events.try_recv().unwrap(),
+        Event::Changed {
+            id: id.clone(),
+            revision: 1,
+        }
+    );
+
+    // Adopting a snapshot whose wish is paused also loads nothing.
+    let mut adopted = download(
+        "dl_adopted_paused",
+        State::Queued,
+        "https://files.example/x.bin",
+    );
+    adopted.desired = Desired::Paused;
+    rig.supervisor.adopt(adopted, None).await;
+    assert_eq!(
+        rig.supervisor.state("dl_adopted_paused").await,
+        Some(State::Paused)
+    );
+    assert_eq!(rig.lab.probes.load(Ordering::SeqCst), 0);
+
+    // A later Start actually downloads the paused file.
+    rig.supervisor.signal(&id, 0, Signal::Start).await;
+    rig.reaches(&id, State::Completed).await;
+    assert_eq!(rig.lab.read("later.bin").as_deref(), Some(&b"payload"[..]));
+}
+
+#[tokio::test]
+async fn test_ac3_failed_redownload_leaves_first_file_unchanged_byte_for_byte() {
+    let original = b"original-exact-bytes-0123456789";
+    let rig = disk_rig(original, Supervisor::new);
+    let first = rig.finish_initial("a.bin").await;
+    assert_eq!(rig.lab.read("a.bin").as_deref(), Some(&original[..]));
+
+    // Failure during load after writing partial bytes to the temporary file.
+    rig.lab.set_payload(b"corrupted-partial-bytes");
+    rig.lab.set_outcome(Outcome::FailLoad);
+    let failed_load = rig.supervisor.again(&first).await.unwrap();
+    rig.reaches(&failed_load, State::Failed).await;
+    assert_eq!(rig.lab.read("a.bin").as_deref(), Some(&original[..]));
+    assert!(
+        !rig.lab
+            .rules
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, _)| id == &failed_load)
+    );
+
+    // Failure during probe.
+    rig.lab.set_outcome(Outcome::FailProbe);
+    let failed_probe = rig.supervisor.again(&first).await.unwrap();
+    rig.reaches(&failed_probe, State::Failed).await;
+    assert_eq!(rig.lab.read("a.bin").as_deref(), Some(&original[..]));
+
+    // Failure during publish before replacement.
+    rig.lab.set_outcome(Outcome::FailPublish);
+    let failed_publish = rig.supervisor.again(&first).await.unwrap();
+    rig.reaches(&failed_publish, State::Failed).await;
+    assert_eq!(rig.lab.read("a.bin").as_deref(), Some(&original[..]));
+}
+
+#[tokio::test]
+async fn again_and_add_handle_missing_id_and_store_refusal() {
+    let mut rig = disk_rig(b"abc", Supervisor::new);
+    assert_eq!(
+        rig.supervisor.again("dl_missing").await,
+        Err(ControlError::NotFound)
+    );
+    assert!(rig.supervisor.snapshot("dl_missing").await.is_none());
+
+    let first = rig.finish_initial("a.bin").await;
+    while rig.events.try_recv().is_ok() {}
+    let saves = rig.store.count();
+
+    rig.store.refuse.store(true, Ordering::SeqCst);
+    assert_eq!(
+        rig.supervisor.again(&first).await,
+        Err(ControlError::Denied {
+            code: "store.full".into()
+        })
+    );
+    assert_eq!(
+        rig.supervisor
+            .add(new_download(
+                "https://files.example/b.bin",
+                None,
+                Desired::Paused
+            ))
+            .await,
+        Err(ControlError::Denied {
+            code: "store.full".into()
+        })
+    );
+    assert_eq!(rig.store.count(), saves);
+    assert!(rig.events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn again_on_by_caller_waits_for_turn_and_keeps_target_plan_and_options() {
+    let rig = disk_rig(b"v1", Supervisor::by_caller);
+    let mut new = new_download(
+        "https://files.example/sub/doc.pdf?x=1",
+        None,
+        Desired::Running,
+    );
+    new.plan.queue = Some("night".into());
+    new.plan.priority = 1;
+    new.group = Some("grp_1".into());
+    new.request.options.insert(
+        "downloads".into(),
+        serde_json::json!({ "mirrors": ["https://m.example/doc.pdf"] }),
+    );
+    let first = rig.supervisor.add(new).await.unwrap();
+    assert_eq!(rig.supervisor.state(&first).await, Some(State::Queued));
+    assert_eq!(rig.lab.probes.load(Ordering::SeqCst), 0);
+
+    rig.supervisor.signal(&first, 0, Signal::Turn).await;
+    rig.reaches(&first, State::Completed).await;
+
+    rig.lab.set_payload(b"v2");
+    let second = rig.supervisor.again(&first).await.unwrap();
+    assert_eq!(rig.supervisor.state(&second).await, Some(State::Queued));
+    assert_eq!(rig.lab.probes.load(Ordering::SeqCst), 1);
+
+    let snap = rig.supervisor.snapshot(&second).await.unwrap();
+    assert_eq!(snap.name, "doc.pdf");
+    assert_eq!(snap.target.name.as_deref(), Some("doc.pdf"));
+    assert_eq!(snap.plan.queue.as_deref(), Some("night"));
+    assert_eq!(snap.plan.priority, 1);
+    assert_eq!(snap.group.as_deref(), Some("grp_1"));
+    assert_eq!(on_existing_of(&snap.request), OnExisting::Replace);
+    assert_eq!(
+        snap.request.options["downloads"]["mirrors"],
+        serde_json::json!(["https://m.example/doc.pdf"])
+    );
+
+    rig.supervisor.signal(&second, 0, Signal::Turn).await;
+    rig.reaches(&second, State::Completed).await;
+    assert_eq!(rig.lab.read("doc.pdf").as_deref(), Some(&b"v2"[..]));
 }
