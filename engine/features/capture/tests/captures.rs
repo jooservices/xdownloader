@@ -88,6 +88,107 @@ async fn what_the_browser_saw_goes_into_the_download() {
     let extra = &new.request.options["capture"];
     assert_eq!(extra["private"], true);
     assert_eq!(extra["proxy"]["type"], "socks5");
+    assert_eq!(new.request.options["proxy"]["type"], "socks5");
+    assert_eq!(new.request.options["proxy"]["host"], "p.test");
+    assert_eq!(new.request.options["proxy"]["port"], 1080);
+}
+
+#[tokio::test]
+async fn capture_refuses_pac_and_credentialed_proxies_without_adding_a_download() {
+    let world = world().await;
+    let mut pac = input("https://a.test/pac.zip");
+    pac["proxy"] = json!({
+        "type": "pac",
+        "pac_url": "https://user:secret@proxy.test/rules.pac",
+        "bypass": []
+    });
+    let answer = call(&world, Method::POST, "/captures", Some("k-pac"), Some(&pac)).await;
+    assert_eq!(code(&answer), (403, "capture.refused"));
+    assert_eq!(answer.1["values"]["reason"], "proxy.refused");
+    assert_eq!(world.fake.count(), 0);
+
+    let mut cred = input("https://a.test/cred.zip");
+    cred["proxy"] = json!({
+        "type": "http",
+        "host": "proxy.test",
+        "port": 8080,
+        "credential": "vault_secret_ref",
+        "bypass": []
+    });
+    let answer = call(
+        &world,
+        Method::POST,
+        "/captures",
+        Some("k-cred"),
+        Some(&cred),
+    )
+    .await;
+    assert_eq!(code(&answer), (403, "capture.refused"));
+    assert_eq!(answer.1["values"]["reason"], "proxy.sign_in");
+    assert_eq!(world.fake.count(), 0);
+
+    let mut userinfo = input("https://a.test/ui.zip");
+    userinfo["proxy"] = json!({
+        "type": "http",
+        "host": "alice:topsecret@proxy.test",
+        "port": 8080,
+        "bypass": []
+    });
+    let answer = call(
+        &world,
+        Method::POST,
+        "/captures",
+        Some("k-ui"),
+        Some(&userinfo),
+    )
+    .await;
+    assert_eq!(code(&answer), (403, "capture.refused"));
+    assert_eq!(answer.1["values"]["reason"], "proxy.sign_in");
+    assert_eq!(world.fake.count(), 0);
+
+    // Neither credential nor userinfo is retained in CaptureInput::into_new output.
+    let parsed: CaptureInput = serde_json::from_value(userinfo).unwrap();
+    let new = parsed.into_new("local").unwrap();
+    let dumped = serde_json::to_string(&new.request.options).unwrap();
+    assert!(!dumped.contains("topsecret"), "{dumped}");
+    assert!(!dumped.contains("alice"), "{dumped}");
+}
+
+#[tokio::test]
+async fn capture_rejects_malformed_fixed_proxy_with_422_and_accepts_system_proxy() {
+    let world = world().await;
+    for bad_proxy in [
+        json!({"type": "http", "bypass": []}),
+        json!({"type": "http", "host": "   ", "port": 8080, "bypass": []}),
+        json!({"type": "http", "host": "p.test/path", "port": 8080, "bypass": []}),
+        json!({"type": "http", "host": "p.test", "port": 0, "bypass": []}),
+        json!({"type": "http", "host": "p.test", "port": 70000, "bypass": []}),
+    ] {
+        let mut body = input("https://a.test/bad.zip");
+        body["proxy"] = bad_proxy;
+        let answer = call(
+            &world,
+            Method::POST,
+            "/captures",
+            Some("k-bad"),
+            Some(&body),
+        )
+        .await;
+        assert_eq!(code(&answer), (422, "link.invalid"));
+        assert_eq!(answer.1["values"]["field"], "proxy");
+    }
+    assert_eq!(world.fake.count(), 0);
+
+    let mut sys = input("https://a.test/sys.zip");
+    sys["proxy"] = json!({"type": "system", "bypass": ["localhost"]});
+    let ok = call(&world, Method::POST, "/captures", Some("k-sys"), Some(&sys)).await;
+    assert_eq!(ok.0, 201);
+    let added = world.fake.added.lock().unwrap();
+    assert_eq!(added[0].request.options["proxy"]["type"], "system");
+    assert_eq!(
+        added[0].request.options["proxy"]["bypass"],
+        json!(["localhost"])
+    );
 }
 
 #[tokio::test]
