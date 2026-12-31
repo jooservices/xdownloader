@@ -39,10 +39,8 @@ function expectedExpand(entry: ExpandCase): BatchExpanded {
   return { ok: true, links: entry.links ?? [] };
 }
 
-function expectedLines(entries: LineEntry[]): BatchLine[] {
-  return entries.map((entry) =>
-    entry.err !== undefined ? { ok: false, line: entry.err } : { ok: true, value: entry.ok ?? "" },
-  );
+function normalizeLines(entries: BatchLine[]): LineEntry[] {
+  return entries.map((entry) => (entry.ok ? { ok: entry.value } : { err: entry.line }));
 }
 
 describe("batch expand", () => {
@@ -87,6 +85,14 @@ describe("batch expand", () => {
 
 describe("batch lines", () => {
   it.each(TABLE.lines)("AC1: $name", (entry) => {
-    expect(lines(entry.text), entry.name).toEqual(expectedLines(entry.entries));
+    expect(normalizeLines(lines(entry.text)), entry.name).toEqual(entry.entries);
+  });
+
+  it("AC1: preserves 1-based source line numbers on valid and invalid lines", () => {
+    expect(lines("\n# comment\nhttps://a.com/a\nbad line\nhttps://a.com/b")).toEqual([
+      { ok: true, value: "https://a.com/a", line: 3 },
+      { ok: false, line: 4 },
+      { ok: true, value: "https://a.com/b", line: 5 },
+    ]);
   });
 });

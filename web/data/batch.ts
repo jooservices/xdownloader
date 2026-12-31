@@ -15,7 +15,7 @@ export type BatchExpanded =
 
 /** One non-blank, non-comment line parsed from pasted batch text. */
 export type BatchLine =
-  | { ok: true; value: string }
+  | { ok: true; value: string; line: number }
   | { ok: false; line: number };
 
 type Range =
@@ -175,7 +175,7 @@ function oneLine(number: number, raw: string): BatchLine | undefined {
   const text = raw.replace(EDGE_SPACE, "");
   if (text.length === 0 || text.startsWith("#")) return undefined;
   if (REJECTED_CHAR.test(text)) return { ok: false, line: number };
-  return { ok: true, value: text };
+  return { ok: true, value: text, line: number };
 }
 
 /** Splits pasted text or a `.txt` list into one token per non-blank, non-comment line. */
