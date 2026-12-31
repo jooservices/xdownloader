@@ -11,6 +11,7 @@ export default defineConfig({
         "bridge/port.ts",
         "capture/handoff.ts",
         "capture/context.ts",
+        "capture/proxy.ts",
         "capture/key.ts",
         "capture/offer.ts",
         "capture/notice.ts",

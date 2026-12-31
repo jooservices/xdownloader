@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BridgeError } from "../bridge/port.ts";
 import { offerDownload, type Capture, type OfferTools, type Started } from "./offer.ts";
+import type { RequestContext } from "./context.ts";
 
 const started: Started = {
   id: 7,
@@ -80,24 +81,42 @@ describe("AC1 one click is one capture", () => {
       { name: "Cookie", value: "sid=secret" },
       { name: "Referer", value: "https://a.test/page" },
     ];
-    await offerDownload(tools(call as unknown as OfferTools["call"]), started, async () => headers);
-    expect(call.mock.calls[0]?.[2]).toMatchObject({ headers });
+    const context: RequestContext = {
+      headers,
+      cookiePermission: true,
+      proxy: { type: "socks5", host: "proxy.test", port: 1080, bypass: [] },
+    };
+    await offerDownload(tools(call as unknown as OfferTools["call"]), started, async () => context);
+    expect(call.mock.calls[0]?.[2]).toMatchObject({ headers, proxy: context.proxy });
   });
 
   it("reads request context only after the browser download is held", async () => {
     const order: string[] = [];
-    const readHeaders = vi.fn(async () => {
-      order.push("headers");
-      return [{ name: "Cookie", value: "sid=secret" }];
+    const readContext = vi.fn(async () => {
+      order.push("context");
+      return { headers: [{ name: "Cookie", value: "sid=secret" }], cookiePermission: true, proxy: undefined };
     });
     const held = tools(async () => made);
     held.pause.mockImplementation(async () => {
       order.push("pause");
     });
 
-    await offerDownload(held, started, readHeaders);
+    await offerDownload(held, started, readContext);
 
-    expect(order).toEqual(["pause", "headers"]);
+    expect(order).toEqual(["pause", "context"]);
+  });
+
+  it("returns an unknown browser proxy to the browser without offering it to the engine", async () => {
+    const call = vi.fn(async () => made);
+    const held = tools(call as unknown as OfferTools["call"]);
+    const readContext = vi.fn(async () => ({ headers: [], cookiePermission: true, proxy: "unknown" as const }));
+    held.resume.mockRejectedValue(new Error("browser is closed"));
+
+    await expect(offerDownload(held, started, readContext)).resolves.toBeNull();
+
+    expect(held.pause).toHaveBeenCalledWith(started.id);
+    expect(held.resume).toHaveBeenCalledWith(started.id);
+    expect(call).not.toHaveBeenCalled();
   });
 
   it("sends nulls and empty words for what the browser does not know", async () => {
@@ -138,11 +157,15 @@ describe("AC2 the browser keeps its download when the engine cannot help", () =>
   it("leaves a download that cannot be paused to the browser and asks nothing", async () => {
     const call = vi.fn();
     const done = tools(call as unknown as OfferTools["call"]);
-    const readHeaders = vi.fn(async () => [{ name: "Cookie", value: "sid=secret" }]);
+    const readContext = vi.fn(async () => ({
+      headers: [{ name: "Cookie", value: "sid=secret" }],
+      cookiePermission: true,
+      proxy: undefined,
+    }));
     done.pause.mockRejectedValue(new Error("finished"));
-    expect(await offerDownload(done, started, readHeaders)).toBeNull();
+    expect(await offerDownload(done, started, readContext)).toBeNull();
     expect(call).not.toHaveBeenCalled();
-    expect(readHeaders).not.toHaveBeenCalled();
+    expect(readContext).not.toHaveBeenCalled();
     expect(done.resume).not.toHaveBeenCalled();
   });
 });

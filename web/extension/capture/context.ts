@@ -1,3 +1,7 @@
+import { proxyFor } from "./proxy.ts";
+
+type ProxyResult = Awaited<ReturnType<typeof proxyFor>>;
+
 export interface Header {
   name: string;
   value: string;
@@ -6,6 +10,7 @@ export interface Header {
 export interface RequestContext {
   headers: Header[];
   cookiePermission: boolean;
+  proxy: ProxyResult;
 }
 
 function target(item: chrome.downloads.DownloadItem): string {
@@ -64,12 +69,14 @@ function browserHeaders(item: chrome.downloads.DownloadItem): Header[] {
 
 /** Reads only request context needed by a captured download; cookie access is permission gated. */
 export async function contextFor(item: chrome.downloads.DownloadItem): Promise<RequestContext> {
-  const url = webUrl(target(item));
+  const link = target(item);
+  const url = webUrl(link);
+  const proxy = item.incognito ? "unknown" : await proxyFor(link);
   const allowed = await cookiePermission(url);
   const cookie = item.incognito ? null : await cookieHeader(url, allowed);
   const headers = browserHeaders(item);
   if (cookie !== null) headers.unshift({ name: "Cookie", value: cookie });
-  return { headers, cookiePermission: allowed };
+  return { headers, cookiePermission: allowed, proxy };
 }
 
 /** Returns the browser context headers for the request, including cookies only with permission. */
