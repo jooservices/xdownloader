@@ -32,7 +32,7 @@ export function renderOptions(state: PermissionState): string {
     '<section aria-labelledby="permissions-title"><h2 id="permissions-title">Quyền, và vì sao cần</h2>',
     "<div><strong>Quản lý download</strong><p>downloads: chuyển download của trình duyệt sang app</p></div>",
     "<div><strong>Kết nối với app</strong><p>nativeMessaging và storage: trao đổi với app và giữ lựa chọn trên máy này</p></div>",
-    "<div><strong>PDF, âm thanh và video mở trong trình duyệt</strong><p>Chrome và Edge hiện lời mời trên biểu tượng extension. Firefox chuyển phản hồi trang đơn lẻ sang app.</p><button type=\"button\" data-permission=\"inline-response\">Bật lời mời tải bằng app</button></div>",
+    "<div><strong>PDF, âm thanh, video và tải từ biểu mẫu</strong><p>Chrome và Edge hiện lời mời cho nội dung mở trong trình duyệt, rồi đưa tệp biểu mẫu vào app khi tải xong. Firefox gửi biểu mẫu POST cho app trước khi trình duyệt gửi.</p><button type=\"button\" data-permission=\"inline-response\">Bật lời mời tải bằng app</button></div>",
     "<div><strong>Đọc các trang web</strong><p>Để tìm link và video. Không gửi nội dung trang đi đâu.</p><button type=\"button\" data-permission=\"all-sites\">Cho phép khi cần</button></div>",
     "<div><strong>Cookie</strong><p>Để tải file sau đăng nhập. Chỉ gửi cho app trên máy của bạn.</p><button type=\"button\" data-permission=\"cookies\">Cho phép khi cần</button></div>",
     "<div><strong>Clipboard</strong><p>Chỉ đọc khi bạn chọn dán link.</p><button type=\"button\" data-permission=\"clipboardRead\">Cho phép khi cần</button></div>",

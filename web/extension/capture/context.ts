@@ -13,7 +13,12 @@ export interface RequestContext {
   proxy: ProxyResult;
 }
 
-function target(item: chrome.downloads.DownloadItem): string {
+export type RequestContextSource = Pick<
+  chrome.downloads.DownloadItem,
+  "url" | "finalUrl" | "referrer" | "incognito"
+>;
+
+function target(item: RequestContextSource): string {
   return item.finalUrl || item.url;
 }
 
@@ -59,7 +64,7 @@ function languageHeader(): Header | null {
   return valueHeader("Accept-Language", language);
 }
 
-function browserHeaders(item: chrome.downloads.DownloadItem): Header[] {
+function browserHeaders(item: RequestContextSource): Header[] {
   return [
     valueHeader("Referer", item.referrer),
     valueHeader("User-Agent", globalThis.navigator?.userAgent),
@@ -68,7 +73,7 @@ function browserHeaders(item: chrome.downloads.DownloadItem): Header[] {
 }
 
 /** Reads only request context needed by a captured download; cookie access is permission gated. */
-export async function contextFor(item: chrome.downloads.DownloadItem): Promise<RequestContext> {
+export async function contextFor(item: RequestContextSource): Promise<RequestContext> {
   const link = target(item);
   const url = webUrl(link);
   const proxy = item.incognito ? "unknown" : await proxyFor(link);
@@ -80,6 +85,6 @@ export async function contextFor(item: chrome.downloads.DownloadItem): Promise<R
 }
 
 /** Returns the browser context headers for the request, including cookies only with permission. */
-export async function headersFor(item: chrome.downloads.DownloadItem): Promise<Header[]> {
+export async function headersFor(item: RequestContextSource): Promise<Header[]> {
   return (await contextFor(item)).headers;
 }
