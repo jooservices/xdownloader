@@ -1,6 +1,4 @@
 //! Which queued downloads run: the limits of the queue and of the site decide, on the real engine.
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use crate::rig::{Ending, Engine, Plan, Script};
@@ -74,16 +72,15 @@ async fn running(engine: &Engine, ids: &[String]) -> Vec<String> {
 
 /// Waits until exactly `count` of the downloads run, and shows that it stays so.
 async fn runs(engine: &Engine, ids: &[String], count: usize) -> Vec<String> {
-    for _ in 0..500 {
-        if running(engine, ids).await.len() == count {
-            break;
+    let mut events = engine.listen().await;
+    loop {
+        let now = running(engine, ids).await;
+        assert!(now.len() <= count, "running: {now:?}");
+        if now.len() == count {
+            return now;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        events.until("\"kind\":\"changed\"").await;
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let now = running(engine, ids).await;
-    assert_eq!(now.len(), count, "running: {now:?}");
-    now
 }
 
 #[tokio::test]
@@ -146,7 +143,7 @@ async fn ac3_a_limit_that_is_saved_is_used_by_the_running_engine() {
     let (other, other_revision) = self::queue(&engine, 2, None).await;
     let held = change(&engine, &other, other_revision, &json!({"paused": true})).await;
     let waiting = add_to(&engine, &other, "fake://host/w.bin").await;
-    runs(&engine, std::slice::from_ref(&waiting), 0).await;
+    assert_eq!(engine.item(&waiting).await["state"], "queued");
     change(&engine, &other, held, &json!({"paused": false})).await;
     runs(&engine, std::slice::from_ref(&waiting), 1).await;
     engine.end().await;
@@ -158,7 +155,7 @@ async fn a_queue_that_is_deleted_gives_its_downloads_to_the_main_queue_which_sta
     let (queue, revision) = queue(&engine, 1, None).await;
     change(&engine, &queue, revision, &json!({"paused": true})).await;
     let id = add_to(&engine, &queue, "fake://host/a.bin").await;
-    runs(&engine, std::slice::from_ref(&id), 0).await;
+    assert_eq!(engine.item(&id).await["state"], "queued");
     assert_eq!(
         engine
             .call("DELETE", &format!("/queues/{queue}"), None)

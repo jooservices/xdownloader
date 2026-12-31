@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{World, build_program, engine_program};
@@ -66,22 +66,13 @@ impl Drop for EngineCleanup {
         if pids.is_empty() {
             return;
         }
-        let mut system = process_system();
+        let system = process_system();
         for pid in pids {
             if let Some(engine) = system.process(Pid::from_u32(pid)) {
                 engine.kill();
             }
         }
-        let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end {
-            system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::everything().without_tasks(),
-            );
-            if engines_for_home(&self.home).is_empty() {
-                return;
-            }
+        while !engines_for_home(&self.home).is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -247,7 +238,7 @@ async fn a_killed_engine_does_not_block_the_next() {
     assert!(world.home().join("engine.json").exists());
 
     let (mut cli, cli_stdout, cli_stderr) = xdl_list_command(&world, "restart-xdl");
-    let mut child = cli.spawn().expect("start xdl list after engine death");
+    let child = ChildCleanup::new(cli.spawn().expect("start xdl list after engine death"));
     let status = child.wait().expect("wait for xdl list after engine death");
     let cli_out = read_output(&cli_stdout);
     let cli_err = read_output(&cli_stderr);

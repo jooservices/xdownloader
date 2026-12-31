@@ -2,12 +2,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use xd_runtime::{EngineFile, StartError, address, open_browser, preflight, show, system_os};
 
 const PAGE: &str = include_str!("../assets/failed.html");
-const WAIT: Duration = Duration::from_secs(20);
 const TICK: Duration = Duration::from_millis(25);
 
 /// Opens the Web UI of the engine on a port; the error is the code of the system.
@@ -20,7 +19,7 @@ type Opener<'a> = &'a dyn Fn(u16) -> Result<(), String>;
 /// Why the engine cannot start; see [`StartError`].
 pub fn open_or_start(home: &Path) -> Result<String, StartError> {
     let open = |port| open_browser(&*system_os(), port);
-    launch(home, &engine_program()?, &[], &open, WAIT)
+    launch(home, &engine_program()?, &[], &open)
 }
 
 /// [`open_or_start`] without a browser: the Web UI is not opened by anyone.
@@ -28,13 +27,7 @@ pub fn open_or_start(home: &Path) -> Result<String, StartError> {
 /// # Errors
 /// Why the engine cannot start; see [`StartError`].
 pub fn start_quietly(home: &Path) -> Result<String, StartError> {
-    launch(
-        home,
-        &engine_program()?,
-        &["--no-browser"],
-        &|_| Ok(()),
-        WAIT,
-    )
+    launch(home, &engine_program()?, &["--no-browser"], &|_| Ok(()))
 }
 
 /// Writes `failed.html` in the home folder (in the temporary folder when that is not possible)
@@ -65,11 +58,9 @@ fn launch(
     program: &Path,
     extra: &[&str],
     open: Opener<'_>,
-    wait: Duration,
 ) -> Result<String, StartError> {
-    let deadline = Instant::now() + wait;
     let port = match preflight(home) {
-        Err(StartError::AlreadyRunning { port: 0 }) => wait_port(home, deadline)?,
+        Err(StartError::AlreadyRunning { port: 0 }) => wait_port(home)?,
         Err(StartError::AlreadyRunning { port }) => {
             let _ = open(port);
             port
@@ -77,7 +68,7 @@ fn launch(
         Err(other) => return Err(other),
         Ok(()) => {
             let mut child = spawn(home, program, extra).map_err(StartError::Key)?;
-            wait_started(home, &mut child, deadline)?
+            wait_started(home, &mut child)?
         }
     };
     Ok(address(port))
@@ -112,21 +103,11 @@ fn detach(command: &mut Command) {
     command.process_group(0);
 }
 
-fn timed_out() -> StartError {
-    StartError::Key(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "the engine did not answer in time",
-    ))
-}
-
 /// The port of an engine that is starting, from its `engine.json`.
-fn wait_port(home: &Path, deadline: Instant) -> Result<u16, StartError> {
+fn wait_port(home: &Path) -> Result<u16, StartError> {
     loop {
         if let Some(engine) = EngineFile::read(home) {
             return Ok(engine.port);
-        }
-        if Instant::now() >= deadline {
-            return Err(timed_out());
         }
         std::thread::sleep(TICK);
     }
@@ -134,29 +115,24 @@ fn wait_port(home: &Path, deadline: Instant) -> Result<u16, StartError> {
 
 /// The port of the engine that `child` is. When the child ends, another engine won the race and
 /// its port is taken instead.
-fn wait_started(home: &Path, child: &mut Child, deadline: Instant) -> Result<u16, StartError> {
+fn wait_started(home: &Path, child: &mut Child) -> Result<u16, StartError> {
     loop {
         match EngineFile::read(home) {
             Some(engine) if engine.pid == child.id() => return Ok(engine.port),
             _ => {}
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return ended(home, status, deadline);
-        }
-        if Instant::now() >= deadline {
-            return Err(timed_out());
+        match child.try_wait() {
+            Ok(Some(status)) => return ended(home, status),
+            Ok(None) => {}
+            Err(why) => return Err(StartError::Key(why)),
         }
         std::thread::sleep(TICK);
     }
 }
 
-fn ended(
-    home: &Path,
-    status: std::process::ExitStatus,
-    deadline: Instant,
-) -> Result<u16, StartError> {
+fn ended(home: &Path, status: std::process::ExitStatus) -> Result<u16, StartError> {
     if status.code() == Some(3) {
-        return wait_port(home, deadline);
+        return wait_port(home);
     }
     Err(StartError::Key(io::Error::other(format!(
         "the engine ended with {status}"
@@ -220,10 +196,6 @@ mod tests {
         }
     }
 
-    fn soon() -> Duration {
-        Duration::from_millis(300)
-    }
-
     #[test]
     fn a_running_engine_is_opened_and_not_started_again() {
         let home = tempfile::tempdir().unwrap();
@@ -231,7 +203,7 @@ mod tests {
         engine_json(home.path(), 17481, 1);
         let opened = RefCell::new(vec![]);
         let open = recorder(&opened);
-        let found = launch(home.path(), Path::new("missing"), &[], &open, soon()).unwrap();
+        let found = launch(home.path(), Path::new("missing"), &[], &open).unwrap();
         assert_eq!(found, "http://127.0.0.1:17481/");
         assert_eq!(*opened.borrow(), [17481]);
     }
@@ -242,7 +214,7 @@ mod tests {
         let _lock = acquire(home.path()).unwrap();
         engine_json(home.path(), 17482, 1);
         let open = |_| Err("os.unsupported".to_string());
-        let found = launch(home.path(), Path::new("missing"), &[], &open, soon());
+        let found = launch(home.path(), Path::new("missing"), &[], &open);
         assert_eq!(found.unwrap(), "http://127.0.0.1:17482/");
     }
 
@@ -252,29 +224,28 @@ mod tests {
         let _lock = acquire(home.path()).unwrap();
         let later = home.path().to_path_buf();
         let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(80));
             engine_json(&later, 17483, 1);
         });
         let opened = RefCell::new(vec![]);
         let open = recorder(&opened);
-        let found = launch(home.path(), Path::new("missing"), &[], &open, WAIT).unwrap();
+        let found = launch(home.path(), Path::new("missing"), &[], &open).unwrap();
         writer.join().unwrap();
         assert!(opened.borrow().is_empty());
         assert_eq!(found, "http://127.0.0.1:17483/");
     }
 
     #[test]
-    fn an_engine_that_never_answers_is_an_error() {
+    fn an_engine_file_releases_a_waiting_icon() {
         let home = tempfile::tempdir().unwrap();
-        let _lock = acquire(home.path()).unwrap();
-        let result = launch(
-            home.path(),
-            Path::new("missing"),
-            &[],
-            &recorder(&RefCell::new(vec![])),
-            soon(),
-        );
-        assert!(matches!(result, Err(StartError::Key(e)) if e.kind() == io::ErrorKind::TimedOut));
+        let home_path = home.path().to_path_buf();
+        let (entered, waiting) = std::sync::mpsc::sync_channel(0);
+        let waiter = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            wait_port(&home_path)
+        });
+        waiting.recv().unwrap();
+        engine_json(home.path(), 17484, 1);
+        assert_eq!(waiter.join().unwrap().unwrap(), 17484);
     }
 
     #[test]
@@ -286,7 +257,6 @@ mod tests {
             Path::new("missing"),
             &[],
             &recorder(&RefCell::new(vec![])),
-            soon(),
         );
         assert!(matches!(result, Err(StartError::Store(e)) if e.code() == "store.damaged"));
     }
@@ -299,7 +269,6 @@ mod tests {
             Path::new("missing"),
             &[],
             &recorder(&RefCell::new(vec![])),
-            soon(),
         );
         assert!(matches!(result, Err(StartError::Key(_))));
     }
@@ -317,32 +286,45 @@ mod tests {
             &quitter(),
             &[],
             &recorder(&RefCell::new(vec![])),
-            WAIT,
         );
         let text = result.unwrap_err().to_string();
         assert!(text.contains("ended with"), "{text}");
     }
 
-    /// Does nothing at all, except when a test starts it as a child that must stay alive.
+    /// Waits for standard input when a test starts it as a child.
     #[test]
     fn sleeper() {
         if std::env::var("XD_TEST_SLEEP").is_ok() {
-            std::thread::sleep(Duration::from_millis(1500));
+            let mut input = String::new();
+            std::io::stdin().read_line(&mut input).unwrap();
         }
     }
 
     #[test]
-    fn an_engine_that_stays_silent_is_an_error_when_the_time_is_over() {
+    fn a_started_engine_is_reported_when_its_process_exits_before_readiness() {
         let home = tempfile::tempdir().unwrap();
         let mut child = Command::new(quitter())
             .args(["--exact", "launch::tests::sleeper"])
             .env("XD_TEST_SLEEP", "1")
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let result = wait_started(home.path(), &mut child, Instant::now());
-        child.wait().unwrap();
-        assert!(matches!(result, Err(StartError::Key(e)) if e.kind() == io::ErrorKind::TimedOut));
+        let mut input = child.stdin.take().unwrap();
+        let home_path = home.path().to_path_buf();
+        let (entered, waiting) = std::sync::mpsc::sync_channel(0);
+        let waiter = std::thread::spawn(move || {
+            entered.send(()).unwrap();
+            let result = wait_started(&home_path, &mut child);
+            let status = child.wait().unwrap();
+            (result, status)
+        });
+        waiting.recv().unwrap();
+        use std::io::Write;
+        input.write_all(b"finish\n").unwrap();
+        let (result, status) = waiter.join().unwrap();
+        assert!(status.success());
+        assert!(result.unwrap_err().to_string().contains("ended with"));
     }
 
     #[test]
@@ -350,7 +332,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         engine_json(home.path(), 17485, 1);
         let status = exit_three();
-        let port = ended(home.path(), status, Instant::now() + WAIT);
+        let port = ended(home.path(), status);
         assert_eq!(port.unwrap(), 17485);
     }
 

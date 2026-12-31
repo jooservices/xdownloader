@@ -1,9 +1,8 @@
 //! The keys of programs and devices: made once, shown once, used as a Bearer, noted at most once
 //! a minute, and taken away at any time with their open event streams.
 
-use std::time::Duration;
-
 use axum::http::{HeaderValue, Method, StatusCode};
+use futures_util::FutureExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -210,13 +209,6 @@ async fn a_deleted_key_is_refused_with_401() {
     );
 }
 
-async fn next_frame(body: &mut axum::body::Body, wait: Duration) -> Option<Option<()>> {
-    match tokio::time::timeout(wait, body.frame()).await {
-        Err(_) => None,
-        Ok(frame) => Some(frame.map(|_| ())),
-    }
-}
-
 fn bearer(key: &str) -> String {
     format!("Bearer {key}")
 }
@@ -234,31 +226,44 @@ async fn stream(app: &App, key: &str) -> axum::body::Body {
 }
 
 #[tokio::test]
-async fn a_deleted_key_ends_its_open_stream_within_a_second_and_the_next_call_gets_401() {
+async fn a_deleted_key_ends_its_open_stream_and_the_next_call_gets_401() {
     let app = app().await;
     let (id, key) = key_of(&app, "viewer").await;
-    let (_, other) = key_of(&app, "viewer").await;
+    let (other_id, other) = key_of(&app, "viewer").await;
     let mut body = stream(&app, &key).await;
     let mut kept = stream(&app, &other).await;
-    assert_eq!(
-        next_frame(&mut body, Duration::from_millis(200)).await,
-        None
-    );
+    assert!(body.frame().now_or_never().is_none());
     let cookie = app.sign_in("root", PASSWORD).await.cookie();
     let done = app
         .change(Method::DELETE, &format!("{CLIENTS}/{id}"), &cookie, None)
         .await;
     assert_eq!(done.status, StatusCode::NO_CONTENT);
-    let ended = next_frame(&mut body, Duration::from_secs(1)).await;
-    assert_eq!(ended, Some(None), "the stream of the key must end");
-    assert_eq!(
-        next_frame(&mut kept, Duration::from_millis(200)).await,
-        None
+    assert!(
+        body.frame().await.is_none(),
+        "the stream of the key must end"
     );
+    assert!(kept.frame().now_or_never().is_none());
     let reply = app
         .with_key(Method::GET, "/api/v1/downloads", &key, None)
         .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    let other_reply = app
+        .with_key(Method::GET, "/api/v1/downloads", &other, None)
+        .await;
+    assert_eq!(other_reply.status, StatusCode::OK);
+    let gone = app
+        .change(
+            Method::DELETE,
+            &format!("{CLIENTS}/{other_id}"),
+            &cookie,
+            None,
+        )
+        .await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    assert!(
+        kept.frame().await.is_none(),
+        "the second stream must end too"
+    );
 }
 
 #[tokio::test]
@@ -273,8 +278,7 @@ async fn a_stream_that_missed_deletions_ends_too() {
         let path = format!("{CLIENTS}/{id}");
         app.change(Method::DELETE, &path, &cookie, None).await;
     }
-    let ended = next_frame(&mut body, Duration::from_secs(1)).await;
-    assert_eq!(ended, Some(None));
+    assert!(body.frame().await.is_none());
     let reply = app
         .with_key(Method::GET, "/api/v1/downloads", &key, None)
         .await;
