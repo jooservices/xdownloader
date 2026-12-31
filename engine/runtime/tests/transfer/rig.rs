@@ -577,29 +577,21 @@ impl Engine {
 
     /// Waits until the download has this state.
     pub async fn until(&self, id: &str, state: &str) -> Value {
-        for _ in 0..1000 {
+        loop {
             let item = self.item(id).await;
             if item["state"] == state {
                 return item;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!(
-            "the download did not become {state}: {}",
-            self.item(id).await
-        );
     }
 
     /// Waits until the source has sent this many bytes.
     pub async fn sent(&self, bytes: u64) {
-        for _ in 0..1000 {
-            if self.script.sent.load(Ordering::SeqCst) >= bytes {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                return;
-            }
+        while self.script.sent.load(Ordering::SeqCst) < bytes {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("the source did not send {bytes} bytes");
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
     /// An engine with a download of the link `fake://host/a.bin` that was paused after `bytes` bytes

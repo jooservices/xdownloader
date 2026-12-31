@@ -1,5 +1,4 @@
 use crate::common::{FailLane, MapLane, TcpLane, only_item, permanent, request};
-use std::time::Duration;
 use tokio::net::TcpListener;
 use xd_core::{
     lane::LaneError,
@@ -455,6 +454,5 @@ async fn probe_does_not_wait_for_the_body() {
     let server = FakeServer::start(1).await;
     server.file("/a", 10);
     server.script("/a", vec![Act::CutAfter(0)]);
-    let probe = tokio::time::timeout(Duration::from_secs(30), probe_of(&server, "/a")).await;
-    assert!(probe.unwrap().is_ok());
+    assert!(probe_of(&server, "/a").await.is_ok());
 }

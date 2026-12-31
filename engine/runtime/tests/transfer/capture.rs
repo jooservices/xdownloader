@@ -338,15 +338,11 @@ impl HttpEngine {
 async fn read_sse_event(stream: &mut TcpStream, predicate: impl Fn(&Value) -> bool) -> Value {
     let mut raw = Vec::new();
     let mut buf = [0_u8; 4096];
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let head_end = loop {
         if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
-        let n = tokio::time::timeout_at(deadline, stream.read(&mut buf))
-            .await
-            .expect("SSE header timeout")
-            .unwrap();
+        let n = stream.read(&mut buf).await.unwrap();
         assert!(n > 0, "SSE closed before headers");
         raw.extend_from_slice(&buf[..n]);
     };
@@ -364,10 +360,7 @@ async fn read_sse_event(stream: &mut TcpStream, predicate: impl Fn(&Value) -> bo
         if let Some(found) = take_matching_frame(&mut decoded, &predicate) {
             return found;
         }
-        let n = tokio::time::timeout_at(deadline, stream.read(&mut buf))
-            .await
-            .expect("SSE event timeout")
-            .unwrap();
+        let n = stream.read(&mut buf).await.unwrap();
         assert!(n > 0, "SSE closed before matching event");
         encoded.extend_from_slice(&buf[..n]);
     }

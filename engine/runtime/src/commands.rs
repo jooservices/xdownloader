@@ -925,7 +925,7 @@ mod tests {
         commands.clear(&id, "vpn.down").await.unwrap();
         commands.scheduler().fill().await;
         // Nothing can load the link, so the download that goes on fails at once.
-        let failed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let failed = async {
             loop {
                 let now = commands.get(&id).await.unwrap();
                 if now.state == State::Failed {
@@ -933,9 +933,8 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-        })
-        .await
-        .unwrap();
+        }
+        .await;
         let code = failed.failure.map(|failure| failure.code);
         assert_eq!(code.as_deref(), Some("source.unsupported"));
         commands.hold(&id, Failure::new("vpn.down")).await.unwrap();

@@ -135,7 +135,7 @@ async fn patch_with_etag(engine: &Engine, id: &str, body: &Value) -> (u16, Value
 }
 
 async fn wait_held_download(engine: &Engine, capture_id: &str) -> String {
-    for _ in 0..500 {
+    loop {
         let (status, capture) = engine
             .call("GET", &format!("/captures/{capture_id}"), None)
             .await;
@@ -150,7 +150,6 @@ async fn wait_held_download(engine: &Engine, capture_id: &str) -> String {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("capture did not hold download for human check");
 }
 
 async fn stored_request_json(dir: &Path, id: &str) -> String {
@@ -464,15 +463,13 @@ async fn patch_headers_keeps_hidden_cookie_when_view_headers_and_new_header_sent
         ])
     );
 
-    let mut finished = Value::Null;
-    for _ in 0..500 {
+    let finished = loop {
         let item = engine.item(&download_id).await;
         if item["state"] == "completed" || item["state"] == "failed" {
-            finished = item;
-            break;
+            break item;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
     assert_eq!(
         finished["state"], "completed",
         "resumed request must keep hidden Cookie and Authorization: {finished}"

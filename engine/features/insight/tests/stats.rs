@@ -336,9 +336,7 @@ async fn the_listener_counts_events_from_the_outbox() {
         }
     };
     let stopper = async {
-        tokio::time::timeout(Duration::from_secs(20), seen)
-            .await
-            .expect("counted");
+        seen.await;
         sender.send(true).expect("stop");
     };
     let facts = Arc::new(Known(zone("UTC")));

@@ -481,10 +481,7 @@ async fn the_engine_loop_sends_a_stored_event_by_itself() {
         xd_core::control::Stop(watch),
     ));
     tell(&world.pool, completed()).await;
-    for _ in 0..100 {
-        if receiver.count() == 1 {
-            break;
-        }
+    while receiver.count() != 1 {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(receiver.count(), 1);

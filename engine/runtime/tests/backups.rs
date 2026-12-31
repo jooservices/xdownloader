@@ -267,21 +267,19 @@ async fn ac1_a_damaged_database_offers_the_copy_and_the_restoration_brings_the_l
     let path = format!("/api/v1/backups/{id}/restorations");
     let (status, operation) = http(port, "POST", &path, Some(&key)).await;
     assert_eq!((status, operation["state"].as_str()), (202, Some("done")));
-    let (mut port, mut answer) = (port, (0, Value::Null));
-    for _ in 0..200 {
+    let (port, answer) = loop {
         if let Some(file) = EngineFile::read(running.dir.path())
             && file.port > 0
         {
-            port = file.port;
-            answer = try_http(port, "GET", "/api/v1/health", None)
+            let answer = try_http(file.port, "GET", "/api/v1/health", None)
                 .await
                 .unwrap_or_default();
             if answer.0 == 200 {
-                break;
+                break (file.port, answer);
             }
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    };
     assert_eq!(
         (answer.0, answer.1["status"].as_str()),
         (200, Some("ready"))

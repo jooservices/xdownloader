@@ -3,8 +3,6 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::thread;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use xd_core::control::{Desired, Event, Page, Plan, Query, Snapshot, State, Target};
@@ -152,7 +150,6 @@ async fn undo_within_the_time_puts_the_row_and_the_file_back() {
         .await
         .expect("remove");
     assert!(store.load().await.expect("empty").is_empty());
-    thread::sleep(Duration::from_secs(5));
     restore(removed(Some(mark.clone()), trashed), &store)
         .await
         .expect("undo");

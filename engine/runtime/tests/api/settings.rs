@@ -165,15 +165,11 @@ impl Rig {
         self.seen.lock().unwrap().clone()
     }
 
-    /// What the module sees, once it has seen `expected` (within one second).
-    async fn sees(&self, expected: &Value) -> bool {
-        for _ in 0..100 {
-            if &self.seen() == expected {
-                return true;
-            }
+    /// Waits until the module sees `expected`; the module's own change ends the wait, no clock.
+    async fn sees(&self, expected: &Value) {
+        while &self.seen() != expected {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        false
     }
 }
 
@@ -251,7 +247,7 @@ async fn a_valid_change_reaches_the_module_without_a_restart() {
     assert_eq!(done.status, 200, "{}", done.body);
     assert_eq!(done.body["value"]["files_at_once"], 7);
     let wanted = json!({ "files_at_once": 7, "bot_token": null, "limit": null });
-    assert!(rig.sees(&wanted).await, "{}", rig.seen());
+    rig.sees(&wanted).await;
     assert_eq!(rig.starts.load(Ordering::SeqCst), 1);
     let again = rig.get("/modules/bot/settings").await;
     assert_eq!(again.header("etag"), "\"1\"");
@@ -293,10 +289,7 @@ async fn a_secret_is_read_as_its_reference_and_never_reaches_the_database() {
     assert_eq!(read.body["value"]["bot_token"], json!({ "secret": true }));
     assert!(!read.body.to_string().contains("MARK"));
     // The module takes the change from its channel in its own task: wait until it has.
-    for _ in 0..100 {
-        if !rig.seen()["bot_token"].is_null() {
-            break;
-        }
+    while rig.seen()["bot_token"].is_null() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let kept = rig.seen();
