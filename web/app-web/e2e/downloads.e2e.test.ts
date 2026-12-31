@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const TOTAL = 10_000;
 const ROW = 72;
+const NO_ITEMS: Record<string, true> = { "/modules": true, "/queues": true, "/lanes": true, "/saved-filters": true, "/tags": true, "/categories": true };
 
 function row(index: number) {
   return {
@@ -10,13 +11,18 @@ function row(index: number) {
   };
 }
 
-// The engine is a fake: it answers the list and keeps the event stream open and silent.
+// The engine is a fake: it answers the download list, an empty list for the collections of the contract and 404 for the rest,
+// and keeps the event stream open and silent.
 async function engine(page: Page, asked: string[]) {
   await page.addInitScript(() => void delete (window as { SharedWorker?: unknown }).SharedWorker);
   await page.context().route("**/api/v1/**", (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith("/events")) {
       return new Promise<void>(() => undefined);
+    }
+    if (!url.pathname.endsWith("/downloads")) {
+      // api/openapi.yaml: the collections the page reads are arrays (an empty one is valid); the other routes the engine does not have yet answer 404.
+      return url.pathname.replace("/api/v1", "") in NO_ITEMS ? route.fulfill({ json: [] }) : route.fulfill({ status: 404, json: { status: 404, code: "not_found" } });
     }
     asked.push(url.search);
     const skip = Number(url.searchParams.get("skip") ?? 0);

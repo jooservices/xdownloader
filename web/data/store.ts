@@ -122,6 +122,10 @@ export function createStore() {
     }
   }
 
+  function ended(item: Download | undefined): boolean {
+    return item?.state === "completed" || item?.state === "failed";
+  }
+
   function stale(id: string, event: Event): boolean {
     const have = downloads.get(id);
     return have !== undefined && event.revision !== undefined && event.revision <= have.revision;
@@ -142,7 +146,8 @@ export function createStore() {
 
   return {
     download: (id: string) => downloads.get(id),
-    progress: (id: string) => latest.get(id),
+    // The last frame of a download that has ended is older than its row (a frame can even arrive after the end), so it is not shown.
+    progress: (id: string) => (ended(downloads.get(id)) ? undefined : latest.get(id)),
     connection: () => state,
     watchDownload: (id: string, fn: () => void) => watch(`d:${id}`, fn),
     watchProgress: (id: string, fn: () => void) => watch(`p:${id}`, fn),

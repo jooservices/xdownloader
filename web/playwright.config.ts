@@ -3,6 +3,8 @@ import { defineConfig } from "@playwright/test";
 const PORT = 4173;
 
 export default defineConfig({
+  // Owner rule: no time limit on a test (the engine test builds the engine with cargo inside it).
+  timeout: 0,
   outputDir: "app-web/node_modules/.playwright",
   testDir: "app-web/e2e",
   testMatch: "*.e2e.test.ts",
