@@ -60,7 +60,11 @@ fn launch(
     open: Opener<'_>,
 ) -> Result<String, StartError> {
     let port = match preflight(home) {
-        Err(StartError::AlreadyRunning { port: 0 }) => wait_port(home)?,
+        Err(StartError::AlreadyRunning { port: 0 }) => {
+            // A test writes engine.json here. A second thread cannot promise to lose that race on Windows.
+            on_waiting();
+            wait_port(home)?
+        }
         Err(StartError::AlreadyRunning { port }) => {
             let _ = open(port);
             port
@@ -130,6 +134,11 @@ fn wait_started(home: &Path, child: &mut Child) -> Result<u16, StartError> {
     }
 }
 
+fn on_waiting() {
+    #[cfg(test)]
+    tests::fire_waiting();
+}
+
 fn ended(home: &Path, status: std::process::ExitStatus) -> Result<u16, StartError> {
     if status.code() == Some(3) {
         return wait_port(home);
@@ -183,6 +192,17 @@ mod tests {
     use std::cell::RefCell;
     use xd_runtime::acquire;
 
+    thread_local! {
+        static WAITING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub(super) fn fire_waiting() {
+        let run = WAITING.with(|slot| slot.borrow_mut().take());
+        if let Some(run) = run {
+            run();
+        }
+    }
+
     fn engine_json(home: &Path, port: u16, pid: u32) {
         let text = format!(r#"{{"port":{port},"pid":{pid},"version":"1"}}"#);
         std::fs::write(home.join("engine.json"), text).unwrap();
@@ -223,13 +243,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _lock = acquire(home.path()).unwrap();
         let later = home.path().to_path_buf();
-        let writer = std::thread::spawn(move || {
-            engine_json(&later, 17483, 1);
+        WAITING.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || engine_json(&later, 17483, 1)));
         });
         let opened = RefCell::new(vec![]);
         let open = recorder(&opened);
         let found = launch(home.path(), Path::new("missing"), &[], &open).unwrap();
-        writer.join().unwrap();
         assert!(opened.borrow().is_empty());
         assert_eq!(found, "http://127.0.0.1:17483/");
     }
