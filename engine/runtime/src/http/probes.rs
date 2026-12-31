@@ -1,15 +1,16 @@
 //! `POST /probes`: ask the server about a link before it is added.
 use std::sync::Arc;
 
-use axum::Extension;
-use axum::Json;
+use axum::extract::State;
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use bytes::Bytes;
-use xd_api_kit::Problem;
-use xd_core::control::{Desired, Snapshot, State, Target};
+use xd_api_kit::{ApiState, MAX_LIMIT, Problem};
+use xd_core::control::{Desired, Query, Snapshot, State as DownloadState, Target};
 use xd_core::module::Choice;
 use xd_core::source::{Probe, Request, SourceError};
 
+use super::filter::core_limit;
 use super::problem::{invalid, unreachable};
 use super::support::parse;
 use super::wire::{ProbeAnswer, ProbeIn, ProblemBody};
@@ -32,7 +33,7 @@ fn asking(request: &Request) -> Snapshot {
         target: Target::default(),
         request: request.clone(),
         desired: Desired::Running,
-        state: State::Running,
+        state: DownloadState::Running,
         hold: None,
         paused_by: None,
         done: 0,
@@ -85,7 +86,25 @@ impl App {
             .map_err(not_probed)
     }
 
-    async fn answer(&self, probe: &Probe) -> Result<ProbeAnswer, Problem> {
+    async fn duplicate_of(&self, api: &ApiState, link: &str) -> Option<String> {
+        if let Some(supervisor) = &self.supervisor {
+            return supervisor.duplicate_of(link).await;
+        }
+        let page = api
+            .downloads
+            .list(Query {
+                limit: core_limit(MAX_LIMIT),
+                ..Query::default()
+            })
+            .await;
+        xd_core::dedupe::duplicate_of(link, &page.items)
+    }
+
+    async fn answer(
+        &self,
+        probe: &Probe,
+        duplicate_of: Option<String>,
+    ) -> Result<ProbeAnswer, Problem> {
         let item = probe.items.first().ok_or_else(unreachable)?;
         let page = item
             .content_type
@@ -98,7 +117,7 @@ impl App {
             size: item.size,
             resumable: probe.resumable,
             content_type: item.content_type.clone(),
-            duplicate_of: None,
+            duplicate_of,
             exists: false,
             free_bytes: self.files.free(DEFAULT_ROOT).await.unwrap_or(0),
         })
@@ -118,12 +137,14 @@ impl App {
     ),
 )]
 pub(super) async fn probe(
+    State(api): State<ApiState>,
     Extension(app): Extension<Arc<App>>,
     body: Bytes,
 ) -> Result<Json<ProbeAnswer>, Problem> {
     let request = parse::<ProbeIn>(&body)?.link().request()?;
     let probed = app.ask(&request).await?;
-    let answer = app.answer(&probed).await?;
+    let duplicate_of = app.duplicate_of(&api, &request.link).await;
+    let answer = app.answer(&probed, duplicate_of).await?;
     app.drafts.put(
         answer.draft.clone(),
         Draft {

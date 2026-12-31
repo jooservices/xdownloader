@@ -45,6 +45,7 @@ use utoipa_axum::routes;
 use xd_api_kit::{ApiState, ProgressHub, Routes};
 use xd_core::files::Files;
 use xd_core::module::Registry;
+use xd_core::supervisor::Supervisor;
 use xd_platform_os::Os;
 
 use crate::store::SqliteDownloads;
@@ -97,6 +98,7 @@ pub struct App {
     files: Arc<dyn Files>,
     folder: String,
     desk: Desk,
+    supervisor: Option<Arc<Supervisor>>,
     drafts: Kept<Draft>,
     channels: Channels,
     undo: Kept<operations::Undone>,
@@ -116,10 +118,18 @@ impl App {
             files,
             folder: crate::show(folder),
             desk,
+            supervisor: None,
             drafts: Kept::new(DRAFT_LIFE),
             channels: Channels::default(),
             undo: Kept::new(operations::UNDO_LIFE),
         }
+    }
+
+    /// Connects the supervisor so probe requests can ask it for duplicate links.
+    #[must_use]
+    pub fn with_supervisor(mut self, supervisor: Arc<Supervisor>) -> Self {
+        self.supervisor = Some(supervisor);
+        self
     }
 
     /// The channels to the phone that are set up; the others answer `channel.off`.

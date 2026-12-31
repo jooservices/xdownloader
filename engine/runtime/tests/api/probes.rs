@@ -180,3 +180,15 @@ async fn a_disk_that_refuses_gives_no_free_space() {
     let answer = rig.post(PROBES, &json!({ "url": link("/a.bin") })).await;
     assert_eq!(answer.body["free_bytes"], 0);
 }
+
+#[tokio::test]
+async fn a_probe_reports_duplicate_of_for_a_normalised_match_ac3() {
+    let rig = rig().await;
+    let id = rig.fake.seed("/a.bin", 1);
+    rig.fake.all.lock().unwrap()[0].request.link = "http://A.example:80/a.bin".into();
+    let answer = rig
+        .post(PROBES, &json!({ "url": "http://a.example/a.bin" }))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body["duplicate_of"], id);
+}

@@ -9,10 +9,10 @@ use xd_core::control::{
     ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
     State, Target,
 };
-use xd_core::files::{Files, Removal};
+use xd_core::files::{Files, OnExisting, Removal};
 use xd_core::module::Registry;
 use xd_core::source::Item;
-use xd_core::supervisor::{Supervisor, Work};
+use xd_core::supervisor::{Supervisor, Work, on_existing_of};
 use xd_core::transition::Signal;
 use xd_platform_files::DiskFiles;
 use xd_store_kit::StoreError;
@@ -28,7 +28,6 @@ use crate::store::SqliteDownloads;
 pub(crate) struct Commands {
     supervisor: Arc<Supervisor>,
     store: Arc<SqliteDownloads>,
-    diary: Arc<Diary>,
     events: Events,
     settings: Option<Arc<Settings>>,
     placement: Option<(Arc<RwLock<Registry>>, Arc<DiskFiles>)>,
@@ -37,15 +36,19 @@ pub(crate) struct Commands {
 impl Commands {
     pub(crate) fn new(store: Arc<SqliteDownloads>, work: Arc<dyn Work>, events: Events) -> Self {
         let diary = Arc::new(Diary::new(store.clone()));
-        let supervisor = Arc::new(Supervisor::by_caller(diary.clone(), work, events.clone()));
+        let supervisor = Arc::new(Supervisor::by_caller(diary, work, events.clone()));
         Self {
             supervisor,
             store,
-            diary,
             events,
             settings: None,
             placement: None,
         }
+    }
+
+    /// The supervisor under these commands, for read-only lookups such as duplicate detection.
+    pub(crate) fn supervisor(&self) -> Arc<Supervisor> {
+        self.supervisor.clone()
     }
 
     /// Records a Save to folder in the library settings when a download is added.
@@ -67,17 +70,15 @@ impl Commands {
 
     /// The download with the folder the placers of the modules give it, when the user chose none.
     /// The name is the one that is stored; the server is not asked yet.
-    async fn placed(&self, mut snapshot: Snapshot) -> Snapshot {
+    async fn placed(&self, mut new: New) -> New {
         let Some((registry, files)) = &self.placement else {
-            return snapshot;
+            return new;
         };
-        let new = New {
-            request: snapshot.request.clone(),
-            target: snapshot.target.clone(),
-            ..New::default()
-        };
+        let raw_name = new.target.name.clone().unwrap_or_else(|| {
+            xd_source_http::file_name(&http::HeaderMap::new(), &new.request.link)
+        });
         let item = Item {
-            name: snapshot.name.clone(),
+            name: xd_core::names::legal(&raw_name, xd_core::names::System::Windows),
             size: None,
             validator: None,
             modified: None,
@@ -90,12 +91,25 @@ impl Commands {
         if let Some(target) = placed
             && files.make_folder(&target.root, &target.folder).is_ok()
         {
-            snapshot.target = Target {
-                name: snapshot.target.name.clone(),
+            new.target = Target {
+                name: new.target.name.clone(),
                 ..target
             };
         }
-        snapshot
+        new
+    }
+
+    /// Downloads a completed download again, refusing any download that is not completed.
+    async fn again(&self, id: &str) -> Result<String, ControlError> {
+        let orig = self
+            .supervisor
+            .snapshot(id)
+            .await
+            .ok_or(ControlError::NotFound)?;
+        if orig.state != State::Completed {
+            return Err(denied("file.exists"));
+        }
+        self.supervisor.again(id).await
     }
 
     /// The task that starts the queued downloads by the limits of their queues.
@@ -146,69 +160,6 @@ pub(crate) fn now_ms() -> i64 {
     since.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// 26 characters: the time in milliseconds, then random ones; both in the alphabet of ULID.
-fn new_id() -> String {
-    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).expect("the system gives random bytes");
-    let time = u64::try_from(now_ms()).unwrap_or_default();
-    let letter = |bits: u64| char::from(ALPHABET[(bits & 31) as usize]);
-    let stamp = (0..10).rev().map(|n| letter(time >> (5 * n)));
-    let noise = random.iter().map(|byte| letter(u64::from(*byte)));
-    format!("dl_{}", stamp.chain(noise).collect::<String>())
-}
-
-/// The name of a file without a folder, and without what a system does not allow in a name.
-fn clean(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let safe: String = last
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    match safe.trim_matches([' ', '.']) {
-        "" => "download".to_owned(),
-        name => name.to_owned(),
-    }
-}
-
-/// The download as it is stored when it is added: the name is the one the user gave, or the last
-/// part of the link; the server is not asked yet.
-fn made(mut new: New) -> Snapshot {
-    if new.target.root.is_empty() {
-        new.target.root = DEFAULT_ROOT.to_owned();
-    }
-    let given = new.target.name.clone();
-    let name = given
-        .unwrap_or_else(|| xd_source_http::file_name(&http::HeaderMap::new(), &new.request.link));
-    let state = match new.desired {
-        Desired::Running => State::Queued,
-        Desired::Paused => State::Paused,
-    };
-    Snapshot {
-        id: new_id(),
-        name: clean(&name),
-        target: new.target,
-        request: new.request,
-        desired: new.desired,
-        state,
-        hold: None,
-        paused_by: None,
-        done: 0,
-        size: None,
-        owner: new.owner,
-        by: new.by,
-        group: new.group,
-        plan: new.plan,
-        failure: None,
-        added_at: now_ms(),
-        revision: 1,
-    }
-}
-
 /// The error of the contract as the store of the engine names it.
 fn inward(error: xd_test_kit::store_suite::StoreError) -> StoreError {
     use xd_test_kit::store_suite::StoreError as Outer;
@@ -227,21 +178,20 @@ fn kept(error: StoreError) -> ControlError {
 
 #[async_trait]
 impl Downloads for Commands {
-    async fn add(&self, new: New) -> Result<String, ControlError> {
-        let made = made(new);
+    async fn add(&self, mut new: New) -> Result<String, ControlError> {
+        if on_existing_of(&new.request) == OnExisting::Replace
+            && let Some(existing_id) = self.supervisor.duplicate_of(&new.request.link).await
+        {
+            return self.again(&existing_id).await;
+        }
+        if new.target.root.is_empty() {
+            new.target.root = DEFAULT_ROOT.to_owned();
+        }
         // Only a folder the user chose is remembered, not one a category chose.
-        let chosen = made.target.folder.clone();
-        let snapshot = self.placed(made).await;
-        let id = snapshot.id.clone();
-        let event = Event::Changed {
-            id: id.clone(),
-            revision: snapshot.revision,
-        };
-        let stored = self.diary.add(&snapshot, &event).await;
-        stored.map_err(kept)?;
+        let chosen = new.target.folder.clone();
+        let new = self.placed(new).await;
+        let id = self.supervisor.add(new).await?;
         self.remember(&chosen).await;
-        let _ = self.events.0.send(event);
-        self.supervisor.adopt(snapshot, None).await;
         Ok(id)
     }
 
@@ -377,35 +327,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_id_has_26_characters_after_dl_and_is_new_every_time() {
-        let (a, b) = (new_id(), new_id());
+    #[tokio::test]
+    async fn an_id_has_26_characters_after_dl_and_is_new_every_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let a = commands
+            .add(new("https://h/a", Desired::Paused))
+            .await
+            .unwrap();
+        let b = commands
+            .add(new("https://h/b", Desired::Paused))
+            .await
+            .unwrap();
         assert!(a.starts_with("dl_"), "{a}");
         assert_eq!(a.len(), 29, "{a}");
         assert!(a[3..].bytes().all(|c| c.is_ascii_alphanumeric()));
         assert_ne!(a, b);
     }
 
-    #[test]
-    fn a_name_is_one_part_that_every_system_accepts() {
-        let names = [
-            ("a/b\\c.txt", "c.txt"),
-            ("a<b>:c\"d|e?f*.bin", "a_b__c_d_e_f_.bin"),
-            ("line\nbreak", "line_break"),
-            ("  ..  ", "download"),
-            ("", "download"),
-        ];
-        for (name, clean_name) in names {
-            assert_eq!(clean(name), clean_name, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_new_download_is_named_by_the_user_or_by_its_link() {
-        let by_link = made(new("https://h/dir/file%20one.zip?x=1", Desired::Running));
-        assert_eq!(by_link.name, "file one.zip");
+    #[tokio::test]
+    async fn a_new_download_is_named_by_the_user_or_by_its_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let by_link_id = commands
+            .add(new("https://h/dir/file.zip?x=1", Desired::Running))
+            .await
+            .unwrap();
+        let by_link = commands.get(&by_link_id).await.unwrap();
+        assert_eq!(by_link.name, "file.zip");
         assert_eq!((by_link.state, by_link.revision), (State::Queued, 1));
         assert_eq!(by_link.target.root, DEFAULT_ROOT);
+
         let mut own = new("https://h/x", Desired::Paused);
         own.target = Target {
             root: "other".into(),
@@ -413,12 +365,43 @@ mod tests {
             name: Some("mine.bin".into()),
         };
         own.plan = Plan::default();
-        let made = made(own);
+        let own_id = commands.add(own).await.unwrap();
+        let stored = commands.get(&own_id).await.unwrap();
         assert_eq!(
-            (made.name.as_str(), made.state),
-            ("mine.bin", State::Paused)
+            (stored.name.as_str(), stored.state, stored.done),
+            ("mine.bin", State::Paused, 0)
         );
-        assert_eq!(made.target.root, "other");
+        assert_eq!(stored.target.root, "other");
+    }
+
+    #[tokio::test]
+    async fn again_refuses_unknown_or_incomplete_and_redownloads_completed_ac2() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+        assert_eq!(
+            commands.again("dl_missing").await,
+            Err(ControlError::NotFound)
+        );
+
+        let id = commands
+            .add(new("https://h/a.bin", Desired::Paused))
+            .await
+            .unwrap();
+        assert_eq!(commands.again(&id).await, Err(denied("file.exists")));
+
+        let mut done = store.one(&id).await.unwrap().unwrap();
+        done.state = State::Completed;
+        store.put(&done, None, None).await.unwrap();
+        commands
+            .adopt_stored(&DiskFiles::new(BTreeMap::new()))
+            .await
+            .unwrap();
+
+        let fresh = commands.again(&id).await.unwrap();
+        assert_ne!(fresh, id);
+        let stored = commands.get(&fresh).await.unwrap();
+        assert_eq!(stored.state, State::Queued);
+        assert_eq!(on_existing_of(&stored.request), OnExisting::Replace);
     }
 
     #[test]
@@ -636,7 +619,31 @@ mod tests {
             .add(new("https://h/a", Desired::Paused))
             .await
             .unwrap();
-        let other = made(new("https://h/b", Desired::Paused));
+        let other = Snapshot {
+            id: "dl_00000000000000000000000099".into(),
+            name: "b".into(),
+            target: Target {
+                root: DEFAULT_ROOT.into(),
+                ..Target::default()
+            },
+            request: Request {
+                link: "https://h/b".into(),
+                ..Request::default()
+            },
+            desired: Desired::Paused,
+            state: State::Paused,
+            hold: None,
+            paused_by: None,
+            done: 0,
+            size: None,
+            owner: "local".into(),
+            by: "user".into(),
+            group: None,
+            plan: Plan::default(),
+            failure: None,
+            added_at: now_ms(),
+            revision: 1,
+        };
         store.put(&other, None, None).await.unwrap();
         let gone = commands.remove(&other.id, None, None).await;
         assert_eq!(gone, Err(ControlError::NotFound));
