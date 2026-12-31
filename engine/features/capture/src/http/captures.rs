@@ -1,11 +1,12 @@
 //! `/captures`: the clicks of the browser that the engine is asked to take.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
+use axum::{Extension, Json};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes};
 
@@ -20,6 +21,9 @@ fn missing() -> Problem {
 fn invalid(field: &str) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid").with("field", field)
 }
+
+/// Clock returning milliseconds since 1970 UTC.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 fn now() -> i64 {
     let since = SystemTime::now()
@@ -64,6 +68,7 @@ impl From<Dropped> for Problem {
 )]
 pub(crate) async fn post(
     State(api): State<ApiState>,
+    Extension(clock): Extension<Clock>,
     actor: Actor,
     headers: HeaderMap,
     body: Bytes,
@@ -74,7 +79,7 @@ pub(crate) async fn post(
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .map_or_else(|| key_of(&new.request), str::to_owned);
-    let made = offer(&api.pool, api.downloads.as_ref(), &key, new, now()).await?;
+    let made = offer(&api.pool, api.downloads.as_ref(), &key, new, clock()).await?;
     let shown = look(&api.pool, api.downloads.as_ref(), &api.events, &made.id)
         .await?
         .unwrap_or(made);
@@ -122,9 +127,15 @@ pub(crate) async fn delete(
 
 /// The routes of this part: a viewer reads, a member offers and drops.
 pub fn routes() -> Guarded {
+    routes_with_clock(Arc::new(now))
+}
+
+/// The routes of this part using `clock` for the duplicate-click window.
+pub fn routes_with_clock(clock: Clock) -> Guarded {
     let router = OpenApiRouter::new()
         .routes(routes!(post))
-        .routes(routes!(get, delete));
+        .routes(routes!(get, delete))
+        .layer(Extension(clock));
     Guarded {
         routes: Routes {
             module: "capture",

@@ -12,6 +12,9 @@ const TICK: Duration = Duration::from_millis(25);
 /// Opens the Web UI of the engine on a port; the error is the code of the system.
 type Opener<'a> = &'a dyn Fn(u16) -> Result<(), String>;
 
+/// Checks whether `home` can start a new engine or already has one.
+type Preflight<'a> = &'a dyn Fn(&Path) -> Result<(), StartError>;
+
 /// Opens the Web UI of the engine that runs, or starts the engine and lets it open the Web UI.
 /// Returns the address of the Web UI.
 ///
@@ -59,12 +62,18 @@ fn launch(
     extra: &[&str],
     open: Opener<'_>,
 ) -> Result<String, StartError> {
-    let port = match preflight(home) {
-        Err(StartError::AlreadyRunning { port: 0 }) => {
-            // A test writes engine.json here. A second thread cannot promise to lose that race on Windows.
-            on_waiting();
-            wait_port(home)?
-        }
+    launch_with(home, &preflight, program, extra, open)
+}
+
+fn launch_with(
+    home: &Path,
+    check: Preflight<'_>,
+    program: &Path,
+    extra: &[&str],
+    open: Opener<'_>,
+) -> Result<String, StartError> {
+    let port = match check(home) {
+        Err(StartError::AlreadyRunning { port: 0 }) => wait_port(home)?,
         Err(StartError::AlreadyRunning { port }) => {
             let _ = open(port);
             port
@@ -134,11 +143,6 @@ fn wait_started(home: &Path, child: &mut Child) -> Result<u16, StartError> {
     }
 }
 
-fn on_waiting() {
-    #[cfg(test)]
-    tests::fire_waiting();
-}
-
 fn ended(home: &Path, status: std::process::ExitStatus) -> Result<u16, StartError> {
     if status.code() == Some(3) {
         return wait_port(home);
@@ -192,17 +196,6 @@ mod tests {
     use std::cell::RefCell;
     use xd_runtime::acquire;
 
-    thread_local! {
-        static WAITING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
-    }
-
-    pub(super) fn fire_waiting() {
-        let run = WAITING.with(|slot| slot.borrow_mut().take());
-        if let Some(run) = run {
-            run();
-        }
-    }
-
     fn engine_json(home: &Path, port: u16, pid: u32) {
         let text = format!(r#"{{"port":{port},"pid":{pid},"version":"1"}}"#);
         std::fs::write(home.join("engine.json"), text).unwrap();
@@ -242,13 +235,22 @@ mod tests {
     fn an_engine_that_is_starting_opens_the_browser_itself() {
         let home = tempfile::tempdir().unwrap();
         let _lock = acquire(home.path()).unwrap();
+        let (checked_tx, checked_rx) = std::sync::mpsc::sync_channel(1);
         let later = home.path().to_path_buf();
-        WAITING.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(move || engine_json(&later, 17483, 1)));
+        let writer = std::thread::spawn(move || {
+            checked_rx.recv().unwrap();
+            engine_json(&later, 17483, 1);
         });
+        let check = |dir: &Path| {
+            let state = preflight(dir);
+            assert!(matches!(state, Err(StartError::AlreadyRunning { port: 0 })));
+            checked_tx.send(()).unwrap();
+            state
+        };
         let opened = RefCell::new(vec![]);
         let open = recorder(&opened);
-        let found = launch(home.path(), Path::new("missing"), &[], &open).unwrap();
+        let found = launch_with(home.path(), &check, Path::new("missing"), &[], &open).unwrap();
+        writer.join().unwrap();
         assert!(opened.borrow().is_empty());
         assert_eq!(found, "http://127.0.0.1:17483/");
     }

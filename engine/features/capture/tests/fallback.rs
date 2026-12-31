@@ -3,19 +3,18 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::Method;
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
-use tower::ServiceExt;
-use xd_api_kit::{ApiState, assemble_guarded};
+use xd_api_kit::ApiState;
 use xd_core::control::{
     ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
     State, Stop,
@@ -499,6 +498,7 @@ struct Harness {
     dir: TempDir,
     pool: Pool,
     api: ApiState,
+    clock: Arc<AtomicI64>,
     stop: watch::Sender<bool>,
     watcher: tokio::task::JoinHandle<()>,
 }
@@ -540,9 +540,14 @@ impl Harness {
             dir,
             pool,
             api,
+            clock: Arc::new(AtomicI64::new(10_000)),
             stop,
             watcher,
         }
+    }
+
+    fn advance(&self, ms: i64) {
+        self.clock.fetch_add(ms, Ordering::SeqCst);
     }
 
     async fn call(
@@ -552,27 +557,7 @@ impl Harness {
         key: Option<&str>,
         body: Option<&Value>,
     ) -> (u16, Value) {
-        let (router, _) = assemble_guarded(
-            vec![xd_feature_capture::http::captures::routes()],
-            self.api.clone(),
-        );
-        let mut req = axum::http::Request::builder()
-            .method(method)
-            .uri(format!("/api/v1{uri}"));
-        if let Some(key) = key {
-            req = req.header("idempotency-key", key);
-        }
-        let body = body.map(Value::to_string).unwrap_or_default();
-        let resp = router
-            .oneshot(req.body(axum::body::Body::from(body)).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        call_with_clock(&self.api, &self.clock, method, uri, key, body).await
     }
 
     async fn stop(self) {
@@ -694,8 +679,17 @@ async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1(
         .collect();
     assert_eq!(returns.len(), 1);
 
-    // A repeated key is checked in the capture tests, with a clock the test sets. This fallback
-    // can outlast the three-second window, so a second POST here is not a stable check.
+    // Same click within 3s (controlled clock, independent of wall-clock speed) gets refused
+    // with source.refused (click given back, XDWL-258).
+    harness.advance(2_999);
+    let (again_status, again) = harness
+        .call(Method::POST, "/captures", Some("k-ac1"), Some(&body))
+        .await;
+    assert_eq!(again_status, 403);
+    assert_eq!(again["code"], "capture.refused");
+    assert_eq!(again["values"]["reason"], REFUSED);
+    assert_eq!(server.seen().len(), 2);
+
     harness.stop().await;
 }
 
@@ -1658,4 +1652,96 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
         .await
         .expect("watcher did not exit when stopped")
         .unwrap();
+}
+
+async fn call_with_clock(
+    api: &ApiState,
+    clock: &Arc<AtomicI64>,
+    method: Method,
+    uri: &str,
+    key: Option<&str>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let clock = Arc::clone(clock);
+    let routes = xd_feature_capture::http::captures::routes_with_clock(Arc::new(move || {
+        clock.load(Ordering::SeqCst)
+    }));
+    support::call_api(api, routes, method, uri, key, body).await
+}
+
+#[tokio::test]
+async fn test_repeated_key_follows_controlled_clock_window_ac1() {
+    let world = fake_world().await;
+    let clock = Arc::new(AtomicI64::new(10_000));
+    let body = fake_input("https://a.test/refused.zip");
+
+    let (status, created) = call_with_clock(
+        &world.api,
+        &clock,
+        Method::POST,
+        "/captures",
+        Some("k-clock"),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    // Plain attempt fails 403 -> retries with full headers (dl_2) -> also fails 403 -> refused.
+    world
+        .fake
+        .set("dl_1", State::Failed, 0, Some(Failure::new(REFUSED)));
+    let _ = look(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &id,
+    )
+    .await
+    .unwrap();
+    world
+        .fake
+        .set("dl_2", State::Failed, 0, Some(Failure::new(REFUSED)));
+    let refused = look(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        refused.state,
+        xd_feature_capture::domain::capture::State::Refused
+    );
+
+    // Still inside the 3s controlled-clock window: repeated key is refused with source.refused.
+    clock.fetch_add(2_999, Ordering::SeqCst);
+    let (again_status, again) = call_with_clock(
+        &world.api,
+        &clock,
+        Method::POST,
+        "/captures",
+        Some("k-clock"),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(again_status, 403);
+    assert_eq!(again["code"], "capture.refused");
+    assert_eq!(again["values"]["reason"], REFUSED);
+
+    // Once the controlled clock passes 3s, the same key starts a fresh capture (proves controlled clock).
+    clock.fetch_add(2, Ordering::SeqCst);
+    let (fresh_status, fresh) = call_with_clock(
+        &world.api,
+        &clock,
+        Method::POST,
+        "/captures",
+        Some("k-clock"),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(fresh_status, 201);
+    assert_ne!(fresh["id"], id);
 }

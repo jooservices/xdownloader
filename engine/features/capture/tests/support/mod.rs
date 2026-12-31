@@ -155,18 +155,16 @@ pub async fn world() -> World {
     }
 }
 
-/// One call through the real router with the local admin as actor; `key` is the Idempotency-Key.
-pub async fn call(
-    world: &World,
+/// One call through `routes` with the local admin as actor; `key` is the Idempotency-Key.
+pub async fn call_api(
+    api: &ApiState,
+    routes: xd_api_kit::Guarded,
     method: Method,
     uri: &str,
     key: Option<&str>,
     body: Option<&Value>,
 ) -> (u16, Value) {
-    let (router, _) = assemble_guarded(
-        vec![xd_feature_capture::http::captures::routes()],
-        world.api.clone(),
-    );
+    let (router, _) = assemble_guarded(vec![routes], api.clone());
     let mut request = axum::http::Request::builder()
         .method(method)
         .uri(format!("/api/v1{uri}"));
@@ -184,6 +182,25 @@ pub async fn call(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+/// One call through the real router with the local admin as actor; `key` is the Idempotency-Key.
+pub async fn call(
+    world: &World,
+    method: Method,
+    uri: &str,
+    key: Option<&str>,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    call_api(
+        &world.api,
+        xd_feature_capture::http::captures::routes(),
+        method,
+        uri,
+        key,
+        body,
+    )
+    .await
 }
 
 pub fn input(link: &str) -> Value {
