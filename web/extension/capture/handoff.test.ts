@@ -48,7 +48,11 @@ interface SessionMock {
   set: ReturnType<typeof vi.fn>;
 }
 
-function createSessionMock(initial: Record<string, unknown> = {}): SessionMock {
+function createSessionMock(
+  initial: Record<string, unknown> = {},
+  proxyValue: unknown = { mode: "direct" },
+  proxyLevel = "controllable_by_this_extension",
+): SessionMock {
   const data: Record<string, unknown> = { ...initial };
   const get = vi.fn(async (keys: string | string[] | null) => {
     if (keys === null) return { ...data };
@@ -58,15 +62,15 @@ function createSessionMock(initial: Record<string, unknown> = {}): SessionMock {
   const set = vi.fn(async (items: Record<string, unknown>) => {
     Object.assign(data, items);
   });
-  vi.stubGlobal("chrome", { ...directProxyApi(), storage: { session: { get, set } } });
+  vi.stubGlobal("chrome", { ...proxyApi(proxyValue, proxyLevel), storage: { session: { get, set } } });
   return { data, get, set };
 }
 
-function directProxyApi() {
+function proxyApi(value: unknown = { mode: "direct" }, levelOfControl = "controllable_by_this_extension") {
   return {
     proxy: {
       settings: {
-        get: vi.fn(async () => ({ levelOfControl: "controllable_by_this_extension", value: { mode: "direct" } })),
+        get: vi.fn(async () => ({ levelOfControl, value })),
       },
     },
   };
@@ -339,6 +343,42 @@ describe("handoff integration and edge cases", () => {
     }
   });
 
+  it("AC1 proxy integration: sends the browser fixed proxy with the capture", async () => {
+    const proxy = {
+      mode: "fixed_servers",
+      rules: { singleProxy: { host: "127.0.0.1", port: 3128, scheme: "http" }, bypassList: ["localhost"] },
+    };
+    createSessionMock({}, proxy);
+    const host = createFakeHost({
+      helloEngine: "0.1.0",
+      onPost: () => ({ status: 201, body: { id: "cap_proxy", state: "receiving", download_id: "dl_1", reason: null } }),
+    });
+    const fake = createFakeBrowser({ connectHost: host.connectHost });
+
+    expect(await handle(downloadItem({ id: 45 }), fake.browser)).toBe("confirmed");
+
+    expect(host.calls[0]?.body).toMatchObject({
+      proxy: { type: "http", host: "127.0.0.1", port: 3128, bypass: ["localhost"] },
+    });
+    expect(fake.downloads.cancel).toHaveBeenCalledWith(45);
+  });
+
+  it("AC2 proxy integration: leaves a proxy controlled by another extension to the browser", async () => {
+    createSessionMock(
+      {},
+      { mode: "fixed_servers", rules: { singleProxy: { host: "127.0.0.1", port: 3128 } } },
+      "controlled_by_other_extensions",
+    );
+    const host = createFakeHost({ helloEngine: "0.1.0" });
+    const fake = createFakeBrowser({ connectHost: host.connectHost });
+
+    expect(await handle(downloadItem({ id: 46 }), fake.browser)).toBe("returned");
+
+    expect(host.calls.some((call) => call.method === "POST" && call.path === "/captures")).toBe(false);
+    expect(fake.downloads.resume).toHaveBeenCalledWith(46);
+    expect(fake.downloads.cancel).not.toHaveBeenCalled();
+  });
+
   it("AC2 integration: engine accepts but gets no data -> after 10 s browser resumes, DELETE is sent, exactly one file exists", async () => {
     const dir = await mkdtemp(join(tmpdir(), "xdwl-254-ac2-"));
     try {
@@ -604,7 +644,7 @@ describe("handoff integration and edge cases", () => {
   });
 
   it("works safely when chrome.storage.session is missing or rejects", async () => {
-    vi.stubGlobal("chrome", directProxyApi());
+    vi.stubGlobal("chrome", proxyApi());
     const host = createFakeHost({
       onPost: () => ({
         status: 201,
@@ -616,7 +656,7 @@ describe("handoff integration and edge cases", () => {
     expect(await handle(downloadItem({ id: 60 }), fake.browser)).toBe("confirmed");
 
     vi.stubGlobal("chrome", {
-      ...directProxyApi(),
+      ...proxyApi(),
       storage: {
         session: {
           get: vi.fn(async () => {
