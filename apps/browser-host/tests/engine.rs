@@ -73,6 +73,7 @@ async fn nothing_is_known_without_files_and_a_missing_program_does_not_start() {
     let home = TempDir::new().unwrap();
     let missing = engine(home.path(), "/no/such/program");
     assert_eq!(missing.version(), "");
+    assert_eq!(missing.port(), None);
     assert_eq!(
         missing.call(&health()).await.unwrap_err(),
         Failure::NotStarted
@@ -130,12 +131,14 @@ async fn the_version_comes_from_engine_json() {
     let home = TempDir::new().unwrap();
     announce(home.path(), 9);
     assert_eq!(engine(home.path(), "x").version(), "");
+    assert_eq!(engine(home.path(), "x").port(), Some(9));
     std::fs::write(
         home.path().join("engine.json"),
         json!({"port": 9, "version": "1.2.3"}).to_string(),
     )
     .unwrap();
     assert_eq!(engine(home.path(), "x").version(), "1.2.3");
+    assert_eq!(engine(home.path(), "x").port(), Some(9));
 }
 
 #[tokio::test]

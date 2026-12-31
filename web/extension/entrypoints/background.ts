@@ -14,6 +14,7 @@ let capturedCount = 0;
 
 const caught = installCaught({
   call: (method, path, body, headers) => bridge.call(method, path, body, headers),
+  engineOrigin: () => bridge.engineOrigin(),
   session: readSession,
   download: (link) => chrome.downloads.download({ url: link }),
   open: (url) => {

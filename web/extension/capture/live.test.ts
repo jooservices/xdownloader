@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PROTOCOL_VERSION, createBridge } from "../bridge/port.ts";
 import { ENGINE_ORIGIN, SKIP_KEY, type Caller, type SessionArea } from "./notice.ts";
 import { installCaught, type HostWire, type LiveDeps, type LivePort } from "./live.ts";
 
@@ -92,7 +93,11 @@ interface Rig {
   release(): void;
 }
 
-function rig(area: SessionArea | undefined, call?: Caller["call"]): Rig {
+function rig(
+  area: SessionArea | undefined,
+  call?: Caller["call"],
+  engineOrigin: () => string | undefined = () => undefined,
+): Rig {
   const hub = new Hub();
   const calls: string[] = [];
   const opened: string[] = [];
@@ -112,6 +117,7 @@ function rig(area: SessionArea | undefined, call?: Caller["call"]): Rig {
         if (method === "DELETE") return undefined;
         throw new Error(`${method} ${path}`);
       }),
+    engineOrigin,
     session: () => area,
     download: async (link) => {
       downloaded.push(link);
@@ -231,6 +237,7 @@ describe("notice wiring", () => {
     const hub = new Hub();
     const live = installCaught({
       call: async () => undefined,
+      engineOrigin: () => undefined,
       session: () => ({
         get: () => new Promise(() => undefined),
         set: async () => undefined,
@@ -321,6 +328,24 @@ describe("notice wiring", () => {
     expect(box.opened).toEqual([`${ENGINE_ORIGIN}/downloads/a%2Fb/overview`, `${ENGINE_ORIGIN}/downloads`]);
   });
 
+  it("AC1 opens the download on the port reported by the bridge", async () => {
+    const messages: Array<(message: unknown) => void> = [];
+    const bridge = createBridge(() => ({
+      postMessage: () => undefined,
+      onMessage: {
+        addListener: (callback) => messages.push((message) => callback(message as never)),
+      },
+      onDisconnect: { addListener: () => undefined },
+    }));
+    bridge.listen([], () => undefined);
+    messages[0]?.({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0", port: 17485 });
+    const box = rig(memory(), undefined, () => bridge.engineOrigin());
+    const page = new Port("caught", { tab: { id: 1 } });
+    box.hub.connect(page);
+    await page.receive({ type: "view", downloadId: "dl_1" });
+    expect(box.opened).toEqual(["http://127.0.0.1:17485/downloads/dl_1/overview"]);
+  });
+
   it("AC2 asks the browser to download before the engine deletes the file", async () => {
     const area = memory({ "handoff:7": { captureId: "cap_1" } });
     const box = rig(area);
@@ -352,6 +377,7 @@ describe("notice wiring", () => {
         if (method === "GET") return { id: "dl_1", name: "a.zip", size: 4, url: "https://files.example/a.zip", revision: 2 };
         return undefined;
       },
+      engineOrigin: () => undefined,
       session: () => memory({ "handoff:7": { captureId: "cap_1" }, [SKIP_KEY]: [] }),
       download: () => {
         downloads += 1;
@@ -439,6 +465,7 @@ describe("notice wiring", () => {
         if (method === "GET") return { id: "dl_1", name: "a.zip", size: 4, url: "https://files.example/a.zip", revision: 2 };
         return undefined;
       },
+      engineOrigin: () => undefined,
       session: () => (open ? area : undefined),
       download: async () => 1,
       open: () => undefined,
@@ -521,6 +548,7 @@ describe("notice wiring", () => {
         }
         return Promise.resolve(undefined);
       },
+      engineOrigin: () => undefined,
       session: () => area,
       download: async () => 1,
       open: () => undefined,
@@ -609,6 +637,7 @@ describe("notice wiring", () => {
         if (method === "GET") return { id: "dl_1", name: "a.zip", size: 4, url: "https://files.example/a.zip", revision: 2 };
         return undefined;
       },
+      engineOrigin: () => undefined,
       session: () => area,
       download: async () => {
         throw new Error("blocked");
@@ -640,6 +669,7 @@ describe("notice wiring", () => {
         if (method === "GET") return { id: "dl_1", name: "a.zip", size: 4, url: "https://files.example/a.zip", revision: 2 };
         return undefined;
       },
+      engineOrigin: () => undefined,
       session: () => area,
       download: async (link) => {
         downloaded.push(link);

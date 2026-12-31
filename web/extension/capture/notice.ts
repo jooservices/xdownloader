@@ -5,7 +5,7 @@
 export const NOTICE_MS = 6_000;
 export const UNREACHABLE_MS = 5_000;
 export const HEALTH_GAP_MS = 1_000;
-/** The usual engine port. The host does not report the port it actually bound. */
+/** The usual engine port, used only when the host cannot report a known engine port. */
 export const ENGINE_ORIGIN = "http://127.0.0.1:17480";
 export const SKIP_KEY = "return-skip";
 const HANDOFF_PREFIX = "handoff:";

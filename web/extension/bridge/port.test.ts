@@ -148,6 +148,29 @@ describe("the bridge to the host", () => {
     ports[1]?.say({ type: "reply", id: 2, status: 200, body: "ok" });
     expect(await second).toBe("ok");
   });
+
+  it("reports the engine origin from hello and clears it when the host disconnects", () => {
+    const { bridge, ports } = setup();
+    expect(bridge.engineOrigin()).toBeUndefined();
+    bridge.listen([], () => undefined);
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0", port: 17485 });
+    expect(bridge.engineOrigin()).toBe("http://127.0.0.1:17485");
+    ports[0]?.close();
+    expect(bridge.engineOrigin()).toBeUndefined();
+  });
+
+  it("leaves the origin unknown when hello has no usable port", () => {
+    const { bridge, ports } = setup();
+    bridge.listen([], () => undefined);
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "" });
+    expect(bridge.engineOrigin()).toBeUndefined();
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0", port: 0 });
+    expect(bridge.engineOrigin()).toBeUndefined();
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0", port: 65_536 });
+    expect(bridge.engineOrigin()).toBeUndefined();
+    ports[0]?.say({ type: "hello", version: PROTOCOL_VERSION, engine: "0.1.0", port: 17485.5 });
+    expect(bridge.engineOrigin()).toBeUndefined();
+  });
 });
 
 describe("the shared bridge", () => {
