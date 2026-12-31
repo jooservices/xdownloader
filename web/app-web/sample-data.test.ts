@@ -40,6 +40,7 @@ describe("design sample data", () => {
       "/api/v1/storage/roots",
       "/api/v1/lanes",
       "/api/v1/credentials",
+      "/api/v1/clients",
       "/api/v1/tags",
       "/api/v1/saved-filters",
     ];
@@ -48,8 +49,9 @@ describe("design sample data", () => {
     expect(await json(replies[0] as Response)).toMatchObject({ capabilities: expect.arrayContaining(["tags"]) });
     expect(await json(replies[2] as Response)).toMatchObject({ total: 15, items: expect.any(Array) });
     expect(await json(replies[3] as Response)).toMatchObject({ counts: { running: 3, completed: 5 } });
-    expect(await json(replies[10] as Response)).toMatchObject([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]);
-    expect(await json(replies[11] as Response)).toMatchObject([{ id: "sf_blender", name: "Từ Blender", pinned: true }]);
+    expect(await json(replies[10] as Response)).toMatchObject([{ id: "cl_chrome", name: "Chrome", kind: "extension" }]);
+    expect(await json(replies[11] as Response)).toMatchObject([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]);
+    expect(await json(replies[12] as Response)).toMatchObject([{ id: "sf_blender", name: "Từ Blender", pinned: true }]);
     const reader = (replies[1] as Response).body?.getReader();
     const first = await reader?.read();
     expect(new TextDecoder().decode(first?.value)).toContain("event: progress");

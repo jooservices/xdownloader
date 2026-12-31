@@ -211,6 +211,7 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/storage/roots": () => json([{ id: ROOT_ID, path: "/downloads", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: true }]),
   "/api/v1/lanes": () => json([]),
   "/api/v1/credentials": () => json([]),
+  "/api/v1/clients": () => json([{ id: "cl_chrome", name: "Chrome", kind: "extension", role: "member", scope: "add_only", created_at: "2026-12-22T20:00:00Z", last_used_at: "2026-12-22T20:30:00Z" }]),
   "/api/v1/tags": () => json([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]),
   "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
 };

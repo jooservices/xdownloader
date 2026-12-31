@@ -2,10 +2,10 @@ import { Icon } from "@xdownloader/blocks/Icon.tsx";
 import { OfflineBanner } from "@xdownloader/blocks/OfflineBanner.tsx";
 import { SideList, type Mode, type Place } from "@xdownloader/blocks/SideList.tsx";
 import { SpeedMeter } from "@xdownloader/blocks/SpeedMeter.tsx";
-import { pauseAll, useCapabilities, useConnection, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "@xdownloader/data";
+import { needsSetup, pauseAll, useCapabilities, useConnection, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "@xdownloader/data";
 import { useText } from "@xdownloader/design/i18n";
 import { useEffect, useState, type JSX } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router";
+import { Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { addressOf, placeOf, visiblePages } from "./frame-model.ts";
 import { pages } from "./pages.ts";
 import { PALETTE } from "./PaletteRoute.tsx";
@@ -89,6 +89,10 @@ function Bar(p: { lost: boolean; busy: boolean }): JSX.Element {
   );
 }
 
+function isBusy(summary: ReturnType<typeof useSummary>): boolean {
+  return summary !== undefined && summary.counts.running + summary.counts.queued > 0;
+}
+
 /** The frame of the web app: top bar with the speed, the side list, the bar with the two buttons, and the view. */
 export function AppFrame(): JSX.Element {
   const t = useText();
@@ -111,6 +115,9 @@ export function AppFrame(): JSX.Element {
     close();
     navigate(addressOf(place, pages));
   };
+  if (needsSetup(capabilities)) {
+    return <Navigate to="/setup" replace />;
+  }
   return (
     <div className="frame" data-menu={menu}>
       <header className="frame-top">
@@ -141,7 +148,7 @@ export function AppFrame(): JSX.Element {
       </aside>
       <main className="frame-main">
         {state !== "open" && <OfflineBanner state={state} onRetry={retry} />}
-        <Bar lost={lost} busy={summary !== undefined && summary.counts.running + summary.counts.queued > 0} />
+        <Bar lost={lost} busy={isBusy(summary)} />
         <div className="frame-content">
           <Outlet context={{ mode }} />
         </div>
