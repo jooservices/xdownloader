@@ -473,6 +473,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+    let challenges = http::capture_looker(&registry).await;
     let features =
         feature_routes(&pool, &registry, cx.downloads.clone(), module_ids, files).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
@@ -484,6 +485,7 @@ pub async fn serve(
         cx.downloads.clone(),
         events.clone(),
         stop.clone(),
+        challenges,
     ));
     let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);

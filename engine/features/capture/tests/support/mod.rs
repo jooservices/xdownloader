@@ -32,6 +32,8 @@ pub struct Fake {
     pub other: Mutex<Vec<String>>,
     /// The answer of the next `remove`; `None` removes.
     pub remove_error: Mutex<Option<ControlError>>,
+    /// The answer of the next `hold`; `None` holds.
+    pub hold_error: Mutex<Option<ControlError>>,
 }
 
 impl Fake {
@@ -88,8 +90,11 @@ impl Downloads for Fake {
     async fn set(&self, id: &str, _: Desired, _: Option<u64>) -> Result<(), ControlError> {
         self.noted("set", id)
     }
-    async fn hold(&self, id: &str, _: Failure) -> Result<(), ControlError> {
-        self.noted("hold", id)
+    async fn hold(&self, id: &str, why: Failure) -> Result<(), ControlError> {
+        if let Some(error) = self.hold_error.lock().unwrap().take() {
+            return Err(error);
+        }
+        self.noted(&format!("hold {}", why.code), id)
     }
     async fn clear(&self, id: &str, _: &str) -> Result<(), ControlError> {
         self.noted("clear", id)

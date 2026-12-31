@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use xd_core::control::{Desired, Downloads, Event, Events, Failure, Stop};
 use xd_core::files::Removal;
+use xd_core::source::Request;
 use xd_store_kit::{Pool, StoreError};
 
 use crate::app::captures;
+use crate::app::challenge::Challenges;
 use crate::domain::capture::{Capture, State};
+use crate::domain::challenge::{HUMAN_CHECK, held_event, look_wanted};
 use crate::domain::fallback::{REFUSED, Try, after, return_event};
 use crate::store::{self, RetryData};
 
@@ -37,15 +40,59 @@ struct RetryPlan {
     retry: RetryData,
 }
 
-/// Advances a waiting capture whose current `download_id` failed with `failure` and no saved bytes.
+/// The download of a capture that failed, and what it asked.
+pub(crate) struct Failed<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) failure: &'a Failure,
+    pub(crate) request: &'a Request,
+}
+
+/// Holds the failed download for a person to pass the check; `None` when the core would not.
+async fn hold_for_check(
+    pool: &Pool,
+    downloads: &dyn Downloads,
+    events: &Events,
+    capture: &Capture,
+    download_id: &str,
+) -> Result<Option<Capture>, StoreError> {
+    // A failed download ignores a hold, so it is started again first.
+    let held = match downloads.set(download_id, Desired::Running, None).await {
+        Ok(()) => downloads.hold(download_id, Failure::new(HUMAN_CHECK)).await,
+        Err(error) => Err(error),
+    };
+    if held.is_err() {
+        return Ok(None);
+    }
+    let event = held_event(&capture.id, download_id);
+    if store::finish_hold(pool, &capture.id, download_id, &event).await? {
+        let _ = events.0.send(event);
+        return Ok(Some(Capture {
+            state: State::Receiving,
+            reason: Some(HUMAN_CHECK.to_owned()),
+            ..capture.clone()
+        }));
+    }
+    Ok(Some(
+        store::find(pool, &capture.id)
+            .await?
+            .unwrap_or_else(|| capture.clone()),
+    ))
+}
+
+/// Advances a waiting capture whose download failed and has no saved bytes.
 pub(crate) async fn step(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
     capture: Capture,
-    download_id: &str,
-    failure: &Failure,
+    failed: Failed<'_>,
 ) -> Result<Capture, StoreError> {
+    let Failed {
+        id: download_id,
+        failure,
+        request,
+    } = failed;
     let Some(state) = store::fallback_state(pool, &capture.id).await? else {
         return Ok(refused(capture, failure));
     };
@@ -55,7 +102,14 @@ pub(crate) async fn step(
     let Some(retry) = state.retry else {
         return Ok(refused(capture, failure));
     };
-    let Some(way) = after(&state.tried, failure, CAN_BE_LIKE_A_BROWSER) else {
+    let next = after(&state.tried, failure, CAN_BE_LIKE_A_BROWSER);
+    if look_wanted(failure, next)
+        && challenges.present(request).await
+        && let Some(held) = hold_for_check(pool, downloads, events, &capture, download_id).await?
+    {
+        return Ok(held);
+    }
+    let Some(way) = next else {
         store::clear_retry(pool, &capture.id).await?;
         return Ok(refused(capture, failure));
     };
@@ -182,12 +236,13 @@ pub async fn on_download(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
     download_id: &str,
 ) -> Result<(), StoreError> {
     let Some(capture) = store::find_by_download(pool, download_id).await? else {
         return Ok(());
     };
-    let _ = captures::look(pool, downloads, events, &capture.id).await?;
+    let _ = captures::look(pool, downloads, events, challenges, &capture.id).await?;
     Ok(())
 }
 
@@ -199,9 +254,10 @@ pub async fn reconcile_waiting(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
 ) -> Result<(), StoreError> {
     for id in store::waiting_ids(pool).await? {
-        let _ = captures::look(pool, downloads, events, &id).await?;
+        let _ = captures::look(pool, downloads, events, challenges, &id).await?;
     }
     Ok(())
 }
@@ -210,9 +266,10 @@ async fn recover_and_reconcile(
     pool: &Pool,
     downloads: &dyn Downloads,
     events: &Events,
+    challenges: &dyn Challenges,
 ) -> Result<(), StoreError> {
     store::clear_pending(pool).await?;
-    reconcile_waiting(pool, downloads, events).await
+    reconcile_waiting(pool, downloads, events, challenges).await
 }
 
 fn event_download_id(event: &Event) -> Option<&str> {
@@ -231,10 +288,12 @@ pub fn watch(
     downloads: Arc<dyn Downloads>,
     events: Events,
     mut stop: Stop,
+    challenges: Arc<dyn Challenges>,
 ) -> impl Future<Output = ()> + Send {
     let mut rx = events.0.subscribe();
     async move {
-        let _ = recover_and_reconcile(&pool, downloads.as_ref(), &events).await;
+        let _ =
+            recover_and_reconcile(&pool, downloads.as_ref(), &events, challenges.as_ref()).await;
         loop {
             let received = tokio::select! {
                 () = stop.wait() => return,
@@ -243,11 +302,20 @@ pub fn watch(
             match received {
                 Ok(event) => {
                     if let Some(id) = event_download_id(&event) {
-                        let _ = on_download(&pool, downloads.as_ref(), &events, id).await;
+                        let _ = on_download(
+                            &pool,
+                            downloads.as_ref(),
+                            &events,
+                            challenges.as_ref(),
+                            id,
+                        )
+                        .await;
                     }
                 }
                 Err(_) => {
-                    let _ = reconcile_waiting(&pool, downloads.as_ref(), &events).await;
+                    let _ =
+                        reconcile_waiting(&pool, downloads.as_ref(), &events, challenges.as_ref())
+                            .await;
                 }
             }
         }

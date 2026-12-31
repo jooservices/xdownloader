@@ -44,7 +44,8 @@ pub struct Capture {
     /// The download that the engine made of it.
     #[schema(schema_with = text)]
     pub download_id: Option<String>,
-    /// Why it is refused, for example `gate.denied`.
+    /// Why it is refused, for example `gate.denied`; `source.human_check` on a receiving capture whose
+    /// download is held until a person passes the check of the site.
     #[schema(schema_with = text)]
     pub reason: Option<String>,
 }

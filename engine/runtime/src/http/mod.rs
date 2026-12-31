@@ -54,6 +54,7 @@ use crate::store::SqliteDownloads;
 
 pub use assets::{assets, complete};
 pub use backups::{Backups, KEEP, damaged_router, routes as backup_routes};
+pub use capture::looker as capture_looker;
 pub use capture::mount as capture;
 pub use categories::mount as categories;
 pub use content::available;
