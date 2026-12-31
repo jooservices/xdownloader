@@ -434,6 +434,15 @@ fn count_users(tx: &xd_store_kit::Tx<'_>) -> Result<i64, StoreError> {
         .map_err(StoreError::from)
 }
 
+/// True when at least one user exists in `access_user`.
+pub(crate) async fn has_users(pool: &Pool) -> Result<bool, StoreError> {
+    pool.read(|db| {
+        let count: i64 = db.query_row("SELECT COUNT(*) FROM access_user", [], |row| row.get(0))?;
+        Ok(count > 0)
+    })
+    .await
+}
+
 fn load(tx: &xd_store_kit::Tx<'_>) -> Result<Option<Code>, StoreError> {
     tx.query_row(
         "SELECT code, expires_at, tries_left FROM access_setup_code",
@@ -553,10 +562,12 @@ mod tests {
     #[tokio::test]
     async fn the_first_insert_wins_and_a_second_one_finds_the_user() {
         let (_dir, pool) = db().await;
+        assert!(!has_users(&pool).await.unwrap());
         let made = insert_admin(&pool, "an".to_string(), "hash".to_string(), true)
             .await
             .unwrap()
             .unwrap();
+        assert!(has_users(&pool).await.unwrap());
         assert!(made.id.starts_with("us_"));
         assert!(made.roots.is_empty());
         assert!(

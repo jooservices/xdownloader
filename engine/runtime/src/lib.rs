@@ -505,15 +505,17 @@ pub async fn serve(
         pool,
         events,
     };
-    let status = Arc::new(http::Status::new(registry.clone(), &options.home));
+    let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
+    let status = Arc::new(
+        http::Status::new(registry.clone(), &options.home).with_accounts(access.accounts()),
+    );
     let mut extra = vec![
         xd_feature_library::saved_filter_routes(),
         http::status_routes(status),
         live,
+        people,
     ];
     extra.extend(features);
-    let (listener, port, access, people) = open_port(key, &options, &state.pool).await?;
-    extra.push(people);
     let router = api(app, modules, &backups, extra, state);
     let router = http::protect(router, access.clone());
     let router = with_web(router, options.web_dir.as_deref());

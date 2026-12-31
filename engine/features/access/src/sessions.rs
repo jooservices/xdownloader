@@ -223,6 +223,14 @@ impl Accounts {
         store::close(&self.pool, current.hash).await
     }
 
+    /// True while no user exists and first-run setup is needed.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub async fn needs_setup(&self) -> Result<bool, StoreError> {
+        Ok(!store::has_users(&self.pool).await?)
+    }
+
     /// Changes the password of the user of `current` and ends the other sessions of the user.
     ///
     /// A wrong old password counts as a wrong try of the user.

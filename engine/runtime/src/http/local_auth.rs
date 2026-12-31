@@ -124,6 +124,12 @@ impl Access {
         self.accounts.set(accounts).is_ok()
     }
 
+    /// The accounts store wired into the guard, once [`Access::use_accounts`] has run.
+    #[must_use]
+    pub fn accounts(&self) -> Option<Arc<Accounts>> {
+        self.accounts.get().cloned()
+    }
+
     /// For a staging run on an address that other devices can reach, which the owner allowed: the
     /// `Host` need no longer be a local name, because it is the name of this computer on
     /// the network. The key or the cookie of a session stays the only way in.
