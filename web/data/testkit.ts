@@ -110,6 +110,8 @@ export function startEngine() {
   const contents: string[] = [];
   const contentAnswers: Answer[] = [];
   const operations: Body[] = [];
+  const groups: Body[] = [];
+  const linkChecks: Body[] = [];
   const resolutions = new Map<string, unknown>();
   const reversals: string[] = [];
   // The log of a download, page by page; a download without one answers 404.
@@ -121,6 +123,8 @@ export function startEngine() {
   let onProbe: (body: Body) => Reply = () => replyJson(probe());
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let onOperate: (body: Body) => Reply = (body) => replyJson(operation(body), 202);
+  let onGroup: (body: Body) => Reply = (body) => replyJson({ id: "gr_1", name: String(body.name), desired_state: "running", done: 0, size: null, files: 0, failed: 0 }, 201);
+  let onCheckLinks: (body: Body) => Reply = (body) => replyJson(((body.links as string[] | undefined) ?? []).map((link) => ({ link, alive: null, size: null, code: null })));
   let onReverse: (id: string) => Reply = (id) => replyJson(operation({ ids: [id] }), 202);
   let onList: ((url: URL) => Response) | undefined;
   let version = "1.0.0";
@@ -244,6 +248,14 @@ export function startEngine() {
       operations.push(body);
       return onOperate(body);
     }
+    if (url.pathname === "/api/v1/groups") {
+      groups.push(body);
+      return onGroup(body);
+    }
+    if (url.pathname === "/api/v1/link-checks") {
+      linkChecks.push(body);
+      return onCheckLinks(body);
+    }
     const opening = /^\/api\/v1\/downloads\/(.+)\/openings$/.exec(url.pathname)?.[1];
     if (opening !== undefined) {
       openings.push({ id: opening, body });
@@ -321,6 +333,8 @@ export function startEngine() {
     contents,
     contentAnswers,
     operations,
+    groups,
+    linkChecks,
     resolutions,
     reversals,
     logs,
@@ -329,6 +343,8 @@ export function startEngine() {
       moduleSettings.set(id, { id, value: { ...value }, revision });
     },
     operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
+    grouping: (fn: (body: Body) => Reply) => void (onGroup = fn),
+    checking: (fn: (body: Body) => Reply) => void (onCheckLinks = fn),
     reversing: (fn: (id: string) => Reply) => void (onReverse = fn),
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
     creating: (fn: (body: Body) => Reply) => void (onCreate = fn),

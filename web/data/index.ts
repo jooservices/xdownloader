@@ -31,5 +31,7 @@ export { createSavedFilter, deleteSavedFilter, updateSavedFilter, useTags } from
 export type { FilterSaved, SavedFilterChange, SavedFilterInput, Tag } from "./filters.ts";
 export { readResolution, useAddResolvedFiles, useResolution } from "./resolutions.ts";
 export type { AddFilesResult, Found, Resolution, ResolutionResult } from "./resolutions.ts";
+export { addBatch, checkLinks, createBatchGroup, probeBatch } from "./batch-add.ts";
+export type { AddBatchResult, BatchGroup, BatchOperation, BatchProbe, CheckedLink, GroupResult, LinkCheckResult } from "./batch-add.ts";
 export { CLIENTS_POLL_MS, createFirstUser, dismissSetup, needsSetup, readClients, resetSetupDismissed, useClients, useCreateFirstUser } from "./setup.ts";
 export type { Client, SetupInput, SetupResult, User } from "./setup.ts";
