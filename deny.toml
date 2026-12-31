@@ -21,6 +21,24 @@ allow = [
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
 
+# scraper 0.29 (ISC, chosen in architecture.md for HTML parsing) depends on Servo's
+# CSS selector crates, which are MPL-2.0 (file-level weak copyleft, compatible with MIT).
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "cssparser-macros"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "dtoa-short"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "selectors"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

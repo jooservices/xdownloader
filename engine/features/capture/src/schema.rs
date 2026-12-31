@@ -20,3 +20,20 @@ pub(crate) fn number() -> Schema {
 pub(crate) fn text() -> Schema {
     or_null(Type::String)
 }
+
+pub(crate) fn failure_or_null() -> Schema {
+    let values = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .additional_properties(Some(ObjectBuilder::new().schema_type(Type::String)));
+    let failure = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .property("code", ObjectBuilder::new().schema_type(Type::String))
+        .required("code")
+        .property("values", values)
+        .required("values");
+    OneOfBuilder::new()
+        .item(failure)
+        .item(ObjectBuilder::new().schema_type(Type::Null))
+        .build()
+        .into()
+}

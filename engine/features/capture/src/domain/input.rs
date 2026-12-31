@@ -15,11 +15,13 @@ use super::link::well_formed;
 use crate::schema::{number, text};
 
 /// A header of the request of the browser.
-#[derive(Deserialize, ToSchema)]
+#[derive(Clone, Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Header {
-    name: String,
-    value: String,
+    /// Header name.
+    pub name: String,
+    /// Header value.
+    pub value: String,
 }
 
 /// The kinds of proxy.
