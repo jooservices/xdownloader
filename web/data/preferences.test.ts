@@ -1,11 +1,11 @@
 import { expect, test } from "vitest";
 import { ACCENTS } from "./frame.ts";
-import { API_TOOLBAR_TOOLS, TOOLBAR_TOOLS, parsePreferences, parseToolbar, type ApiPreferences } from "./preferences.ts";
+import { TOOLBAR_TOOLS, parsePreferences, parseToolbar, type Preferences } from "./preferences.ts";
 
-const oldPreferences: ApiPreferences = {
+const oldPreferences: Preferences = {
   language: "vi",
   theme: "system",
-  accent: ACCENTS[0] as ApiPreferences["accent"],
+  accent: ACCENTS[0] as Preferences["accent"],
   text_size: "normal",
   speed_unit: "MB/s",
   mode: "simple",
@@ -23,8 +23,8 @@ test("AC3 given an old preferences value without remove, when parsed, then it is
   expect(parsed.toolbar).toEqual(["add", "pause_all"]);
 });
 
-test("toolbar enum extends the API values with remove", () => {
-  expect(TOOLBAR_TOOLS).toEqual([...API_TOOLBAR_TOOLS, "remove"]);
+test("toolbar enum comes from the API schema and includes remove", () => {
+  expect(TOOLBAR_TOOLS).toEqual(["add", "pause_all", "resume_all", "stop_after", "schedule", "remove"]);
 });
 
 test("parseToolbar accepts old lists, remove, empty lists, missing lists, and drops unknown or repeated entries", () => {

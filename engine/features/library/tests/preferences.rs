@@ -171,3 +171,43 @@ async fn the_choices_survive_a_restart_and_a_damaged_row_is_a_store_problem() {
     assert_eq!(status, 500);
     assert_eq!(problem["code"], "store.damaged");
 }
+
+#[tokio::test]
+async fn toolbar_accepts_remove_keeps_old_saved_values_and_leaves_default_unchanged() {
+    let app = setup().await;
+    let (_, initial) = call(&app, Method::GET, None).await;
+    assert_eq!(
+        initial["toolbar"],
+        json!(["add", "pause_all", "resume_all", "stop_after", "schedule"])
+    );
+
+    let (status, patched) = patch(&app, &json!({"toolbar": ["add", "remove"]})).await;
+    assert_eq!(status, 200);
+    assert_eq!(patched["toolbar"], json!(["add", "remove"]));
+    assert_eq!(
+        call(&app, Method::GET, None).await.1["toolbar"],
+        json!(["add", "remove"])
+    );
+
+    let (bad_status, bad_problem) = patch(&app, &json!({"toolbar": ["add", "bogus"]})).await;
+    assert_eq!(bad_status, 422);
+    assert_eq!(bad_problem["code"], "setting.invalid");
+    assert_eq!(bad_problem["values"]["field"], "toolbar");
+
+    let Setup { _dir, router } = app;
+    drop(router);
+    let path = _dir.path().join("xd.db");
+    let mut legacy = start_values();
+    legacy["toolbar"] = json!(["add", "pause_all"]);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE library_preference SET json = ?1",
+        [legacy.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let reloaded = setup_in(_dir).await;
+    let (status, read) = call(&reloaded, Method::GET, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(read["toolbar"], json!(["add", "pause_all"]));
+}

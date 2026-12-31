@@ -85,6 +85,7 @@ enum Tool {
     ResumeAll,
     StopAfter,
     Schedule,
+    Remove,
 }
 
 /// What a user has chosen.

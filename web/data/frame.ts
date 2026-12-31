@@ -6,7 +6,7 @@ import { moduleTarget, useSetting } from "./engine-settings.ts";
 import { useConnection } from "./hooks.ts";
 import { watchSavedFilters } from "./filters.ts";
 import { useModules } from "./modules.ts";
-import { parsePreferences, type ApiPreferences, type Preferences } from "./preferences.ts";
+import { parsePreferences, type Preferences } from "./preferences.ts";
 import type { Saved } from "./store.ts";
 
 export type Summary = components["schemas"]["Summary"];
@@ -173,7 +173,7 @@ export function usePreferences(): { preferences: Preferences | undefined; change
   }, []);
   const change = useCallback(async (patch: Partial<Preferences>): Promise<Saved> => {
     try {
-      const reply = await api.PATCH("/me/preferences", { body: patch as Partial<ApiPreferences>, fetch: viaGlobal });
+      const reply = await api.PATCH("/me/preferences", { body: patch, fetch: viaGlobal });
       if (reply.data === undefined) {
         return { kind: "failed", code: "answer.empty" };
       }

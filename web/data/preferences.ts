@@ -1,21 +1,13 @@
 import { preferencesToolbarValues } from "../api-client/index.ts";
 import type { components } from "../api-client/schema.ts";
 
-export type ApiPreferences = components["schemas"]["Preferences"];
-export type ApiToolbarTool = ApiPreferences["toolbar"][number];
-/** Toolbar commands of the Web UI: the API enum extended with client-side "remove". */
-export type ToolbarTool = ApiToolbarTool | "remove";
-
-export const API_TOOLBAR_TOOLS: readonly ApiToolbarTool[] = preferencesToolbarValues;
-export const TOOLBAR_TOOLS: readonly ToolbarTool[] = [...preferencesToolbarValues, "remove"];
-
-export type Preferences = Omit<ApiPreferences, "toolbar"> & {
-  toolbar: ToolbarTool[];
-};
-
-export type RawPreferences = Omit<ApiPreferences, "toolbar"> & {
+export type Preferences = components["schemas"]["Preferences"];
+export type ToolbarTool = Preferences["toolbar"][number];
+export type RawPreferences = Omit<Preferences, "toolbar"> & {
   toolbar?: readonly string[];
 };
+
+export const TOOLBAR_TOOLS: readonly ToolbarTool[] = preferencesToolbarValues;
 
 const KNOWN_TOOLS = new Set<string>(TOOLBAR_TOOLS);
 
