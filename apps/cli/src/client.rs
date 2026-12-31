@@ -587,24 +587,39 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
 
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        // The engine is still starting: it takes the first request and leaves it unanswered
+        // until the client gives up on it; every later request is answered. It ends when told to.
         let server = std::thread::spawn(move || {
-            std::thread::sleep(HEALTH + Duration::from_millis(50));
-            for mut stream in listener.incoming().flatten().take(2) {
-                let mut request = [0; 1024];
-                if stream.read(&mut request).is_ok_and(|size| size > 0) {
-                    let body = r#"{"status":"ready"}"#;
-                    let answer = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(answer.as_bytes());
+            let mut starting = true;
+            for mut stream in listener.incoming().flatten() {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
                 }
+                let mut request = [0; 1024];
+                if !stream.read(&mut request).is_ok_and(|size| size > 0) {
+                    continue;
+                }
+                if starting {
+                    starting = false;
+                    let _ = stream.read(&mut request);
+                    continue;
+                }
+                let body = r#"{"status":"ready"}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
             }
         });
         let program = home.path().join("none");
         let client = ensure_with(home.path(), &program).await.unwrap();
         assert_eq!(client.base, format!("http://127.0.0.1:{port}"));
         drop(lock);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
         server.join().unwrap();
     }
 
