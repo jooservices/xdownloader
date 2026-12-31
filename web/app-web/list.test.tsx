@@ -69,6 +69,7 @@ afterEach(() => {
 const table = [
   { path: "/downloads", element: <DownloadList /> },
   { path: "/downloads/add", element: <AddOne /> },
+  { path: "/downloads/remove", element: <p>removal</p> },
   { path: "/downloads/:id/:tab", element: <p>page</p> },
 ];
 
@@ -389,111 +390,59 @@ async function focused(address = "/downloads") {
   return router;
 }
 
-test("AC1 Shift and arrows choose a range; Delete and Enter remove it and undo is offered", async () => {
+const where = (router: ReturnType<typeof open>) => router.state.location.pathname + router.state.location.search;
+
+test("AC1 Shift and arrows choose a range; Delete opens the V28 dialog with those ids and removes nothing itself", async () => {
   five();
-  await focused();
+  const router = await focused();
   await userEvent.keyboard("{ArrowDown}{ArrowDown}");
   expect(current()).toEqual(["file-2"]);
   await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowDown}{/Shift}");
   expect(chosen()).toEqual(["file-2", "file-3", "file-4"]);
   await userEvent.keyboard("{Delete}");
-  expect(await screen.findByRole("dialog", { name: "Xóa khỏi danh sách" })).toHaveTextContent("Bạn sắp xóa 3 file");
-  await userEvent.keyboard("{Enter}");
-  expect(await screen.findByText("Đã xóa 3 file")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Hoàn tác" })).toBeTruthy();
-  expect(engine.operations).toEqual([{ action: "remove", ids: ["dl_2", "dl_3", "dl_4"], files: "keep" }]);
-  expect(chosen()).toEqual([]);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-test("AC2 a row that another client removed is ignored and the others go, with no error dialog", async () => {
-  five();
-  const problem = { type: "x", status: 404, code: "download.missing", values: {}, request_id: "r" };
-  engine.operating((body) => replyJson(operation(body, { results: [{ id: "dl_1", ok: true, problem: null }, { id: "dl_2", ok: false, problem }, { id: "dl_3", ok: true, problem: null }] }), 202));
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Shift>}{ArrowDown}{ArrowDown}{/Shift}{Delete}{Enter}");
-  expect(await screen.findByText("Đã xóa 2 file")).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-test("the undo button takes the operation back and goes", async () => {
-  five();
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}{Enter}");
-  await userEvent.click(await screen.findByRole("button", { name: "Hoàn tác" }));
-  expect(engine.reversals).toEqual(["op_1"]);
-  expect(screen.queryByRole("button", { name: "Hoàn tác" })).toBeNull();
-  expect(screen.queryByRole("alert")).toBeNull();
-});
-
-test("an undo that the engine refuses is told with its code", async () => {
-  five();
-  engine.reversing(() => replyProblem(410, "operation.expired"));
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}{Enter}");
-  await userEvent.click(await screen.findByRole("button", { name: "Hoàn tác" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("operation.expired");
-});
-
-test("the offer of undo ends with the time the engine gave", async () => {
-  five();
-  engine.operating((body) => replyJson(operation(body, { undo_until: new Date(Date.now() + 60).toISOString() }), 202));
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}{Enter}");
-  expect(await screen.findByText("Đã xóa 1 file")).toBeTruthy();
-  await waitFor(() => expect(screen.queryByText("Đã xóa 1 file")).toBeNull());
-});
-
-test("nothing to take back, nothing offered; another failure of an item is told", async () => {
-  five();
-  const problem = { type: "x", status: 409, code: "file.locked", values: {}, request_id: "r" };
-  engine.operating((body) => replyJson(operation(body, { undo_until: null, results: [{ id: "dl_1", ok: false, problem }] }), 202));
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}{Enter}");
-  expect(await screen.findByRole("alert")).toHaveTextContent("file.locked");
-  expect(screen.queryByRole("button", { name: "Hoàn tác" })).toBeNull();
-});
-
-test("an operation that is refused is told with its code and the choice stays", async () => {
-  five();
-  engine.operating(() => replyProblem(422, "operation.invalid"));
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}{Enter}");
-  expect(await screen.findByRole("alert")).toHaveTextContent("operation.invalid");
-});
-
-test("the dialog can be cancelled, and the files can be sent to the bin", async () => {
-  five();
-  await focused();
-  await userEvent.keyboard("{ArrowDown}{Delete}");
-  await userEvent.click(await screen.findByRole("button", { name: "Hủy" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(where(router)).toBe("/downloads/remove?ids=dl_2,dl_3,dl_4");
+  expect(await screen.findByText("removal")).toBeTruthy();
   expect(engine.operations).toEqual([]);
-  await userEvent.keyboard("{Delete}");
-  await userEvent.click(await screen.findByRole("radio", { name: /Chuyển vào thùng rác/ }));
-  await userEvent.click(screen.getByRole("button", { name: "Xóa" }));
-  await waitFor(() => expect(engine.operations).toEqual([{ action: "remove", ids: ["dl_1"], files: "trash" }]));
 });
 
-test("Control and A chooses everything that fits the filter, and Delete sends the filter and not the ids", async () => {
+test("AC1 two chosen downloads open /downloads/remove?ids=a,b", async () => {
+  five();
+  const router = await focused();
+  await userEvent.click(screen.getByRole("checkbox", { name: "Chọn file-1.iso" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "Chọn file-2.iso" }));
+  scroller().focus();
+  await userEvent.keyboard("{Delete}");
+  expect(where(router)).toBe("/downloads/remove?ids=dl_1,dl_2");
+});
+
+test("with no choice, Delete asks about the row of the cursor", async () => {
+  five();
+  const router = await focused();
+  await userEvent.keyboard("{ArrowDown}{Delete}");
+  expect(where(router)).toBe("/downloads/remove?ids=dl_1");
+});
+
+test("Control and A chooses everything that fits the filter, and Delete sends the filter and the count, not the ids", async () => {
   serve([item(1), item(2)], 10_000);
-  await focused("/downloads?filter=state:running");
+  const router = await focused("/downloads?filter=state:running");
   await userEvent.keyboard("{Control>}a{/Control}");
   expect(screen.getByText("Đã chọn tất cả 10.000")).toBeTruthy();
-  expect(chosen()).toEqual(["file-1", "file-2"]);
   await userEvent.keyboard("{Delete}");
-  expect(await screen.findByRole("dialog")).toHaveTextContent("Bạn sắp xóa tất cả 10.000 file khớp bộ lọc");
-  await userEvent.keyboard("{Enter}");
-  await waitFor(() => expect(engine.operations).toEqual([{ action: "remove", filter: "state:running", files: "keep" }]));
+  expect(where(router)).toBe("/downloads/remove?filter=state%3Arunning&count=10000");
+});
+
+test("everything with no filter at all is asked for with all=1 and the count", async () => {
+  serve([item(1), item(2)], 10_000);
+  const router = await focused();
+  await userEvent.keyboard("{Control>}a{/Control}{Delete}");
+  expect(where(router)).toBe("/downloads/remove?all=1&count=10000");
 });
 
 test("with a search word, all means the rows that are loaded", async () => {
   serve([item(1), item(2)], 10_000);
-  await focused("/downloads?q=file");
-  await userEvent.keyboard("{Control>}a{/Control}{Delete}{Enter}");
-  await waitFor(() => expect(engine.operations).toEqual([{ action: "remove", ids: ["dl_1", "dl_2"], files: "keep" }]));
-  expect(chosen()).toEqual([]);
+  const router = await focused("/downloads?q=file");
+  await userEvent.keyboard("{Control>}a{/Control}{Delete}");
+  expect(where(router)).toBe("/downloads/remove?ids=dl_1,dl_2");
 });
 
 test("with a search word, Control and A shows how many rows are chosen", async () => {

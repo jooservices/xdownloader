@@ -22,7 +22,7 @@ function useTarget(): { ids: string[]; scope: Scope | undefined; count: number }
   const params = useSearchParams()[0];
   const ids = idsOf(params.get("ids"));
   const filter = (params.get("filter") ?? "").trim();
-  return { ids, scope: scopeOf(ids, filter), count: shownCount(ids, countOf(params.get("count"))) };
+  return { ids, scope: scopeOf(ids, filter, params.get("all") === "1"), count: shownCount(ids, countOf(params.get("count"))) };
 }
 
 function useRemoval(): {

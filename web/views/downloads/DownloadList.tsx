@@ -2,11 +2,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Glyph } from "@xdownloader/blocks/Glyph.tsx";
 import { ListRow } from "@xdownloader/blocks/ListRow.tsx";
 import type { Fix, ListActions, ListMode } from "@xdownloader/blocks/types.ts";
-import { allGoing, removeFiles, runOperation, undoOperation, useChanges, useConnection, useDownload, useDownloadList, usePreferences, useProgress, type Download, type DownloadList as Page, type Keep, type Ran, type Scope } from "@xdownloader/data";
+import { allGoing, runOperation, useChanges, useConnection, useDownload, useDownloadList, usePreferences, useProgress, type Download, type DownloadList as Page, type Ran, type Scope } from "@xdownloader/data";
 import { useLanguage, useText, type SpeedUnit } from "@xdownloader/design/i18n";
 import { Message } from "@xdownloader/design/Message";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { useNavigate, useOutletContext, useSearchParams } from "react-router";
+import { removeAddress } from "../add/confirm-model.ts";
 import { ChosenRow, ColumnButton, ColumnDialog, ListToolbar } from "./ColumnPicker.tsx";
 import { firstRunning, itemAt, layoutOf, toolIds, type ColumnId, type Field, type Layout } from "./columns.ts";
 import { Empty, Ghosts, NoMatch, Offline, Unreadable } from "./ListStates.tsx";
@@ -15,7 +16,6 @@ import {
   ariaSort, commandOf, grouped, nextSort, problemOf, tickOf,
   type Press,
 } from "./list-model.ts";
-import { RemoveDialog, UndoNotice } from "./RemoveDialog.tsx";
 import { useSelection, type Selection } from "./useSelection.ts";
 import "@xdownloader/blocks/list.css";
 import "./DownloadList.css";
@@ -131,8 +131,6 @@ function useWindow(list: Page, box: RefObject<HTMLDivElement | null>, narrow: bo
 }
 
 type Chosen = ReturnType<typeof useSelection>;
-type Undoable = { id: string; count: number; until: number };
-
 function scopeOf(s: Selection, filter: string): Scope | undefined {
   if (s.all) {
     return { filter };
@@ -146,8 +144,6 @@ function scopeOf(s: Selection, filter: string): Scope | undefined {
 // P, Delete and the menu key: what the choice (or, with none, the row of the cursor) is asked to do.
 function useCommands(list: Page, chosen: Chosen, filter: string, say: (code: string) => void) {
   const navigate = useNavigate();
-  const [removing, setRemoving] = useState<Scope>();
-  const [undo, setUndo] = useState<Undoable>();
   const { selection, press } = chosen;
   const report = useCallback(
     (done: Ran) => {
@@ -160,27 +156,11 @@ function useCommands(list: Page, chosen: Chosen, filter: string, say: (code: str
   );
   const scope = scopeOf(selection, filter);
   const toggle = async (what: Scope) => report(await runOperation(allGoing("ids" in what ? what.ids : list.loaded()) ? "pause" : "resume", what));
-  const confirm = async (files: Keep) => {
-    const what = removing as Scope;
-    setRemoving(undefined);
-    const done = await removeFiles(what, files);
-    report(done);
-    if (done.kind === "done") {
-      press("escape", false);
-      done.undoUntil !== null && setUndo({ id: done.id, count: done.results.filter((item) => item.ok).length, until: done.undoUntil });
-    }
-  };
-  const back = async () => {
-    setUndo(undefined);
-    const saved = await undoOperation((undo as Undoable).id);
-    saved.kind === "failed" && say(saved.code);
-  };
-  const gone = useCallback(() => setUndo(undefined), []);
   const run = (command: NonNullable<ReturnType<typeof commandOf>>, shift: boolean) => {
     const asked = {
       press: () => press((command as { key: Press }).key, shift),
       toggle: () => scope !== undefined && void toggle(scope),
-      remove: () => scope !== undefined && setRemoving(scope),
+      remove: () => scope !== undefined && void navigate(removeAddress(scope, "ids" in scope ? scope.ids.length : list.total)),
       menu: () => selection.cursor !== null && void navigate(`${LIST}/${selection.cursor}/menu`),
     };
     asked[command.kind]();
@@ -193,7 +173,7 @@ function useCommands(list: Page, chosen: Chosen, filter: string, say: (code: str
       run(command, e.shiftKey);
     }
   };
-  return { onKey, removing, setRemoving, confirm, undo, back, gone };
+  return { onKey };
 }
 
 function Foot(p: { total: number; chosen: Selection }) {
@@ -234,11 +214,7 @@ function Grid(p: { list: Page; mode: ListMode; layout: Layout; narrow: boolean; 
         </div>
       </div>
     </div>
-    {commands.undo && <UndoNotice count={commands.undo.count} until={commands.undo.until} onUndo={() => void commands.back()} onGone={commands.gone} />}
     <Foot total={list.total} chosen={selection} />
-    {commands.removing && (
-      <RemoveDialog count={"ids" in commands.removing ? commands.removing.ids.length : list.total} everything={"filter" in commands.removing} onConfirm={(files) => void commands.confirm(files)} onClose={() => commands.setRemoving(undefined)} />
-    )}
     </>
   );
 }

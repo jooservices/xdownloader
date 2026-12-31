@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { Item, Ran } from "../data/operations.ts";
 import type { Saved } from "../data/store.ts";
 import {
-  ASKING, afterRun, afterUndo, backToAsk, countOf, filesOf, hideUndo, idsOf, outcomeOf, readyOf, reasonOf, refusalOf, scopeOf, shownCount, shownSize, sumSizes,
+  ASKING, afterRun, afterUndo, backToAsk, countOf, filesOf, hideUndo, idsOf, outcomeOf, readyOf, reasonOf, refusalOf, removeAddress, scopeOf, shownCount, shownSize, sumSizes,
 } from "../views/add/confirm-model.ts";
 
 function item(id: string, ok: boolean, code: string | null, values?: Record<string, string>): Item {
@@ -95,4 +95,17 @@ test("a run moves the dialog, and the sizes are ready when every id has been see
   expect(readyOf([], {})).toBe(true);
   expect(readyOf(["a", "b"], { a: 1 })).toBe(false);
   expect(readyOf(["a"], { a: null })).toBe(true);
+});
+
+test("removeAddress writes ids, a filter with its count, or everything with its count", () => {
+  expect(removeAddress({ ids: ["a", "b"] }, 2)).toBe("/downloads/remove?ids=a,b");
+  expect(removeAddress({ filter: "state:paused" }, 7)).toBe("/downloads/remove?filter=state%3Apaused&count=7");
+  expect(removeAddress({ filter: "" }, 12)).toBe("/downloads/remove?all=1&count=12");
+});
+
+test("scopeOf reads all=1 as everything, and ids and a filter still win over it", () => {
+  expect(scopeOf([], "", true)).toEqual({ filter: "" });
+  expect(scopeOf(["a"], "", true)).toEqual({ ids: ["a"] });
+  expect(scopeOf([], "state:paused", true)).toEqual({ filter: "state:paused" });
+  expect(scopeOf([], "", false)).toBeUndefined();
 });

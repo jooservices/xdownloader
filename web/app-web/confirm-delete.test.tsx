@@ -368,3 +368,29 @@ test("leaving the dialog clears the undo timer", async () => {
   await user.click(screen.getByRole("button", { name: "Đóng" }));
   await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
 });
+
+test("everything is removed with all=1 and the count, and sends an empty filter", async () => {
+  const user = userEvent.setup();
+  open("/downloads/remove?all=1&count=12");
+  expect(await screen.findByRole("dialog", { name: "Xóa 12 mục?" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Xóa khỏi danh sách" }));
+  await waitFor(() => expect(engine.operations[0]).toEqual({ action: "remove", filter: "", files: "keep" }));
+});
+
+test("AC1 Xóa in the menu of a download opens the V28 dialog with that download", async () => {
+  const user = userEvent.setup();
+  const router = open("/downloads/rm1/menu");
+  await user.click(await screen.findByRole("menuitem", { name: "Xóa" }));
+  expect(router.state.location.pathname + router.state.location.search).toBe("/downloads/remove?ids=rm1");
+  expect(await screen.findByRole("dialog", { name: "Xóa 1 mục?" })).toBeTruthy();
+  expect(engine.operations).toEqual([]);
+});
+
+test("AC2 the old RemoveDialog and its undo notice are gone from every view", async () => {
+  const modules = import.meta.glob("../views/**/*.tsx", { eager: true }) as Record<string, Record<string, unknown>>;
+  const names = Object.values(modules).flatMap((module) => Object.keys(module));
+  expect(names.length).toBeGreaterThan(20);
+  expect(names).not.toContain("RemoveDialog");
+  expect(names).not.toContain("UndoNotice");
+  expect(Object.keys(modules).some((path) => path.endsWith("RemoveDialog.tsx"))).toBe(false);
+});
