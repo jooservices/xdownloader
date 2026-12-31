@@ -180,6 +180,14 @@ test("the hook reads the first page and reads again when the query changes", asy
   expect(reads(engine)).toHaveLength(2);
 });
 
+test("the hook passes the limit of the query on to the read", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(0, 1, 1));
+  render(<Probe query={{ ...ALL, limit: 8 }} />);
+  await waitFor(() => expect(reads(engine)).toHaveLength(1));
+  expect(new URLSearchParams(reads(engine)[0]?.query).get("limit")).toBe("8");
+});
+
 test("the hook reads again once the engine is back after it was away", async () => {
   const engine = startEngine();
   engine.listing(() => page(0, 1, 1));
