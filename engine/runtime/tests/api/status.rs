@@ -178,6 +178,37 @@ async fn the_routes_say_what_the_approved_file_says() {
     assert_eq!(paths, ["/api/v1/capabilities", "/api/v1/health"]);
 }
 
+#[tokio::test]
+async fn setup_needed_is_reported_until_the_first_user_exists() {
+    struct NoCodes;
+    impl xd_feature_access::StartCodes for NoCodes {
+        fn redeem(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    let rig = rig().await;
+    xd_feature_access::prepare(&rig.state.pool).await.unwrap();
+    let accounts = Arc::new(xd_feature_access::Accounts::new(
+        rig.state.pool.clone(),
+        Arc::new(NoCodes),
+    ));
+    assert!(accounts.needs_setup().await.unwrap());
+    let status = Arc::new(
+        Status::new(rig.registry.clone(), &rig.home).with_accounts(Some(accounts.clone())),
+    );
+    let api = assemble(vec![status_routes(status)], rig.state.clone()).0;
+    let before = get(&api, "/api/v1/capabilities").await;
+    assert_eq!(names(&before.body["capabilities"]), ["setup.needed"]);
+
+    xd_feature_access::setup(&rig.state.pool, "an", None, true, None)
+        .await
+        .unwrap();
+    assert!(!accounts.needs_setup().await.unwrap());
+    let after = get(&api, "/api/v1/capabilities").await;
+    assert_eq!(names(&after.body["capabilities"]), Vec::<&str>::new());
+}
+
 fn approved() -> Value {
     let root = env!("CARGO_MANIFEST_DIR");
     let text = std::fs::read_to_string(format!("{root}/../../api/openapi.yaml")).unwrap();

@@ -16,6 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use xd_api_kit::{Problem, Routes};
 use xd_core::module::Registry;
+use xd_feature_access::Accounts;
 
 use super::time::rfc3339;
 use super::wire::{ProblemBody, any_value};
@@ -29,6 +30,7 @@ const USER: &str = "local";
 pub struct Status {
     registry: Arc<RwLock<Registry>>,
     home: PathBuf,
+    accounts: Option<Arc<Accounts>>,
 }
 
 impl Status {
@@ -38,6 +40,21 @@ impl Status {
         Self {
             registry,
             home: home.to_path_buf(),
+            accounts: None,
+        }
+    }
+
+    /// Connects the accounts store so `GET /capabilities` reports `setup.needed` while no user exists.
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: Option<Arc<Accounts>>) -> Self {
+        self.accounts = accounts;
+        self
+    }
+
+    async fn needs_setup(&self) -> bool {
+        match &self.accounts {
+            Some(accounts) => accounts.needs_setup().await.unwrap_or(false),
+            None => false,
         }
     }
 
@@ -163,6 +180,10 @@ pub(super) async fn capabilities(Extension(status): Extension<Arc<Status>>) -> J
     for manifest in registry.manifests() {
         modules.push(manifest.id.to_owned());
         names.extend(manifest.capabilities.iter().map(|name| (*name).to_owned()));
+    }
+    drop(registry);
+    if status.needs_setup().await {
+        names.insert("setup.needed".to_owned());
     }
     Json(Capabilities {
         version: env!("CARGO_PKG_VERSION"),
