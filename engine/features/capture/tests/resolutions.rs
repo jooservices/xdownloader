@@ -920,8 +920,7 @@ async fn test_posted_html_at_the_limit_is_taken_and_one_byte_more_is_refused_xdw
         Bytes::from(over.to_string()),
     )
     .await
-    .err()
-    .expect("too large");
+    .expect_err("too large");
     assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(refused.code, "html.too_large");
 }
@@ -939,8 +938,7 @@ async fn test_html_needs_one_page_link_xdwl_534() {
             Bytes::from(body.to_string()),
         )
         .await
-        .err()
-        .expect("one link");
+        .expect_err("one link");
         assert_eq!(refused.code, "link.invalid");
     }
 }
@@ -954,7 +952,6 @@ async fn test_html_with_a_link_that_is_not_an_address_is_refused_xdwl_534() {
         Bytes::from(body.to_string()),
     )
     .await
-    .err()
-    .expect("bad link");
+    .expect_err("bad link");
     assert_eq!(refused.code, "link.invalid");
 }
