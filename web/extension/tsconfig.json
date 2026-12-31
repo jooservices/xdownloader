@@ -4,8 +4,9 @@
     "composite": true,
     "rootDir": ".",
     "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
     "types": ["chrome", "vite/client"]
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["**/*.test.ts", "dist", "node_modules"]
+  "exclude": ["**/*.test.ts", "**/*.test.tsx", "dist", "node_modules"]
 }
