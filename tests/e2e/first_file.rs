@@ -21,7 +21,7 @@ async fn add_wait_gives_the_right_file() {
     let item = world.item(&id).await;
     assert_eq!(item["state"], "completed");
     assert_eq!(item["done"], SIZE);
-    let partial = world.downloads().join("a.bin.dang-tai");
+    let partial = world.downloads().join("Khác").join("a.bin.dang-tai");
     assert!(!partial.exists(), "the unfinished file is gone");
 }
 

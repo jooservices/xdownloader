@@ -228,7 +228,7 @@ impl World {
 
     /// The SHA-256 of the file that was saved.
     pub fn saved(&self) -> [u8; 32] {
-        sha256_of(&self.downloads().join("a.bin"))
+        sha256_of(&self.downloads().join("Khác").join("a.bin"))
     }
 
     /// The ranges the server was asked for, in order.

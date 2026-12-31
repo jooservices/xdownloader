@@ -75,7 +75,7 @@ fn download(home: &Path, url: &str) {
     if mode == "skip" {
         bytes.drain(70_000..70_000 + 65_536);
     }
-    let folder = PathBuf::from(std::env::var("XDG_DOWNLOAD_DIR").expect("a folder"));
+    let folder = PathBuf::from(std::env::var("XDG_DOWNLOAD_DIR").expect("a folder")).join("Khác");
     if mode != "nofile" {
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(folder.join("crash.bin"), bytes).expect("write the file");
