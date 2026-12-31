@@ -14,18 +14,15 @@ pub(super) fn commit(path: &Path) -> Result<String, Failure> {
     let before = names(&bin)?;
     let mut context = TrashContext::default();
     context.set_delete_method(DeleteMethod::NsFileManager);
-    context.delete(&origin).map_err(|error| {
-        eprintln!("XDWL-515 diagnostic delete: {error:?}");
-        refused(&origin, &error)
-    })?;
-    let after = names(&bin)?;
-    eprintln!("XDWL-515 diagnostic bin: {origin:?} before={before:?} after={after:?}");
-    new_name(&before, after, &origin).ok_or_else(|| Failure::new("disk.failed"))
+    context
+        .delete(&origin)
+        .map_err(|error| refused(&origin, &error))?;
+    new_name(&before, names(&bin)?, &origin).ok_or_else(|| Failure::new("disk.failed"))
 }
 
-/// One file at a time goes into the bin: the new entry is found by what the bin gained, so two
-/// moves at once, in this program or in another, would take each other's entry. The lock ends
-/// when the handle is dropped.
+/// One change of the bin at a time: the new entry is found by what the bin gained, so a move and
+/// another move or a put back at once, in this program or in another, would take each other's
+/// entry. The lock ends when the handle is dropped.
 fn lock(bin: &Path) -> Result<File, Failure> {
     File::open(bin)
         .and_then(|dir| dir.lock().map(|()| dir))
@@ -57,7 +54,9 @@ fn new_name(before: &[String], after: Vec<String>, origin: &Path) -> Option<Stri
 
 pub(super) fn put_back(from: &Path, id: &str) -> Result<(), Failure> {
     let name = plain_name(id)?;
-    let source = trash_dir()?.join(name);
+    let bin = trash_dir()?;
+    let _alone = lock(&bin)?;
+    let source = bin.join(name);
     if !source.is_file() {
         return Err(Failure::new("disk.folder_missing"));
     }

@@ -5337,6 +5337,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "fs4",
+ "rustix",
  "tokio",
  "trash",
  "xd-core",

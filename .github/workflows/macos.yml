@@ -22,13 +22,6 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Restore the Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Diagnose the trash of macOS (XDWL-515, temporary)
-        env:
-          RUST_BACKTRACE: "1"
-        run: |
-          id; sw_vers; echo "HOME=$HOME"; ls -la "$HOME/.Trash" || true; ls -ld "$TMPDIR" "$HOME"
-          df "$TMPDIR" "$HOME" || true
-          cargo test --workspace --locked --no-fail-fast -- --nocapture || true
       - name: Test the Rust workspace
         run: cargo test --workspace --locked
       - name: Install Node from .nvmrc
