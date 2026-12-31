@@ -118,6 +118,12 @@ pub(super) fn extras_of(request: &Request) -> Extras {
         })
         .collect();
     extras.credential.clone_from(&request.credential);
+    if extras.proxy.is_none() {
+        extras.proxy = request
+            .options
+            .get(xd_net_kit::PROXY_OPTION)
+            .and_then(|stored| serde_json::from_value(stored.clone()).ok());
+    }
     extras
 }
 
@@ -141,6 +147,16 @@ fn store_extras(request: &mut Request, extras: &Extras) -> Result<(), Problem> {
         .entry(OPTIONS.to_owned())
         .or_insert_with(|| json!({}));
     own["extras"] = json!(rest);
+    match &extras.proxy {
+        Some(proxy) => {
+            request
+                .options
+                .insert(xd_net_kit::PROXY_OPTION.to_owned(), json!(proxy));
+        }
+        None => {
+            request.options.remove(xd_net_kit::PROXY_OPTION);
+        }
+    }
     Ok(())
 }
 

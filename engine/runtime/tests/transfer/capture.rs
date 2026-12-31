@@ -515,3 +515,247 @@ async fn real_http_source_403_without_referer_succeeds_on_second_try_ac2() {
 
     engine.end().await;
 }
+
+// ---------- Browser proxy integration tests (XDWL-519) ----------
+
+struct FakeHttpProxy {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeHttpProxy {
+    async fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_ref = Arc::clone(&seen);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_ref = Arc::clone(&seen_ref);
+                tokio::spawn(handle_proxy_conn(stream, seen_ref));
+            }
+        });
+        Self { port, seen, task }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeHttpProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn read_head(stream: &mut TcpStream) -> Option<(Vec<u8>, usize)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            return Some((buf, pos + 4));
+        }
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+async fn handle_proxy_conn(mut client: TcpStream, seen: Arc<Mutex<Vec<String>>>) {
+    let Some((buf, head_end)) = read_head(&mut client).await else {
+        return;
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or_default();
+    let mut parts = first.split_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return;
+    };
+    seen.lock().unwrap().push(format!("{method} {target}"));
+    let Some(rest) = target.strip_prefix("http://") else {
+        return;
+    };
+    let (authority, path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
+    let Ok(mut upstream) = TcpStream::connect(authority).await else {
+        return;
+    };
+    let mut forwarded = format!("{method} {path} {version}\r\n");
+    for line in lines.take_while(|line| !line.is_empty()) {
+        forwarded.push_str(line);
+        forwarded.push_str("\r\n");
+    }
+    forwarded.push_str("\r\n");
+    if upstream.write_all(forwarded.as_bytes()).await.is_err() {
+        return;
+    }
+    if !buf[head_end..].is_empty() && upstream.write_all(&buf[head_end..]).await.is_err() {
+        return;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+async fn wait_capture_completed(
+    engine: &HttpEngine,
+    sse: &mut TcpStream,
+    capture_id: &str,
+    file_name: &str,
+    expected: &[u8],
+) {
+    let completed = read_sse_event(sse, |val| val["kind"] == "completed").await;
+    assert!(completed["id"].is_string());
+    let target = engine.dir.path().join("downloads").join(file_name);
+    assert_eq!(std::fs::read(&target).unwrap(), expected);
+    let (get_status, got) = engine
+        .call("GET", &format!("/captures/{capture_id}"), None)
+        .await;
+    assert_eq!(get_status, 200);
+    assert_eq!(got["state"], "receiving", "{got}");
+}
+
+async fn download_via_capture_proxy(
+    file_name: &str,
+    payload: Vec<u8>,
+    bypass: &[&str],
+) -> (String, Vec<String>, Vec<SeenHttp>) {
+    let expected = payload.clone();
+    let server = LocalHttpServer::start(Arc::new(move |_| (200, payload.clone()))).await;
+    let proxy = FakeHttpProxy::start().await;
+    let engine = HttpEngine::start().await;
+    let mut sse = engine.open_events().await;
+
+    let link = server.url(&format!("/{file_name}"));
+    let body = json!({
+        "link": link,
+        "method": "GET",
+        "page": "https://site.test/dl",
+        "headers": [],
+        "name": file_name,
+        "private": false,
+        "proxy": {
+            "type": "http",
+            "host": "127.0.0.1",
+            "port": proxy.port,
+            "bypass": bypass
+        }
+    });
+    let (status, created) = engine.call("POST", "/captures", Some(&body)).await;
+    assert_eq!(status, 201, "{created}");
+    let capture_id = created["id"].as_str().unwrap().to_owned();
+    wait_capture_completed(&engine, &mut sse, &capture_id, file_name, &expected).await;
+
+    let proxied = proxy.requests();
+    let direct = server.requests();
+    engine.end().await;
+    (link, proxied, direct)
+}
+
+#[tokio::test]
+async fn capture_with_fixed_http_proxy_downloads_through_proxy_ac1() {
+    let payload: Vec<u8> = (0_u32..4096).map(|i| (i % 251) as u8).collect();
+    let (link, seen, _) = download_via_capture_proxy("proxied.bin", payload, &[]).await;
+    assert!(!seen.is_empty(), "expected fake proxy to see the request");
+    assert!(
+        seen.iter().all(|req| req == &format!("GET {link}")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn capture_with_host_in_bypass_connects_directly_ac2() {
+    let payload: Vec<u8> = (0_u32..4096).map(|i| ((i + 7) % 251) as u8).collect();
+    let (_, proxied, direct) =
+        download_via_capture_proxy("direct.bin", payload, &["127.0.0.1"]).await;
+    assert!(
+        proxied.is_empty(),
+        "fake proxy should see nothing when host is bypassed: {proxied:?}"
+    );
+    assert!(!direct.is_empty());
+}
+
+#[tokio::test]
+async fn capture_with_pac_proxy_is_refused_without_connecting() {
+    let server = LocalHttpServer::start(Arc::new(|_| (200, b"data".to_vec()))).await;
+    let engine = HttpEngine::start().await;
+
+    let body = json!({
+        "link": server.url("/pac.bin"),
+        "method": "GET",
+        "page": "https://site.test/dl",
+        "headers": [],
+        "name": "pac.bin",
+        "private": false,
+        "proxy": {
+            "type": "pac",
+            "pac_url": "https://proxy.test/rules.pac",
+            "bypass": []
+        }
+    });
+    let (status, problem) = engine.call("POST", "/captures", Some(&body)).await;
+    assert_eq!(status, 403, "{problem}");
+    assert_eq!(problem["code"], "capture.refused");
+    assert_eq!(problem["values"]["reason"], "proxy.refused");
+
+    let (list_status, listed) = engine.call("GET", "/downloads", None).await;
+    assert_eq!(list_status, 200);
+    assert_eq!(listed["total"], 0, "{listed}");
+    assert!(server.requests().is_empty());
+
+    engine.end().await;
+}
+
+#[tokio::test]
+async fn capture_403_fallback_keeps_fixed_http_proxy_on_retry() {
+    let payload: Vec<u8> = (0_u32..1024).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let server = LocalHttpServer::start(Arc::new(move |req| {
+        if req.header("referer") == Some("https://site.test/page") {
+            (200, payload.clone())
+        } else {
+            (403, Vec::new())
+        }
+    }))
+    .await;
+    let proxy = FakeHttpProxy::start().await;
+    let engine = HttpEngine::start().await;
+    let mut sse = engine.open_events().await;
+
+    let link = server.url("/retry.bin");
+    let body = json!({
+        "link": link,
+        "method": "GET",
+        "page": "https://site.test/page",
+        "headers": [{"name": "User-Agent", "value": "BrowserUA/123"}],
+        "name": "retry.bin",
+        "private": false,
+        "proxy": {
+            "type": "http",
+            "host": "127.0.0.1",
+            "port": proxy.port,
+            "bypass": []
+        }
+    });
+    let (status, created) = engine.call("POST", "/captures", Some(&body)).await;
+    assert_eq!(status, 201, "{created}");
+
+    let completed = read_sse_event(&mut sse, |val| val["kind"] == "completed").await;
+    assert!(completed["id"].is_string());
+
+    let target = engine.dir.path().join("downloads").join("retry.bin");
+    assert_eq!(std::fs::read(&target).unwrap(), expected);
+    assert!(
+        proxy.requests().len() >= 2,
+        "both plain and fallback retry must use the proxy: {:?}",
+        proxy.requests()
+    );
+
+    engine.end().await;
+}

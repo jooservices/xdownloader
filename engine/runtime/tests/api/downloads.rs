@@ -273,6 +273,39 @@ async fn a_download_view_never_returns_cookie_header_values() {
 }
 
 #[tokio::test]
+async fn proxy_option_is_wired_between_download_extras_and_request_options() {
+    let rig = rig().await;
+    let body = json!({
+        "url": link("/proxied.bin"),
+        "extras": {
+            "proxy": {
+                "type": "http",
+                "host": "proxy.test",
+                "port": 8080,
+                "bypass": ["localhost"]
+            }
+        }
+    });
+    let created = rig.post(DOWNLOADS, &body).await;
+    assert_eq!(created.status.as_u16(), 201, "{:?}", created.body);
+    let stored = rig.fake.all.lock().unwrap()[0].request.options.clone();
+    assert_eq!(stored["proxy"]["type"], "http");
+    assert_eq!(stored["proxy"]["host"], "proxy.test");
+    assert_eq!(stored["proxy"]["port"], 8080);
+
+    // A captured download stores its proxy in options["proxy"] and exposes it in extras.proxy.
+    let id = rig.fake.seed("/cap.bin", 10);
+    rig.fake.all.lock().unwrap()[1].request.options.insert(
+        "proxy".into(),
+        json!({"type": "http", "host": "cap-proxy.test", "port": 3128, "bypass": []}),
+    );
+    let view = rig.get(&format!("{DOWNLOADS}/{id}")).await;
+    assert_eq!(view.status.as_u16(), 200);
+    assert_eq!(view.body["extras"]["proxy"]["host"], "cap-proxy.test");
+    assert_eq!(view.body["extras"]["proxy"]["port"], 3128);
+}
+
+#[tokio::test]
 async fn a_failed_and_a_held_download_show_their_codes() {
     let rig = rig().await;
     let id = rig.fake.seed("/a.bin", 1);
