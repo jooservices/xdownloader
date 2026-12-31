@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import axe from "axe-core";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Category, Root } from "../data/index.ts";
@@ -134,6 +135,24 @@ test("AC4 Tab and Enter can open the category form", async () => {
   await user.keyboard("{Enter}");
   expect(await screen.findByRole("dialog", { name: "Thêm loại" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Tên loại" })).toHaveFocus();
+});
+
+test("AC4 axe reports nothing on the loaded view, category dialog, and offline state", async () => {
+  const user = userEvent.setup();
+  open();
+  await screen.findByRole("heading", { level: 1, name: "Phân loại" });
+  await screen.findByRole("row", { name: /Video/ });
+  const audit = async () => {
+    const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
+    expect(result.violations.map((violation) => violation.id)).toEqual([]);
+  };
+  await audit();
+  await user.click(screen.getByRole("button", { name: "Sửa: Video" }));
+  await screen.findByRole("dialog", { name: "Sửa loại" });
+  await audit();
+  act(() => store.setConnection("engine_stopped"));
+  await screen.findByText("Mất kết nối tới máy đang tải");
+  await audit();
 });
 
 test("empty categories and tags have clear empty states", async () => {
