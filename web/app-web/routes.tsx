@@ -1,5 +1,6 @@
 import { Navigate, useParams, type RouteObject } from "react-router";
 import { Duplicate } from "../views/add/Duplicate.tsx";
+import { ConfirmDelete } from "../views/add/ConfirmDelete.tsx";
 import { AddOne } from "../views/add/AddOne.tsx";
 import { MenuPage } from "../views/downloads/MenuPage.tsx";
 import { DownloadList } from "../views/downloads/DownloadList.tsx";
@@ -34,6 +35,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: `${HOME}/columns`, element: <ColumnsPage /> },
         { path: `${HOME}/add`, element: <AddOne /> },
         { path: `${HOME}/add/duplicate`, element: <Duplicate /> },
+        { path: `${HOME}/remove`, element: <ConfirmDelete /> },
         { path: `${HOME}/:id/settings`, element: <Properties /> },
         { path: `${HOME}/:id/menu`, element: <MenuPage /> },
         { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },
