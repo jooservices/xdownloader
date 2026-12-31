@@ -1,6 +1,8 @@
 import { createBrowser, listenForDownloads } from "../browsers/index.ts";
 import { createBridge, type HostPort } from "../bridge/port.ts";
 import { handle, resumePending } from "../capture/handoff.ts";
+import { contextFor } from "../capture/context.ts";
+import { watchForms, type FormSessionArea, type FormTools } from "../capture/form.ts";
 import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type InlineTools } from "../capture/inline.ts";
 import { installCaught, type SessionArea } from "../capture/live.ts";
 
@@ -74,10 +76,28 @@ const inlineTools: InlineTools = {
   },
 };
 
+const formTools: FormTools = {
+  browser: __BROWSER__,
+  permissions: chrome.permissions,
+  webRequest: () => globalThis.chrome?.webRequest as unknown as ReturnType<FormTools["webRequest"]>,
+  ...(__BROWSER__ === "firefox" ? {} : { downloads: chrome.downloads }),
+  session: (): FormSessionArea | undefined => {
+    const area = globalThis.chrome?.storage?.session;
+    if (area === undefined) return undefined;
+    return { get: (keys) => area.get(keys), set: (items) => area.set(items), remove: (keys) => area.remove(keys) };
+  },
+  context: contextFor,
+  call: (method, path, body, headers) => bridge.call(method, path, body, headers),
+};
+
 chrome.permissions.onAdded.addListener((added) => {
   const webRequestAdded = added.permissions?.includes("webRequest") || added.permissions?.includes("webRequestBlocking");
   const hostAdded = added.origins?.some((origin) => origin === "<all_urls>" || origin.startsWith("http://") || origin.startsWith("https://"));
-  if (webRequestAdded || hostAdded) void watchInline(inlineTools).catch(() => undefined);
+  if (webRequestAdded || hostAdded) {
+    void watchInline(inlineTools).catch(() => undefined);
+    void watchForms(formTools).catch(() => undefined);
+  }
 });
 
 void watchInline(inlineTools).catch(() => undefined);
+void watchForms(formTools).catch(() => undefined);

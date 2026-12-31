@@ -49,7 +49,9 @@ describe("AC2 options page explains optional browser support", () => {
   });
 
   it("explains how inline media is offered", () => {
-    expect(renderOptions({ proxy: false })).toContain('data-permission="inline-response"');
+    const options = renderOptions({ proxy: false });
+    expect(options).toContain('data-permission="inline-response"');
+    expect(options).toContain("biểu mẫu");
   });
 
   it("returns the browser decision when optional access is declined", async () => {
