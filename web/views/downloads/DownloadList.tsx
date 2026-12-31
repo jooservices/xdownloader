@@ -2,15 +2,17 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Glyph } from "@xdownloader/blocks/Glyph.tsx";
 import { ListRow } from "@xdownloader/blocks/ListRow.tsx";
 import type { Fix, ListActions, ListMode } from "@xdownloader/blocks/types.ts";
-import { allGoing, removeFiles, runOperation, undoOperation, useChanges, useConnection, useDownload, useDownloadList, useProgress, type Download, type DownloadList as Page, type Keep, type Ran, type Scope } from "@xdownloader/data";
-import { useLanguage, useText } from "@xdownloader/design/i18n";
+import { allGoing, removeFiles, runOperation, undoOperation, useChanges, useConnection, useDownload, useDownloadList, usePreferences, useProgress, type Download, type DownloadList as Page, type Keep, type Ran, type Scope } from "@xdownloader/data";
+import { useLanguage, useText, type SpeedUnit } from "@xdownloader/design/i18n";
 import { Message } from "@xdownloader/design/Message";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type JSX, type KeyboardEvent, type RefObject } from "react";
 import { useNavigate, useOutletContext, useSearchParams } from "react-router";
+import { ChosenRow, ColumnButton, ColumnDialog, ListToolbar } from "./ColumnPicker.tsx";
+import { firstRunning, itemAt, layoutOf, toolIds, type ColumnId, type Field, type Layout } from "./columns.ts";
 import { Empty, Ghosts, NoMatch, Offline, Unreadable } from "./ListStates.tsx";
 import {
   DEFAULT_SORT, HEAD, HEAD_NARROW, LIST, NARROW, OVERSCAN, ROW, ROW_NARROW,
-  ariaSort, columnsFor, commandOf, grouped, nextSort, problemOf, tickOf,
+  ariaSort, commandOf, grouped, nextSort, problemOf, tickOf,
   type Press,
 } from "./list-model.ts";
 import { RemoveDialog, UndoNotice } from "./RemoveDialog.tsx";
@@ -31,11 +33,14 @@ function useNarrow(): boolean {
 
 type Place = { top: number; height: number };
 
-// Live data for one row: a change by an event, and the latest progress, wake only this row.
-function LiveRow(p: { item: Download; mode: ListMode; index: number; place: Place; selected: boolean; current: boolean; act: ListActions }) {
+// Live data for one row. Saved columns draw the chosen cells; until the preferences arrive the row stays the mode row.
+function LiveRow(p: { item: Download; mode: ListMode; ids: readonly ColumnId[] | undefined; unit: SpeedUnit; index: number; place: Place; selected: boolean; current: boolean; act: ListActions }) {
   const stored = useDownload(p.item.id) ?? p.item;
   const progress = useProgress(p.item.id);
-  return <ListRow item={stored} mode={p.mode} {...(progress ? { progress } : {})} index={p.index} selected={p.selected} current={p.current} top={p.place.top} height={p.place.height} act={p.act} />;
+  if (p.ids === undefined) {
+    return <ListRow item={stored} mode={p.mode} {...(progress ? { progress } : {})} index={p.index} selected={p.selected} current={p.current} top={p.place.top} height={p.place.height} act={p.act} />;
+  }
+  return <ChosenRow item={stored} ids={p.ids} progress={progress} unit={p.unit} index={p.index} selected={p.selected} current={p.current} top={p.place.top} height={p.place.height} act={p.act} />;
 }
 
 function Waiting(p: { index: number; place: Place }) {
@@ -49,7 +54,7 @@ function Waiting(p: { index: number; place: Place }) {
   );
 }
 
-function Head(p: { mode: ListMode; sort: string; all: boolean | "some"; setSort(key: string): void; selectAll(): void }) {
+function Head(p: { fields: Field[]; sort: string; all: boolean | "some"; picker: boolean; setSort(key: string): void; selectAll(): void; onColumns(): void }) {
   const t = useText();
   return (
     <div role="row" aria-rowindex={1} className="list-head">
@@ -63,19 +68,20 @@ function Head(p: { mode: ListMode; sort: string; all: boolean | "some"; setSort(
           onChange={p.selectAll}
         />
       </div>
-      {columnsFor(p.mode).map((column) => (
+      {p.fields.map((column) => (
         <div key={column.id} role="columnheader" className={`${column.extra ? "cell-extra" : ""}${column.end ? " end" : ""} col-${column.id}`} aria-sort={ariaSort(p.sort, column.sort)}>
           {column.sort === null ? (
-            t(column.label)
+            t(column.title)
           ) : (
             <button type="button" className="sorter" onClick={() => p.setSort(nextSort(p.sort, column.sort as string))}>
-              {t(column.label)}
+              {t(column.title)}
             </button>
           )}
         </div>
       ))}
       <div role="columnheader" className="cell-actions">
         <span className="sr">{t("list.more")}</span>
+        {p.picker && <ColumnButton onClick={p.onColumns} />}
       </div>
     </div>
   );
@@ -198,7 +204,7 @@ function Foot(p: { total: number; chosen: Selection }) {
   return <footer className="list-foot num" aria-live="polite">{text}</footer>;
 }
 
-function Grid(p: { list: Page; mode: ListMode; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void }) {
+function Grid(p: { list: Page; mode: ListMode; layout: Layout; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void; onColumns(): void }) {
   const box = useRef<HTMLDivElement>(null);
   const { list } = p;
   const chosen = useSelection(list, p.byFilter);
@@ -213,8 +219,8 @@ function Grid(p: { list: Page; mode: ListMode; narrow: boolean; sort: string; fi
   return (
     <>
     <div className="list-scroll" ref={box} tabIndex={0} aria-label={t("list.label")} onKeyDown={commands.onKey}>
-      <div role="grid" aria-label={t("list.label")} aria-rowcount={list.total + 1} aria-multiselectable="true" className="list-grid" data-mode={p.mode}>
-        <Head mode={p.mode} sort={p.sort} all={tick} setSort={p.setSort} selectAll={() => chosen.press(tick === true ? "escape" : "all", false)} />
+      <div role="grid" aria-label={t("list.label")} aria-rowcount={list.total + 1} aria-multiselectable="true" className="list-grid" data-mode={p.mode} data-layout={p.layout.custom ? "chosen" : undefined} style={p.layout.custom ? ({ "--chosen": p.layout.tracks } as CSSProperties) : undefined}>
+        <Head fields={p.layout.fields} sort={p.sort} all={tick} picker={p.layout.picker} setSort={p.setSort} selectAll={() => chosen.press(tick === true ? "escape" : "all", false)} onColumns={p.onColumns} />
         <div role="rowgroup" style={{ height: rows.getTotalSize(), position: "relative" }}>
           {items.map((v) => {
             const item = list.at(v.index);
@@ -222,7 +228,7 @@ function Grid(p: { list: Page; mode: ListMode; narrow: boolean; sort: string; fi
             return item === undefined ? (
               <Waiting key={v.key} index={v.index} place={place} />
             ) : (
-              <LiveRow key={item.id} item={item} mode={p.mode} index={v.index} place={place} selected={selection.all || selection.ids.has(item.id)} current={selection.cursor === item.id} act={act} />
+              <LiveRow key={item.id} item={item} mode={p.mode} ids={p.layout.ids} unit={p.layout.unit} index={v.index} place={place} selected={selection.all || selection.ids.has(item.id)} current={selection.cursor === item.id} act={act} />
             );
           })}
         </div>
@@ -256,12 +262,12 @@ function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void, c
   return undefined;
 }
 
-function Body(p: { list: Page; mode: ListMode; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void }) {
+function Body(p: { list: Page; mode: ListMode; layout: Layout; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void; onColumns(): void }) {
   const instead = insteadOf(p.list, useConnection(), p.filtered, p.add, p.clear);
   if (instead !== undefined) {
     return <div className="list-state">{instead}</div>;
   }
-  return <Grid list={p.list} mode={p.mode} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} />;
+  return <Grid list={p.list} mode={p.mode} layout={p.layout} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} onColumns={p.onColumns} />;
 }
 
 /** V13: the downloads, 100 to a page, only the rows in view in the page. */
@@ -275,16 +281,24 @@ export function DownloadList(): JSX.Element {
   const [failed, setFailed] = useState<string>();
   const list = useDownloadList({ q, filter, sort });
   const narrow = useNarrow();
-  // The frame says the mode in the outlet context, so the side switch changes the columns at once.
+  const { preferences } = usePreferences();
+  const link = useConnection();
+  const [picker, setPicker] = useState(false);
+  // The frame says the mode in the outlet context. Saved columns replace it once the preferences have arrived.
   const mode: ListMode = useOutletContext<{ mode: ListMode } | null>()?.mode ?? "simple";
+  const layout = layoutOf(mode, preferences);
+  const tools = toolIds(preferences);
+  const running = firstRunning(list.loaded(), (id) => itemAt(list, id));
   return (
     <div className="list-view">
+      {tools !== undefined && <ListToolbar ids={tools} running={running} off={link.state !== "open"} />}
       {failed !== undefined && (
         <Message tone="bad" icon={<Glyph name="warn" size={28} />} title={t("list.change_title")}>
           {t("list.change_failed", { code: failed })}
         </Message>
       )}
-      <Body list={list} mode={mode} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} />
+      <Body list={list} mode={mode} layout={layout} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} onColumns={() => setPicker(true)} />
+      {picker && <ColumnDialog onClose={() => setPicker(false)} />}
     </div>
   );
 }

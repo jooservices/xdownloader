@@ -12,3 +12,12 @@
   .ghost-bar { display: none; }
 }
 .list-undo { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--raised); font-size: 14px; }
+.list-grid[data-layout="chosen"] .list-head,
+.list-grid[data-layout="chosen"] .list-row { display: grid; grid-template-columns: 40px var(--chosen) 88px; grid-template-areas: none; }
+.cell-chosen { min-width: 0; font-size: 13.5px; color: var(--ink-2); }
+@media (max-width: 760px) {
+  .list-grid[data-layout="chosen"] .list-head,
+  .list-grid[data-layout="chosen"] .list-row { display: grid; grid-template-columns: 40px var(--chosen) 88px; grid-template-areas: none; }
+  .list-grid[data-layout="chosen"] .list-head [class^="col-"],
+  .list-grid[data-layout="chosen"] .list-row .cell-chosen { display: block; }
+}

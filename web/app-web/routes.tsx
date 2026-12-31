@@ -3,6 +3,7 @@ import { Duplicate } from "../views/add/Duplicate.tsx";
 import { AddOne } from "../views/add/AddOne.tsx";
 import { MenuPage } from "../views/downloads/MenuPage.tsx";
 import { DownloadList } from "../views/downloads/DownloadList.tsx";
+import { ColumnsPage } from "../views/downloads/ColumnPicker.tsx";
 import { FilterPanel } from "../views/downloads/FilterPanel.tsx";
 import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
@@ -30,6 +31,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
       children: [
         { path: HOME, element: <DownloadList /> },
         { path: `${HOME}/filter`, element: <FilterPanel /> },
+        { path: `${HOME}/columns`, element: <ColumnsPage /> },
         { path: `${HOME}/add`, element: <AddOne /> },
         { path: `${HOME}/add/duplicate`, element: <Duplicate /> },
         { path: `${HOME}/:id/settings`, element: <Properties /> },
