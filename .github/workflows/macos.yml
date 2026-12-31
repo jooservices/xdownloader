@@ -28,7 +28,7 @@ jobs:
         run: |
           id; sw_vers; echo "HOME=$HOME"; ls -la "$HOME/.Trash" || true; ls -ld "$TMPDIR" "$HOME"
           df "$TMPDIR" "$HOME" || true
-          cargo test --locked -p xd-feature-library --test remove -- --nocapture --test-threads=1 || true
+          cargo test --workspace --locked --no-fail-fast -- --nocapture || true
       - name: Test the Rust workspace
         run: cargo test --workspace --locked
       - name: Install Node from .nvmrc

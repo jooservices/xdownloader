@@ -14,10 +14,13 @@ pub(super) fn commit(path: &Path) -> Result<String, Failure> {
     let before = names(&bin)?;
     let mut context = TrashContext::default();
     context.set_delete_method(DeleteMethod::NsFileManager);
-    context
-        .delete(&origin)
-        .map_err(|error| refused(&origin, &error))?;
-    new_name(&before, names(&bin)?, &origin).ok_or_else(|| Failure::new("disk.failed"))
+    context.delete(&origin).map_err(|error| {
+        eprintln!("XDWL-515 diagnostic delete: {error:?}");
+        refused(&origin, &error)
+    })?;
+    let after = names(&bin)?;
+    eprintln!("XDWL-515 diagnostic bin: {origin:?} before={before:?} after={after:?}");
+    new_name(&before, after, &origin).ok_or_else(|| Failure::new("disk.failed"))
 }
 
 /// One file at a time goes into the bin: the new entry is found by what the bin gained, so two
