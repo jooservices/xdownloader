@@ -247,6 +247,13 @@ impl Supervisor {
         let entry = entry.lock().await;
         Some(entry.snapshot.clone())
     }
+
+    /// Id of an existing download under control whose link has the same [`crate::dedupe::normal`]
+    /// form as `link`, or `None` when none matches.
+    pub async fn duplicate_of(&self, link: &str) -> Option<String> {
+        let all = self.inner.snapshots().await;
+        crate::dedupe::duplicate_of(link, &all)
+    }
 }
 
 impl Entry {
