@@ -10,6 +10,7 @@ import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
 import { Queues } from "../views/plan/Queues.tsx";
 import { SettingsHome } from "../views/settings/SettingsHome.tsx";
+import { PaletteRoute } from "./PaletteRoute.tsx";
 import { AppFrame } from "./AppFrame.tsx";
 import { pages, type PageEntry } from "./pages.ts";
 
@@ -36,6 +37,7 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: `${HOME}/add`, element: <AddOne /> },
         { path: `${HOME}/add/duplicate`, element: <Duplicate /> },
         { path: `${HOME}/remove`, element: <ConfirmDelete /> },
+        { path: `${HOME}/palette`, element: <PaletteRoute /> },
         { path: `${HOME}/:id/settings`, element: <Properties /> },
         { path: `${HOME}/:id/menu`, element: <MenuPage /> },
         { path: `${HOME}/:id/:tab`, element: <DetailRoute /> },

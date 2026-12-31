@@ -35,6 +35,14 @@ test("the first read asks for the newest first, 100 rows, with no cursor and no 
   expect(list.at(3)).toBeUndefined();
 });
 
+test("a limit of the query replaces the page size", async () => {
+  const engine = startEngine();
+  engine.listing(() => page(0, 1, 1));
+  createListing({ q: "", filter: "", sort: "-added", limit: 8 }).need(0);
+  await settled();
+  expect(new URLSearchParams(reads(engine)[0]?.query).get("limit")).toBe("8");
+});
+
 test("q and filter are sent along when they are not empty", async () => {
   const engine = startEngine();
   engine.listing(() => page(0, 1, 1));

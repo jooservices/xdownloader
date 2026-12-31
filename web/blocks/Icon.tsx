@@ -13,6 +13,7 @@ const PATHS = {
   chevron: "M6 9l6 6l6-6",
   menu: "M4 6h16M4 12h16M4 18h16",
   close: "M6 6l12 12M18 6L6 18",
+  search: "M10 4a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM21 21l-6-6",
   page: "M14 3v4a1 1 0 0 0 1 1h4M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z",
 } as const;
 

@@ -1,0 +1,20 @@
+.palette-header { min-height: 0; padding: 0; }
+.palette-body { padding: 0; }
+.palette { border-radius: 10px; overflow: hidden; }
+.palette-search { display: flex; align-items: center; gap: 14px; padding: 0 22px; border-bottom: 1px solid var(--line); color: var(--ink-2); }
+.palette-search input { flex: 1; min-width: 0; height: 64px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; font-size: 20px; }
+.palette-search input::placeholder { color: var(--ink-2); }
+.palette-search:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.palette-list { list-style: none; margin: 0; padding: 4px 0; max-height: 70vh; overflow-y: auto; }
+.palette-row { display: grid; width: 100%; gap: 2px; padding: 10px 26px; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; min-height: 56px; box-sizing: border-box; }
+.palette-row:hover { background: var(--raised); }
+.palette-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--raised); }
+.palette-row:disabled { color: var(--ink-2); cursor: not-allowed; }
+.palette-title { font-size: 18px; overflow-wrap: anywhere; }
+.palette-hint { color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.palette-empty { margin: 0; padding: 14px 26px; color: var(--ink-2); }
+@media (max-width: 760px) {
+  .palette-search { padding: 0 18px; }
+  .palette-search input { height: 56px; font-size: 18px; }
+  .palette-row { padding: 10px 20px; }
+}

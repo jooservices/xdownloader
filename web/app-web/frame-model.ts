@@ -1,3 +1,4 @@
+import type { Key } from "@xdownloader/design/i18n";
 import type { Place, Status } from "@xdownloader/blocks/SideList.tsx";
 import type { Capabilities } from "@xdownloader/data";
 import type { PageEntry, Role } from "./pages.ts";
@@ -61,4 +62,25 @@ export function tabOf(pathname: string): TabId | undefined {
     return "downloads";
   }
   return pathname.startsWith("/settings/") ? "settings" : undefined;
+}
+
+const STATUS_NAMES: Record<Status, Key> = {
+  all: "side.all",
+  running: "state.running",
+  queued: "state.queued",
+  paused: "state.paused",
+  completed: "state.completed",
+  attention: "side.attention",
+};
+
+/** What the command palette may go to: the status entries and the pages of the side list, as the side list shows them. */
+export function placesFor(
+  pages: readonly PageEntry[],
+  caps: Capabilities | undefined,
+  mode: "simple" | "full",
+  say: (key: Key) => string,
+): { id: string; label: string; to: string }[] {
+  const statuses = STATUSES.map((id) => ({ id: `status:${id}`, label: say(STATUS_NAMES[id]), to: addressOf({ group: "status", id }, pages) }));
+  const others = visiblePages(pages, caps, mode).map((entry) => ({ id: entry.id, label: say(entry.title), to: entry.path }));
+  return [...statuses, ...others];
 }
