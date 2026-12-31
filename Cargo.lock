@@ -5173,6 +5173,7 @@ dependencies = [
  "http",
  "http-body-util",
  "jiff 0.2.46",
+ "jiff 1.1.1",
  "jsonschema",
  "rusqlite",
  "serde",

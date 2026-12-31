@@ -80,6 +80,23 @@ impl DiskFiles {
         Ok(path)
     }
 
+    /// Makes the folder `folder` below the allowed folder `root`, with the folders above it, when
+    /// they are missing. Like every place it must stay inside the root.
+    ///
+    /// # Errors
+    /// `disk.folder_missing` for an unknown root, `disk.outside` for a path that leaves the root,
+    /// or the code of the system.
+    pub fn make_folder(&self, root: &str, folder: &str) -> Result<(), Failure> {
+        let real_root = fs::canonicalize(self.root_path(root)?).map_err(io_failure)?;
+        // `split_place` checks the parts; the dummy name only makes the whole folder its parent.
+        let probe = Path::new(folder).join("_");
+        let (parts, _) = split_place(&probe.to_string_lossy())?;
+        let path = real_root.join(parts);
+        fs::create_dir_all(&path).map_err(io_failure)?;
+        let real = fs::canonicalize(&path).map_err(io_failure)?;
+        ensure_inside(&real_root, &real)
+    }
+
     fn root_path(&self, root: &str) -> Result<PathBuf, Failure> {
         let roots = self.roots.read().unwrap_or_else(PoisonError::into_inner);
         roots

@@ -258,3 +258,23 @@ async fn a_write_that_would_leave_less_than_the_reserve_stops_with_the_missing_b
     handle.check_room(1).expect("fits");
     fs::remove_file(path).expect("cleanup");
 }
+
+#[test]
+fn a_folder_is_made_with_the_folders_above_it_and_stays_inside_the_root() {
+    let root = std::env::temp_dir().join(format!("xd-files-unit-{}-make", std::process::id()));
+    fs::create_dir_all(&root).expect("root");
+    let files = DiskFiles::new(BTreeMap::from([("d".to_owned(), root.clone())]));
+    files.make_folder("d", "a/b").expect("made");
+    assert!(root.join("a").join("b").is_dir());
+    files.make_folder("d", "a/b").expect("made again");
+    files.make_folder("d", "").expect("the root itself");
+    for outside in ["../x", "/abs", "a\\b"] {
+        let failure = files.make_folder("d", outside).expect_err(outside);
+        assert_eq!(code(&failure), "disk.outside");
+    }
+    let unknown = files.make_folder("none", "a").expect_err("root");
+    assert_eq!(code(&unknown), "disk.folder_missing");
+    fs::write(root.join("file"), b"x").expect("file");
+    assert!(files.make_folder("d", "file/inside").is_err());
+    fs::remove_dir_all(&root).expect("clean");
+}

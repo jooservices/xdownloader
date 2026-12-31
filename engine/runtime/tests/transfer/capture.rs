@@ -275,13 +275,16 @@ impl HttpEngine {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let key = std::fs::read_to_string(home.join("engine.key")).unwrap();
-        Self {
+        let engine = Self {
             dir,
             port,
             key,
             stop,
             task,
-        }
+        };
+        // A file of an unknown type stays in the default folder, as these tests expect.
+        engine.call("DELETE", "/categories/c_other", None).await;
+        engine
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {

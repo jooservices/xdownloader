@@ -4,13 +4,17 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use tokio::sync::RwLock;
 use xd_core::control::{
     ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
-    State,
+    State, Target,
 };
 use xd_core::files::{Files, Removal};
+use xd_core::module::Registry;
+use xd_core::source::Item;
 use xd_core::supervisor::{Supervisor, Work};
 use xd_core::transition::Signal;
+use xd_platform_files::DiskFiles;
 use xd_store_kit::StoreError;
 
 use crate::diary::Diary;
@@ -27,6 +31,7 @@ pub(crate) struct Commands {
     diary: Arc<Diary>,
     events: Events,
     settings: Option<Arc<Settings>>,
+    placement: Option<(Arc<RwLock<Registry>>, Arc<DiskFiles>)>,
 }
 
 impl Commands {
@@ -39,6 +44,7 @@ impl Commands {
             diary,
             events,
             settings: None,
+            placement: None,
         }
     }
 
@@ -46,6 +52,50 @@ impl Commands {
     pub(crate) fn with_settings(mut self, settings: Arc<Settings>) -> Self {
         self.settings = Some(settings);
         self
+    }
+
+    /// Lets the placers of the modules choose the folder of a download that has none.
+    /// The folder is made on the disk before the download uses it.
+    pub(crate) fn with_placement(
+        mut self,
+        registry: Arc<RwLock<Registry>>,
+        files: Arc<DiskFiles>,
+    ) -> Self {
+        self.placement = Some((registry, files));
+        self
+    }
+
+    /// The download with the folder the placers of the modules give it, when the user chose none.
+    /// The name is the one that is stored; the server is not asked yet.
+    async fn placed(&self, mut snapshot: Snapshot) -> Snapshot {
+        let Some((registry, files)) = &self.placement else {
+            return snapshot;
+        };
+        let new = New {
+            request: snapshot.request.clone(),
+            target: snapshot.target.clone(),
+            ..New::default()
+        };
+        let item = Item {
+            name: snapshot.name.clone(),
+            size: None,
+            validator: None,
+            modified: None,
+            content_type: None,
+            digests: Vec::new(),
+            mirrors: Vec::new(),
+        };
+        let placed = registry.read().await.place(&new, &item).await;
+        // A folder that cannot be made leaves the download in the default folder.
+        if let Some(target) = placed
+            && files.make_folder(&target.root, &target.folder).is_ok()
+        {
+            snapshot.target = Target {
+                name: snapshot.target.name.clone(),
+                ..target
+            };
+        }
+        snapshot
     }
 
     /// The task that starts the queued downloads by the limits of their queues.
@@ -178,7 +228,10 @@ fn kept(error: StoreError) -> ControlError {
 #[async_trait]
 impl Downloads for Commands {
     async fn add(&self, new: New) -> Result<String, ControlError> {
-        let snapshot = made(new);
+        let made = made(new);
+        // Only a folder the user chose is remembered, not one a category chose.
+        let chosen = made.target.folder.clone();
+        let snapshot = self.placed(made).await;
         let id = snapshot.id.clone();
         let event = Event::Changed {
             id: id.clone(),
@@ -186,7 +239,7 @@ impl Downloads for Commands {
         };
         let stored = self.diary.add(&snapshot, &event).await;
         stored.map_err(kept)?;
-        self.remember(&snapshot.target.folder).await;
+        self.remember(&chosen).await;
         let _ = self.events.0.send(event);
         self.supervisor.adopt(snapshot, None).await;
         Ok(id)

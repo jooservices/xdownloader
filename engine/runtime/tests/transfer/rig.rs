@@ -363,7 +363,22 @@ impl Engine {
     }
 
     /// Starts in a folder that may hold the home folder of an engine that ended.
+    ///
+    /// The category that catches every file is removed, so a file of an unknown type stays in the
+    /// default folder; the tests of the categories use [`Self::sorting`].
     pub async fn start_in(dir: TempDir, script: &Arc<Script>, parts: Setup) -> Self {
+        let engine = Self::sorting_in(dir, script, parts).await;
+        // 404 when an engine that started before in this folder has removed it already.
+        engine.call("DELETE", "/categories/c_other", None).await;
+        engine
+    }
+
+    /// An engine with the six start categories.
+    pub async fn sorting(script: &Arc<Script>) -> Self {
+        Self::sorting_in(tempfile::tempdir().unwrap(), script, Setup::Normal).await
+    }
+
+    async fn sorting_in(dir: TempDir, script: &Arc<Script>, parts: Setup) -> Self {
         let home = dir.path().join("home");
         let port = free_port().await;
         let (stop, rx) = watch::channel(false);

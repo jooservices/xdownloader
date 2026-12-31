@@ -34,6 +34,7 @@ pub use xd_core::control::Stop;
 use xd_core::control::{Downloads, Events, Secrets};
 use xd_core::files::Files;
 use xd_core::module::{Context, Module, Registry};
+use xd_feature_library::Categories;
 use xd_platform_files::DiskFiles;
 use xd_platform_os::Os;
 use xd_store_kit::StoreError;
@@ -211,13 +212,10 @@ pub fn preflight(home: &Path) -> Result<(), StartError> {
     })
 }
 
-/// The modules of the engine; a new module is one line here.
+/// The modules of the engine; a new module is one line here. The library module is added by
+/// [`serve`]: it needs the pool, the disk and the events.
 fn modules() -> Vec<Arc<dyn Module>> {
-    vec![
-        Arc::new(direct::DirectModule),
-        Arc::new(web::HttpModule),
-        Arc::new(library::LibraryModule),
-    ]
+    vec![Arc::new(direct::DirectModule), Arc::new(web::HttpModule)]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.
@@ -257,7 +255,7 @@ fn test_context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) 
 }
 
 /// The disk the engine may write to: the download folder, made when it is missing.
-fn disk(folder: &Path) -> Result<Arc<dyn Files>, StartError> {
+fn disk(folder: &Path) -> Result<Arc<DiskFiles>, StartError> {
     std::fs::create_dir_all(folder).map_err(StartError::Folder)?;
     let roots = BTreeMap::from([(http::DEFAULT_ROOT.to_owned(), folder.to_path_buf())]);
     Ok(Arc::new(DiskFiles::new(roots)))
@@ -273,10 +271,12 @@ type Core = (
     Arc<modules::Modules>,
 );
 
-/// The modules that run, and the settings store that records a folder when a download is added.
+/// The modules that run, the settings store that records a folder when a download is added, and
+/// the disk the engine may write to.
 struct Prepared {
     modules: Vec<Arc<dyn Module>>,
     settings: Arc<Settings>,
+    files: Arc<DiskFiles>,
 }
 
 /// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
@@ -285,7 +285,6 @@ async fn core(
     prepared: Prepared,
     pool: xd_store_kit::Pool,
     events: &Events,
-    folder: &Path,
     secrets: Arc<dyn Secrets>,
     os: Arc<dyn Os>,
     hub: Arc<xd_api_kit::ProgressHub>,
@@ -293,25 +292,28 @@ async fn core(
     let Prepared {
         modules: all,
         settings,
+        files,
     } = prepared;
     let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
-    let files = disk(folder)?;
     // The modules need the downloads to start, the downloads need the modules to find a source:
     // the registry is made empty first and filled when the modules have started.
     let registry = Arc::new(RwLock::new(Registry::default()));
+    let disk: Arc<dyn Files> = files.clone();
     let work = Arc::new(transfer::Transfer::new(
         registry.clone(),
-        files.clone(),
+        disk.clone(),
         hub.clone(),
     ));
     let commands = Arc::new(
-        commands::Commands::new(store.clone(), work, events.clone()).with_settings(settings),
+        commands::Commands::new(store.clone(), work, events.clone())
+            .with_settings(settings)
+            .with_placement(registry.clone(), files.clone()),
     );
-    let (cx, _settings) = context(events, commands.clone(), files.clone(), secrets);
+    let (cx, _settings) = context(events, commands.clone(), disk.clone(), secrets);
     *registry.write().await = Registry::start(all.clone(), cx.clone()).await;
     let switch = modules::Modules::started(registry.clone(), all, cx.clone()).await;
-    let adopted = commands.adopt_stored(&*files).await;
+    let adopted = commands.adopt_stored(&*disk).await;
     adopted.map_err(StartError::Store)?;
     let desk = desk(&pool, store, os, hub).await?;
     let turns = commands.scheduler();
@@ -378,7 +380,7 @@ pub struct Computer {
 pub async fn serve(
     options: Options,
     mut stop: Stop,
-    all: Vec<Arc<dyn Module>>,
+    mut all: Vec<Arc<dyn Module>>,
     computer: Computer,
 ) -> Result<(), StartError> {
     let Computer { os, folder } = computer;
@@ -395,6 +397,15 @@ pub async fn serve(
         return Ok(());
     };
     let events = Events(broadcast::channel(256).0);
+    let files = disk(&folder)?;
+    all.push(Arc::new(library::LibraryModule::new(Arc::new(
+        Categories::new(
+            pool.clone(),
+            files.clone(),
+            events.clone(),
+            Arc::new(library::SystemClock),
+        ),
+    ))));
     let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
     let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
     let secrets: Arc<dyn Secrets> = Arc::new(unready::NoSecrets);
@@ -406,10 +417,10 @@ pub async fn serve(
         Prepared {
             modules: wired,
             settings: settings.clone(),
+            files: files.clone(),
         },
         pool.clone(),
         &events,
-        &folder,
         secrets,
         os.clone(),
         hub.clone(),
@@ -430,7 +441,7 @@ pub async fn serve(
         clock: Arc::new(daily::system_clock),
     };
     let module_ids = ids.iter().map(|id| (*id).to_owned()).collect();
-    let features = feature_routes(&pool, cx.downloads.clone(), module_ids).await?;
+    let features = feature_routes(&pool, cx.downloads.clone(), module_ids, files).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     // Subscribe and reconcile waiting captures before starting the scheduler so no early failure
     // is missed and restored captures advance automatically after a restart.
@@ -488,11 +499,13 @@ async fn feature_routes(
     pool: &xd_store_kit::Pool,
     downloads: Arc<dyn Downloads>,
     module_ids: Vec<String>,
+    files: Arc<DiskFiles>,
 ) -> Result<Vec<xd_api_kit::Routes>, StartError> {
     let mut routes = http::insight(pool, downloads, module_ids)
         .await
         .map_err(StartError::Store)?;
     routes.extend(http::capture(pool).await.map_err(StartError::Store)?);
+    routes.extend(http::categories(files));
     Ok(routes)
 }
 
@@ -946,7 +959,8 @@ mod tests {
         .await
         .unwrap();
         let downloads: Arc<dyn Downloads> = Arc::new(unready::stubs::NoDownloads);
-        let err = feature_routes(&pool, downloads, Vec::new())
+        let files = disk(&dir.path().join("downloads")).unwrap();
+        let err = feature_routes(&pool, downloads, Vec::new(), files)
             .await
             .err()
             .expect("newer insight schema");

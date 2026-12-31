@@ -1,10 +1,39 @@
 //! The library module: its settings include the folders remembered for Save to.
 
-use async_trait::async_trait;
-use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError};
+use std::sync::Arc;
 
-/// Gives the engine the settings of the library, including `recent_folders`.
-pub(crate) struct LibraryModule;
+use async_trait::async_trait;
+use jiff_library::tz::TimeZone;
+use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError};
+use xd_feature_library::{Categories, Clock};
+
+use crate::commands::now_ms;
+
+/// The system clock in UTC, until the schedule module has a time zone.
+pub(crate) struct SystemClock;
+
+#[async_trait]
+impl Clock for SystemClock {
+    async fn zone(&self) -> TimeZone {
+        TimeZone::UTC
+    }
+
+    fn now(&self) -> i64 {
+        now_ms()
+    }
+}
+
+/// Gives the engine the settings of the library, including `recent_folders`, and the categories
+/// that place a download in the folder of its type and site.
+pub(crate) struct LibraryModule {
+    categories: Arc<Categories>,
+}
+
+impl LibraryModule {
+    pub(crate) fn new(categories: Arc<Categories>) -> Self {
+        Self { categories }
+    }
+}
 
 #[async_trait]
 impl Module for LibraryModule {
@@ -18,7 +47,9 @@ impl Module for LibraryModule {
     }
 
     async fn start(&self, _cx: Context) -> Result<Contributions, ModuleError> {
-        Ok(Contributions::default())
+        let mut adds = Contributions::default();
+        adds.placers.push(self.categories.clone());
+        Ok(adds)
     }
 }
 
@@ -39,12 +70,39 @@ mod tests {
     use crate::{Computer, EngineFile, Options, serve};
 
     #[tokio::test]
-    async fn the_library_module_starts_and_adds_nothing() {
+    async fn the_library_module_starts_with_its_settings() {
         let (cx, _settings) = crate::test_context(&Events(broadcast_events()));
-        let registry = Registry::start(vec![Arc::new(LibraryModule)], cx).await;
+        let module = Arc::new(LibraryModule::new(categories().await));
+        let registry = Registry::start(vec![module.clone()], cx).await;
         assert!(registry.failed.is_empty());
-        assert_eq!(LibraryModule.manifest().id, "library");
+        assert_eq!(module.manifest().id, "library");
         assert!(registry.manifests().any(|man| man.id == "library"));
+    }
+
+    async fn categories() -> Arc<Categories> {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = xd_store_kit::open(&dir.path().join("engine.db"))
+            .await
+            .unwrap();
+        let files = crate::disk(&dir.path().join("downloads")).unwrap();
+        let events = Events(broadcast_events());
+        Arc::new(Categories::new(pool, files, events, Arc::new(SystemClock)))
+    }
+
+    #[tokio::test]
+    async fn the_system_clock_is_utc_and_runs() {
+        assert_eq!(SystemClock.zone().await, TimeZone::UTC);
+        assert!(SystemClock.now() > 1_700_000_000_000);
+    }
+
+    #[tokio::test]
+    async fn the_library_module_gives_the_categories_as_a_placer() {
+        let (cx, _settings) = crate::test_context(&Events(broadcast_events()));
+        let adds = LibraryModule::new(categories().await)
+            .start(cx)
+            .await
+            .unwrap();
+        assert_eq!(adds.placers.len(), 1);
     }
 
     fn broadcast_events() -> tokio::sync::broadcast::Sender<xd_core::control::Event> {
