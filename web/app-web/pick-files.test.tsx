@@ -191,8 +191,32 @@ test("the rescan button announces the selected resolution to an extension listen
   const listen = (event: Event) => { details = (event as CustomEvent).detail; };
   globalThis.addEventListener("xdownloader:resolution-rescan", listen);
   await user.click(screen.getByRole("button", { name: "Quét lại, cuộn hết trang" }));
-  expect(details).toEqual({ resolutionId: "res_1" });
+  expect(details).toEqual({ resolutionId: "res_1", pageUrl: PAGE });
   globalThis.removeEventListener("xdownloader:resolution-rescan", listen);
+});
+
+test("the rescan button asks the extension through the page channel with the page link", async () => {
+  const user = userEvent.setup();
+  await ready();
+  const post = vi.spyOn(window, "postMessage");
+  await user.click(screen.getByRole("button", { name: "Quét lại, cuộn hết trang" }));
+  expect(post).toHaveBeenCalledWith({ channel: "xdownloader-page", type: "rescan-resolution", pageUrl: PAGE }, window.location.origin);
+  post.mockRestore();
+});
+
+test("a resolution without a page announces the rescan with no page link and asks nobody", async () => {
+  const user = userEvent.setup();
+  engine.resolutions.set("res_1", resolution({ page_url: null }));
+  await ready();
+  const post = vi.spyOn(window, "postMessage");
+  let details: unknown;
+  const listen = (event: Event) => { details = (event as CustomEvent).detail; };
+  globalThis.addEventListener("xdownloader:resolution-rescan", listen);
+  await user.click(screen.getByRole("button", { name: "Quét lại, cuộn hết trang" }));
+  expect(details).toEqual({ resolutionId: "res_1", pageUrl: null });
+  expect(post).not.toHaveBeenCalled();
+  globalThis.removeEventListener("xdownloader:resolution-rescan", listen);
+  post.mockRestore();
 });
 
 test("loading keeps an in flight resolution request visible until it answers", async () => {

@@ -9,6 +9,7 @@ import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
 import { headersFor } from "../capture/context.ts";
 import { answerEngineOrigin } from "../capture/relay.ts";
+import { SETTLE_MS, answerRescan, scrollToEnd, type RescanTools } from "../capture/rescan.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
 
@@ -154,8 +155,19 @@ bridge.listen([], (event) => {
 });
 
 // "Mở để xác minh" asks for the page of a held download to be opened.
-chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+const rescanTools: RescanTools = {
+  tabs: () => chrome.tabs.query({}),
+  scroll: async (tabId) => {
+    const [found] = await chrome.scripting.executeScript({ target: { tabId }, func: scrollToEnd, args: [SETTLE_MS] });
+    return typeof found?.result === "string" ? found.result : undefined;
+  },
+  call: (method, path, body) => bridge.call(method, path, body),
+};
+
+chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   if (answerEngineOrigin(message, () => bridge.engineOrigin(), respond)) return;
+  // The answer of a rescan comes later, so the channel stays open.
+  if (answerRescan(message, sender.url, bridge.engineOrigin(), rescanTools, respond)) return true;
   const row = message as { type?: unknown; downloadId?: unknown };
   if (row.type !== VERIFY_COMMAND || typeof row.downloadId !== "string") return;
   void heldDownload(row.downloadId).then((held) => (held === null ? undefined : verify(held, challengeTools)));

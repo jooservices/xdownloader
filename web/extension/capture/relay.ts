@@ -1,4 +1,5 @@
 import { VERIFY_COMMAND } from "./challenge.ts";
+import { RESCAN_COMMAND } from "./rescan.ts";
 
 /** Marks a message that the Web page sends to the extension (the same string as web/data/verify.ts). */
 export const PAGE_CHANNEL = "xdownloader-page";
@@ -42,20 +43,59 @@ export function verifyRequest(data: unknown): string | null {
   return typeof row.downloadId === "string" ? row.downloadId : null;
 }
 
+/** Calls `serve` with the request of a page message, but only when the page is the engine's own page. */
+function serveEnginePage<T>(env: Pick<RelayEnv, "page" | "engineOrigin">, parse: (data: unknown) => T | null, serve: (request: T, origin: string) => void): void {
+  env.page.addEventListener("message", (event) => {
+    const request = event.source === env.page ? parse(event.data) : null;
+    if (request === null) return;
+    void env.engineOrigin().then((engine) => {
+      const origin = env.page.location.origin;
+      if (engine === undefined || origin !== engine) return;
+      serve(request, origin);
+    });
+  });
+}
+
 /**
  * Passes a "Mở để xác minh" press of the Web page on to the background and acknowledges it, so the
  * page knows an extension is connected. Only the page of the engine the extension is connected to
  * is served; any other page gets no answer and nothing is sent, so it cannot even detect the extension.
  */
 export function relayVerify(env: RelayEnv): void {
-  env.page.addEventListener("message", (event) => {
-    const id = event.source === env.page ? verifyRequest(event.data) : null;
-    if (id === null) return;
-    void env.engineOrigin().then((engine) => {
-      const origin = env.page.location.origin;
-      if (engine === undefined || origin !== engine) return;
-      env.send({ type: VERIFY_COMMAND, downloadId: id });
-      env.page.postMessage({ channel: EXTENSION_CHANNEL, type: VERIFY_COMMAND, downloadId: id }, origin);
+  serveEnginePage(env, verifyRequest, (id, origin) => {
+    env.send({ type: VERIFY_COMMAND, downloadId: id });
+    env.page.postMessage({ channel: EXTENSION_CHANNEL, type: VERIFY_COMMAND, downloadId: id }, origin);
+  });
+}
+
+/** What the content script needs to serve a rescan request of V24. */
+export interface RescanEnv extends Pick<RelayEnv, "page" | "engineOrigin"> {
+  /** Asks the background to scroll the tab of the page and scan it again; the new resolution id, or undefined. */
+  rescan(pageUrl: string): Promise<string | undefined>;
+}
+
+/** The page link of a rescan request of the Web page, or null for any other message. */
+export function rescanRequest(data: unknown): string | null {
+  const row = data as { channel?: unknown; type?: unknown; pageUrl?: unknown } | null;
+  if (row?.channel !== PAGE_CHANNEL || row.type !== RESCAN_COMMAND) return null;
+  return typeof row.pageUrl === "string" ? row.pageUrl : null;
+}
+
+/** The address of V24 that shows another resolution: the same page, with the new id. */
+export function showResolution(current: string, id: string): string {
+  const next = new URL(current);
+  next.searchParams.set("id", id);
+  return next.href;
+}
+
+/**
+ * Passes the "Quét lại, cuộn hết trang" press of V24 on to the background, and when the page has
+ * been scanned again opens V24 on the new resolution. Same rule as relayVerify: only the engine's own page.
+ */
+export function relayRescan(env: RescanEnv): void {
+  serveEnginePage(env, rescanRequest, (pageUrl) => {
+    void env.rescan(pageUrl).then((id) => {
+      if (id !== undefined) env.page.location.assign(showResolution(env.page.location.href, id));
     });
   });
 }
