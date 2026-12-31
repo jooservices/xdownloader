@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod category;
 pub mod filter;
 pub mod pattern;
