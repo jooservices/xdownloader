@@ -104,7 +104,17 @@ mod unix {
     }
 
     fn user_id() -> Option<u32> {
-        user_id_at(Path::new("/proc/self/status"))
+        user_id_from(Path::new("/proc/self/status"))
+    }
+
+    /// The user in the status file of the system, or the user of this process on a system that
+    /// has no such file.
+    pub(super) fn user_id_from(status: &Path) -> Option<u32> {
+        user_id_at(status).or_else(effective_user)
+    }
+
+    pub(super) fn effective_user() -> Option<u32> {
+        Some(rustix::process::geteuid().as_raw())
     }
 
     pub(super) fn user_id_at(path: &Path) -> Option<u32> {
@@ -169,14 +179,17 @@ mod unix {
         use std::path::{Path, PathBuf};
 
         use super::{
-            anchor_from, devices_match, env_path_of, foreign_on, is_sticky_dir, longest_mount,
-            nearest_dir, normalized, on_home_anchor, ready, sticky_for, text_or_empty, uid_line,
-            user_id, user_id_at, writable_dir,
+            anchor_from, devices_match, effective_user, env_path_of, foreign_on, is_sticky_dir,
+            longest_mount, nearest_dir, normalized, on_home_anchor, ready, sticky_for,
+            text_or_empty, uid_line, user_id, user_id_at, user_id_from, writable_dir,
         };
 
         #[test]
         fn a_writable_foreign_disk_is_ready_and_a_readonly_one_is_not() {
-            let folder = Path::new("/dev/shm").join(format!("xd-volume-{}", std::process::id()));
+            let base = Some(PathBuf::from("/dev/shm"))
+                .filter(|shm| shm.is_dir())
+                .unwrap_or_else(std::env::temp_dir);
+            let folder = base.join(format!("xd-volume-{}", std::process::id()));
             fs::create_dir_all(&folder).expect("shm");
             let file = folder.join("a.bin");
             fs::write(&file, b"x").expect("file");
@@ -208,6 +221,7 @@ mod unix {
             assert_eq!(uid_line("Uid: nope\n"), None);
             assert_eq!(uid_line("Uid:\n"), None);
             assert!(user_id().is_some());
+            assert_eq!(user_id_from(Path::new("xd-no-status")), effective_user());
         }
 
         #[test]

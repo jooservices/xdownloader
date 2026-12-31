@@ -1,7 +1,6 @@
 //! The recycle bin. A disk without one answers `trash.unavailable` and the file stays.
 
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use xd_core::control::Failure;
@@ -101,7 +100,7 @@ pub(super) fn failure_of(error: &trash::Error) -> Failure {
             not(target_os = "android")
         ))]
         trash::Error::FileSystem { source, .. } => {
-            super::io_failure(io::Error::new(source.kind(), "recycle"))
+            super::io_failure(std::io::Error::new(source.kind(), "recycle"))
         }
         _ => Failure::new("disk.failed"),
     }
@@ -162,7 +161,7 @@ mod tests {
     fn a_file_system_error_uses_the_code_of_the_system() {
         let error = trash::Error::FileSystem {
             path: Path::new("a.bin").into(),
-            source: io::Error::from(io::ErrorKind::NotFound),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
         };
         assert_eq!(failure_of(&error).code, "disk.folder_missing");
     }
