@@ -6,12 +6,13 @@ import { moduleTarget, useSetting } from "./engine-settings.ts";
 import { useConnection } from "./hooks.ts";
 import { watchSavedFilters } from "./filters.ts";
 import { useModules } from "./modules.ts";
+import { parsePreferences, type ApiPreferences, type Preferences } from "./preferences.ts";
 import type { Saved } from "./store.ts";
 
 export type Summary = components["schemas"]["Summary"];
 export type Capabilities = components["schemas"]["Capabilities"];
 export type SavedFilter = components["schemas"]["SavedFilter"];
-export type Preferences = components["schemas"]["Preferences"];
+export type { Preferences };
 export type SpeedLimit = { ready: boolean; limit: number | null; presets: (number | null)[]; set(limit: number | null): Promise<Saved> };
 const UNKNOWN_LIMIT: SpeedLimit = { ready: false, limit: null, presets: [], set: async () => ({ kind: "failed", code: "settings.unknown" }) };
 
@@ -165,18 +166,18 @@ export function usePreferences(): { preferences: Preferences | undefined; change
       void attempt(async () => (await api.GET("/me/preferences", { fetch: viaGlobal })).data).then((next) => {
         reading = false;
         if (next !== undefined && watchers.size > 0) {
-          publish(next);
+          publish(parsePreferences(next));
         }
       });
     }
   }, []);
   const change = useCallback(async (patch: Partial<Preferences>): Promise<Saved> => {
     try {
-      const reply = await api.PATCH("/me/preferences", { body: patch, fetch: viaGlobal });
+      const reply = await api.PATCH("/me/preferences", { body: patch as Partial<ApiPreferences>, fetch: viaGlobal });
       if (reply.data === undefined) {
         return { kind: "failed", code: "answer.empty" };
       }
-      publish(reply.data);
+      publish(parsePreferences(reply.data));
       return { kind: "saved" };
     } catch (error) {
       return failed(error);

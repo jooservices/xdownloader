@@ -1,7 +1,7 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import type { paths } from "./schema.ts";
 
-export { preferencesAccentValues } from "./schema.ts";
+export { preferencesAccentValues, preferencesToolbarValues } from "./schema.ts";
 
 export class ProblemError extends Error {
   readonly code: string;

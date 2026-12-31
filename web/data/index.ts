@@ -12,7 +12,9 @@ export { useChange, useChanges, useConnection, useCredentials, useDownload, useL
 export type { Connection, Download, DownloadChange, Progress, Saved } from "./store.ts";
 export type { Credential, Lane, Queue, Root } from "./lists.ts";
 export { ACCENTS, pauseAll, useCapabilities, usePreferences, useSavedFilters, useSpeedLimit, useSummary } from "./frame.ts";
-export type { Capabilities, Preferences, SavedFilter, SpeedLimit, Summary } from "./frame.ts";
+export type { Capabilities, SavedFilter, SpeedLimit, Summary } from "./frame.ts";
+export { API_TOOLBAR_TOOLS, TOOLBAR_TOOLS, parsePreferences, parseToolbar } from "./preferences.ts";
+export type { ApiPreferences, ApiToolbarTool, Preferences, RawPreferences, ToolbarTool } from "./preferences.ts";
 export { readModuleSettings, readModules, useModuleSettings, useModules } from "./modules.ts";
 export type { Module, ModuleSettings } from "./modules.ts";
 export { useDownloadLog } from "./log.ts";
