@@ -56,7 +56,18 @@ async function startEngine(): Promise<{ base: string; key: string; stop(): Promi
     rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
   const keyFile = join(home, "engine.key");
-  await expect.poll(() => engine.exitCode !== null || (existsSync(keyFile) && readFileSync(keyFile, "utf8").trim() !== ""), { message: "engine key", timeout: 0 }).toBe(true);
+  const infoFile = join(home, "engine.json");
+  // engine.json is written once the engine listens; the key file alone can come earlier.
+  const listening = (): boolean => {
+    if (engine.exitCode !== null) return true;
+    try {
+      JSON.parse(readFileSync(infoFile, "utf8"));
+      return readFileSync(keyFile, "utf8").trim() !== "";
+    } catch {
+      return false;
+    }
+  };
+  await expect.poll(listening, { message: "engine ready", timeout: 0 }).toBe(true);
   if (engine.exitCode !== null) throw new Error("the engine exited early");
   return { base: `http://127.0.0.1:${String(port)}`, key: readFileSync(keyFile, "utf8").trim(), stop };
 }
