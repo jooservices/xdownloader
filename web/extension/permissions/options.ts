@@ -1,16 +1,24 @@
-export type OptionalPermission = "cookies" | "webRequest" | "proxy" | "clipboardRead" | "all-sites";
+export type OptionalPermission = "cookies" | "webRequest" | "proxy" | "clipboardRead" | "all-sites" | "inline-response";
 
 export type PermissionState = { proxy: boolean };
 
 export type PermissionApi = {
-  request(details: { permissions: string[] } | { origins: string[] }): Promise<boolean>;
+  request(details: { permissions: string[] } | { origins: string[] } | { permissions: string[]; origins: string[] }): Promise<boolean>;
 };
 
 export function permissionState(api: { proxy?: unknown }): PermissionState {
   return { proxy: api.proxy !== undefined };
 }
 
-export function requestPermission(api: PermissionApi, permission: OptionalPermission): Promise<boolean> {
+export function requestPermission(
+  api: PermissionApi,
+  permission: OptionalPermission,
+  browser: "chrome" | "edge" | "firefox" = "chrome",
+): Promise<boolean> {
+  if (permission === "inline-response") {
+    const permissions = browser === "firefox" ? ["webRequest", "webRequestBlocking"] : ["webRequest"];
+    return api.request({ permissions, origins: ["<all_urls>"] });
+  }
   if (permission === "all-sites") return api.request({ origins: ["<all_urls>"] });
   return api.request({ permissions: [permission] });
 }
@@ -24,7 +32,7 @@ export function renderOptions(state: PermissionState): string {
     '<section aria-labelledby="permissions-title"><h2 id="permissions-title">Quyền, và vì sao cần</h2>',
     "<div><strong>Quản lý download</strong><p>downloads: chuyển download của trình duyệt sang app</p></div>",
     "<div><strong>Kết nối với app</strong><p>nativeMessaging và storage: trao đổi với app và giữ lựa chọn trên máy này</p></div>",
-    "<div><strong>Menu và trang đang mở</strong><p>contextMenus, scripting, activeTab và webRequest: tìm link khi bạn yêu cầu</p><button type=\"button\" data-permission=\"webRequest\">Cho phép đọc tiêu đề phản hồi</button></div>",
+    "<div><strong>PDF, âm thanh và video mở trong trình duyệt</strong><p>Chrome và Edge hiện lời mời trên biểu tượng extension. Firefox chuyển phản hồi trang đơn lẻ sang app.</p><button type=\"button\" data-permission=\"inline-response\">Bật lời mời tải bằng app</button></div>",
     "<div><strong>Đọc các trang web</strong><p>Để tìm link và video. Không gửi nội dung trang đi đâu.</p><button type=\"button\" data-permission=\"all-sites\">Cho phép khi cần</button></div>",
     "<div><strong>Cookie</strong><p>Để tải file sau đăng nhập. Chỉ gửi cho app trên máy của bạn.</p><button type=\"button\" data-permission=\"cookies\">Cho phép khi cần</button></div>",
     "<div><strong>Clipboard</strong><p>Chỉ đọc khi bạn chọn dán link.</p><button type=\"button\" data-permission=\"clipboardRead\">Cho phép khi cần</button></div>",

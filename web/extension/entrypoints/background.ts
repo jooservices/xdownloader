@@ -1,6 +1,7 @@
 import { createBrowser, listenForDownloads } from "../browsers/index.ts";
 import { createBridge, type HostPort } from "../bridge/port.ts";
 import { handle, resumePending } from "../capture/handoff.ts";
+import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type InlineTools } from "../capture/inline.ts";
 import { installCaught, type SessionArea } from "../capture/live.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
@@ -50,3 +51,33 @@ listenForDownloads(extension, (item) => {
     return handle(item, extension, () => caught.cookieHelp(item));
   });
 });
+
+const inlineTools: InlineTools = {
+  browser: __BROWSER__,
+  permissions: chrome.permissions,
+  webRequest: () => globalThis.chrome?.webRequest as unknown as ReturnType<InlineTools["webRequest"]>,
+  policy: () => bridge.call<CapturePolicy>("GET", "/capture-policy"),
+  download: (url) => chrome.downloads.download({ url }),
+  offer: async (offer: InlineOffer) => {
+    const session = chrome.storage.session;
+    if (session === undefined) return;
+    await session.set({ [inlineOfferKey(offer.tabId)]: offer });
+    await chrome.action.setBadgeText({ tabId: offer.tabId, text: "APP" });
+    await chrome.action.setTitle({ tabId: offer.tabId, title: "Tải bằng app" });
+  },
+  clearOffer: async (tabId: number) => {
+    const session = chrome.storage.session;
+    if (session === undefined) return;
+    await session.remove(inlineOfferKey(tabId));
+    await chrome.action.setBadgeText({ tabId, text: "" });
+    await chrome.action.setTitle({ tabId, title: "xDownloader" });
+  },
+};
+
+chrome.permissions.onAdded.addListener((added) => {
+  const webRequestAdded = added.permissions?.includes("webRequest") || added.permissions?.includes("webRequestBlocking");
+  const hostAdded = added.origins?.some((origin) => origin === "<all_urls>" || origin.startsWith("http://") || origin.startsWith("https://"));
+  if (webRequestAdded || hostAdded) void watchInline(inlineTools).catch(() => undefined);
+});
+
+void watchInline(inlineTools).catch(() => undefined);

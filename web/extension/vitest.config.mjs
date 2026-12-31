@@ -16,6 +16,8 @@ export default defineConfig({
         "capture/offer.ts",
         "capture/notice.ts",
         "capture/live.ts",
+        "capture/inline.ts",
+        "entrypoints/popup/inline.ts",
         "entrypoints/caught.content.tsx",
         "entrypoints/popup/count.ts",
         "media/detect.ts",
