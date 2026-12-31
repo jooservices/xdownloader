@@ -92,6 +92,8 @@ async function resolve(api: APIRequestContext, page: string, html: string): Prom
 }
 
 test("AC1: after scrollToEnd the resolution lists the 10 files that appear only after scrolling", async ({ browser }) => {
+  // Owner rule: no time limit on a test (it builds the engine with cargo and the Web UI with npm inside it).
+  test.setTimeout(0);
   buildEngine();
   buildWeb();
   const site = createServer((_request, response) => {
