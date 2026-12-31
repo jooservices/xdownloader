@@ -266,7 +266,7 @@ fn wire_plan(plan: &control::Plan) -> Plan {
     }
 }
 
-fn core_target(target: Target) -> control::Target {
+pub(super) fn core_target(target: Target) -> control::Target {
     control::Target {
         root: target.root,
         folder: target.folder,

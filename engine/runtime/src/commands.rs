@@ -19,6 +19,7 @@ use xd_store_kit::StoreError;
 
 use crate::diary::Diary;
 use crate::http::{DEFAULT_ROOT, RequestPatch, request_patch};
+use crate::placed;
 use crate::recover::recover;
 use crate::schedule::Scheduler;
 use crate::settings::Settings;
@@ -169,6 +170,36 @@ impl Commands {
         Ok(next)
     }
 
+    /// Moves the finished file, then stores where it is. A store that cannot keep the new place
+    /// gets the file back to the old one. Without a disk the move is not ready.
+    async fn apply_target(&self, now: &Snapshot, wish: &Target) -> Result<u64, ControlError> {
+        let (_, files) = self.placement.as_ref().ok_or_else(not_ready)?;
+        let moved = placed::relocate(files, now, wish).await?;
+        let next = now.revision.saturating_add(1);
+        let event = Event::Changed {
+            id: now.id.clone(),
+            revision: next,
+        };
+        let stored = self
+            .store
+            .set_target(&now.id, &moved.target, &moved.name, (next, &event))
+            .await;
+        match stored {
+            Ok(true) => {
+                let _ = self.events.0.send(event);
+                Ok(next)
+            }
+            Ok(false) => {
+                placed::undo(files, &moved).await;
+                Err(ControlError::NotFound)
+            }
+            Err(error) => {
+                placed::undo(files, &moved).await;
+                Err(kept(error))
+            }
+        }
+    }
+
     async fn apply_group(
         &self,
         id: &str,
@@ -227,7 +258,7 @@ fn validate_patch(now: &Snapshot, patch: &Patch) -> Result<RequestPatch, Control
         None => RequestPatch::default(),
         Some(request) => request_patch(&now.request, request).ok_or_else(not_ready)?,
     };
-    if patch.plan.is_some() || patch.target.is_some() {
+    if patch.plan.is_some() || (patch.target.is_some() && now.state != State::Completed) {
         return Err(not_ready());
     }
     if patch.urgent == Some(true) && now.state == State::Completed {
@@ -323,8 +354,8 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// `group`, `urgent`, `Extras.stop_queue_after` and `headers` (for held or paused downloads)
-    /// are wired. The other choices cannot be changed while the supervisor holds the download, so
+    /// `group`, `urgent`, `Extras.stop_queue_after`, `headers` (for held or paused downloads) and
+    /// `target` (for a completed download, which moves its file) are wired. The other choices cannot be changed while the supervisor holds the download, so
     /// a change of them is refused with `engine.not_ready` and nothing is done.
     async fn patch(
         &self,
@@ -335,6 +366,9 @@ impl Downloads for Commands {
         let now = self.current(id, if_revision).await?;
         let changes = validate_patch(&now, &patch)?;
         let mut revision = now.revision;
+        if let Some(target) = &patch.target {
+            revision = self.apply_target(&now, target).await?;
+        }
         if let Some(stop) = changes.stop_queue_after {
             revision = self.apply_stop_after(id, stop, revision).await?;
         }
@@ -351,16 +385,17 @@ impl Downloads for Commands {
     }
 
     /// Takes the download out of the supervisor and the store; the downloads that it paused as an
-    /// urgent one start again. Only `files: None` is wired: the files stay on the disk, and a
-    /// removal that asks for more is refused with `engine.not_ready` before anything is done.
+    /// urgent one start again. `files` says what happens to its file: `None` leaves it on the disk,
+    /// `Trash` and `Delete` need the disk of the engine, else the answer is `engine.not_ready`
+    /// before anything is done. A file that cannot go keeps the download in the list.
     async fn remove(
         &self,
         id: &str,
         files: Option<Removal>,
         if_revision: Option<u64>,
     ) -> Result<(), ControlError> {
-        self.current(id, if_revision).await?;
-        if files.is_some() {
+        let now = self.current(id, if_revision).await?;
+        if files.is_some() && self.placement.is_none() {
             return Err(not_ready());
         }
         let (snapshot, mark) = self
@@ -368,6 +403,13 @@ impl Downloads for Commands {
             .forget(id)
             .await
             .ok_or(ControlError::NotFound)?;
+        if let (Some(how), Some((_, disk))) = (files, &self.placement)
+            && let Err(error) = placed::drop_files(disk, &now, how).await
+        {
+            // The file is still there, so the download stays under control.
+            self.supervisor.adopt(snapshot, mark).await;
+            return Err(error);
+        }
         let event = Event::Removed { id: id.to_owned() };
         if let Err(error) = self.store.delete(id, &event).await {
             // Still stored, so it stays under control.
@@ -1050,5 +1092,203 @@ mod tests {
             Err(denied("download.failed"))
         );
         assert_eq!(commands.get(&failed_id).await.unwrap().group, None);
+    }
+
+    /// Commands that have a disk: the folder `downloads` below `dir`.
+    async fn commands_with_disk(
+        dir: &std::path::Path,
+    ) -> (Commands, Arc<SqliteDownloads>, std::path::PathBuf) {
+        let (commands, store) = commands(dir).await;
+        let root = dir.join("downloads");
+        std::fs::create_dir_all(&root).unwrap();
+        let files = Arc::new(DiskFiles::new(BTreeMap::from([(
+            DEFAULT_ROOT.to_owned(),
+            root.clone(),
+        )])));
+        let registry = Arc::new(RwLock::new(Registry::default()));
+        (commands.with_placement(registry, files), store, root)
+    }
+
+    /// A completed download whose file is `name` in the download folder.
+    async fn finished(
+        commands: &Commands,
+        store: &SqliteDownloads,
+        root: &std::path::Path,
+        name: &str,
+    ) -> String {
+        let mut wish = new(&format!("https://h/{name}"), Desired::Paused);
+        wish.target.name = Some(name.to_owned());
+        let id = commands.add(wish).await.unwrap();
+        let mut done = store.one(&id).await.unwrap().unwrap();
+        done.state = State::Completed;
+        store.put(&done, None, None).await.unwrap();
+        std::fs::write(root.join(name), name.as_bytes()).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn ac2_a_removal_keeps_trashes_or_deletes_the_file_as_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let a = finished(&commands, &store, &root, "a.bin").await;
+        let b = finished(&commands, &store, &root, "b.bin").await;
+        let c = finished(&commands, &store, &root, "c.bin").await;
+        assert_eq!(commands.remove(&a, None, None).await, Ok(()));
+        assert_eq!(
+            commands.remove(&b, Some(Removal::Trash), None).await,
+            Ok(())
+        );
+        assert_eq!(
+            commands.remove(&c, Some(Removal::Delete), None).await,
+            Ok(())
+        );
+        assert!(root.join("a.bin").is_file());
+        assert!(!root.join("b.bin").exists());
+        assert!(!root.join("c.bin").exists());
+        for id in [a, b, c] {
+            assert!(commands.get(&id).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn ac2_an_unfinished_download_loses_its_unfinished_file_and_a_missing_file_is_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _, root) = commands_with_disk(dir.path()).await;
+        let mut wish = new("https://h/u.bin", Desired::Paused);
+        wish.target.name = Some("u.bin".into());
+        let id = commands.add(wish).await.unwrap();
+        std::fs::write(root.join("u.bin.dang-tai"), b"half").unwrap();
+        assert_eq!(
+            commands.remove(&id, Some(Removal::Delete), None).await,
+            Ok(())
+        );
+        assert!(!root.join("u.bin.dang-tai").exists());
+        let again = commands
+            .add(new("https://h/v.bin", Desired::Paused))
+            .await
+            .unwrap();
+        assert_eq!(
+            commands.remove(&again, Some(Removal::Trash), None).await,
+            Ok(())
+        );
+        assert!(commands.get(&again).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn ac2_a_file_that_cannot_go_keeps_the_download_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "d.bin").await;
+        std::fs::remove_file(root.join("d.bin")).unwrap();
+        std::fs::create_dir(root.join("d.bin")).unwrap();
+        let refused = commands.remove(&id, Some(Removal::Delete), None).await;
+        assert!(matches!(refused, Err(ControlError::Denied { .. })));
+        assert!(commands.get(&id).await.is_some());
+        assert_eq!(commands.supervisor.state(&id).await, Some(State::Paused));
+    }
+
+    fn to_folder(folder: &str, name: Option<&str>) -> Patch {
+        Patch {
+            target: Some(Target {
+                root: String::new(),
+                folder: folder.into(),
+                name: name.map(str::to_owned),
+            }),
+            ..Patch::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn ac3_a_move_on_the_same_disk_is_immediate_and_the_record_has_the_new_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "a.bin").await;
+        let mut heard = commands.events.0.subscribe();
+        let began = std::time::Instant::now();
+        let done = commands
+            .patch(&id, to_folder("films/2027", None), None)
+            .await;
+        assert!(began.elapsed() < std::time::Duration::from_millis(100));
+        assert_eq!(done, Ok(()));
+        let now = commands.get(&id).await.unwrap();
+        assert_eq!(now.target.folder, "films/2027");
+        assert_eq!((now.name.as_str(), now.revision), ("a.bin", 2));
+        assert!(root.join("films/2027/a.bin").is_file());
+        assert!(!root.join("a.bin").exists());
+        assert_eq!(
+            heard.recv().await.unwrap(),
+            Event::Changed { id, revision: 2 }
+        );
+    }
+
+    #[tokio::test]
+    async fn ac3_a_move_may_give_a_new_name_and_a_taken_name_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "a.bin").await;
+        finished(&commands, &store, &root, "t.bin").await;
+        let taken = commands
+            .patch(&id, to_folder("", Some("t.bin")), None)
+            .await;
+        assert_eq!(taken, Err(denied("file.exists")));
+        assert_eq!(commands.get(&id).await.unwrap().revision, 1);
+        assert!(root.join("a.bin").is_file());
+        let renamed = commands
+            .patch(&id, to_folder("x", Some("n.bin")), None)
+            .await;
+        assert_eq!(renamed, Ok(()));
+        let now = commands.get(&id).await.unwrap();
+        assert_eq!(now.name, "n.bin");
+        assert_eq!(now.target.name.as_deref(), Some("n.bin"));
+        assert!(root.join("x/n.bin").is_file());
+    }
+
+    #[tokio::test]
+    async fn ac3_a_folder_outside_the_root_and_an_unfinished_download_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "a.bin").await;
+        let outside = commands.patch(&id, to_folder("../out", None), None).await;
+        assert_eq!(outside, Err(denied("disk.outside")));
+        let open = commands
+            .add(new("https://h/o.bin", Desired::Paused))
+            .await
+            .unwrap();
+        let busy = commands.patch(&open, to_folder("x", None), None).await;
+        assert_eq!(busy, Err(not_ready()));
+    }
+
+    #[tokio::test]
+    async fn ac3_a_store_that_cannot_keep_the_new_place_gets_the_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "a.bin").await;
+        let pool = xd_store_kit::open(&dir.path().join("engine.db"))
+            .await
+            .unwrap();
+        pool.write(|tx| Ok(tx.execute("DROP TABLE library_search", [])?))
+            .await
+            .unwrap();
+        let refused = commands.patch(&id, to_folder("y", None), None).await;
+        assert!(matches!(refused, Err(ControlError::Denied { .. })));
+        assert!(root.join("a.bin").is_file());
+        assert!(!root.join("y/a.bin").exists());
+        let now = commands.get(&id).await.unwrap();
+        assert_eq!((now.target.folder.as_str(), now.revision), ("", 1));
+    }
+
+    #[tokio::test]
+    async fn ac3_a_download_that_left_the_store_while_its_file_moved_is_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store, root) = commands_with_disk(dir.path()).await;
+        let id = finished(&commands, &store, &root, "a.bin").await;
+        let row = commands.get(&id).await.unwrap();
+        let event = Event::Removed { id: id.clone() };
+        store.delete(&id, &event).await.unwrap();
+        let lost = commands
+            .apply_target(&row, &to_folder("z", None).target.unwrap())
+            .await;
+        assert_eq!(lost, Err(ControlError::NotFound));
+        assert!(root.join("a.bin").is_file());
     }
 }

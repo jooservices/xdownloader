@@ -19,6 +19,7 @@ pub use app::after::{
     opening_risk, result_of, save_result,
 };
 pub use app::duplicates::{Record, groups};
+pub use app::move_file::{MOVE_SUFFIX, move_file, sweep_moves};
 pub use app::remove::{Removed, TrashedFile, remove_files, restore};
 pub use domain::category::{Categories, CategoryRow, Clock, choose};
 pub use domain::filter::{Clause, fold, parse};

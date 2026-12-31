@@ -102,6 +102,32 @@ impl DiskFiles {
         ensure_inside(&real_root, &real)
     }
 
+    /// Deletes every file below the allowed folders whose name ends with `suffix`, for example a
+    /// temporary copy that a killed move left. Links are not followed. Returns how many went.
+    pub fn sweep(&self, suffix: &str) -> usize {
+        let mut gone = 0;
+        let mut open: Vec<PathBuf> = self.roots().into_iter().map(|(_, path)| path).collect();
+        while let Some(folder) = open.pop() {
+            let Ok(entries) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    open.push(entry.path());
+                } else if kind.is_file()
+                    && entry.file_name().to_string_lossy().ends_with(suffix)
+                    && fs::remove_file(entry.path()).is_ok()
+                {
+                    gone += 1;
+                }
+            }
+        }
+        gone
+    }
+
     fn root_path(&self, root: &str) -> Result<PathBuf, Failure> {
         let roots = self.roots.read().unwrap_or_else(PoisonError::into_inner);
         roots

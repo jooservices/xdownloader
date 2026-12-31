@@ -505,3 +505,25 @@ async fn rename_finished_refuses_a_blocked_a_missing_or_an_outside_name() {
     assert_eq!(failure_of(twice).await, "file.exists");
     assert_eq!(fs::read(folder.root.join("b.bin")).unwrap(), b"bbb");
 }
+
+#[test]
+fn sweep_deletes_the_files_with_the_suffix_in_every_folder_and_no_other() {
+    let folder = Folder::new();
+    let files = folder.files();
+    fs::create_dir_all(folder.root.join("sub/deep")).expect("folders");
+    for name in [
+        "a.tmp",
+        "keep.bin",
+        "sub/b.tmp",
+        "sub/deep/c.tmp",
+        "sub/deep/keep.tmp.bin",
+    ] {
+        fs::write(folder.root.join(name), b"x").expect("file");
+    }
+    assert_eq!(files.sweep(".tmp"), 3);
+    assert!(folder.root.join("keep.bin").is_file());
+    assert!(folder.root.join("sub/deep/keep.tmp.bin").is_file());
+    assert!(!folder.root.join("sub/b.tmp").exists());
+    let gone = DiskFiles::new(BTreeMap::from([("d".to_owned(), folder.base.join("gone"))]));
+    assert_eq!(gone.sweep(".tmp"), 0);
+}

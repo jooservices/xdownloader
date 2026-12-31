@@ -303,11 +303,17 @@ async fn removing_a_running_download_stops_it_and_forgets_it() {
 }
 
 #[tokio::test]
-async fn removing_with_files_is_not_ready_and_removes_nothing() {
+async fn ac2_removing_with_files_takes_the_download_and_its_unfinished_file_away() {
     let engine = Engine::start(&waiting_script()).await;
     let (first, _) = one_runs_one_waits(&engine).await;
 
-    assert_eq!(delete_download(&engine, &first, "?files=delete").await, 403);
-    assert_eq!(engine.item(&first).await["state"], "running");
+    assert_eq!(delete_download(&engine, &first, "?files=delete").await, 204);
+    assert_eq!(
+        engine
+            .call("GET", &format!("/downloads/{first}"), None)
+            .await
+            .0,
+        404
+    );
     engine.end().await;
 }
