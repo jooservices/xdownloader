@@ -36,6 +36,25 @@ test("the problem of an item is kept in its result", async () => {
   expect(done.kind === "done" && done.results.map((r) => [r.id, r.ok, r.code])).toEqual([["a", true, null], ["b", false, "download.missing"]]);
 });
 
+test("a denied item keeps the code the gate names, and a missing values object is empty", async () => {
+  const engine = startEngine();
+  const named = { type: "x", status: 403, code: "gate.denied", values: { code: "engine.not_ready" }, request_id: "r" };
+  const bare = { type: "x", status: 403, code: "gate.denied", request_id: "r" };
+  engine.operating((body) => replyJson(operation(body, {
+    results: [
+      { id: "a", ok: false, problem: named },
+      { id: "b", ok: false, problem: bare },
+      { id: "c", ok: true, problem: null },
+    ],
+  }), 202));
+  const done = await runOperation("remove", { ids: ["a", "b", "c"] });
+  expect(done.kind === "done" && done.results.map((item) => [item.id, item.code, item.values])).toEqual([
+    ["a", "gate.denied", { code: "engine.not_ready" }],
+    ["b", "gate.denied", {}],
+    ["c", null, {}],
+  ]);
+});
+
 test("a refusal and an engine that does not answer are failures with a code", async () => {
   const engine = startEngine();
   engine.operating(() => replyProblem(422, "operation.invalid"));

@@ -78,6 +78,8 @@ export function SpeedMeter(p: Props): JSX.Element {
   const main = format(p.speed, p.unit, language);
   const other = format(p.speed, p.unit === "MB/s" ? "Mbit/s" : "MB/s", language);
   const second = p.limit === null ? other : t("speed.up_to", { value: format(p.limit, p.unit, language) });
+  // The two figures sit against each other in the button, so the name joins them the same way.
+  const name = `${t("speed.title")}: ${main}${second}. ${t("speed.limit")}`;
   return (
     <div className="meter-box" ref={box}>
       <button
@@ -86,7 +88,7 @@ export function SpeedMeter(p: Props): JSX.Element {
         disabled={p.disabled}
         aria-expanded={open}
         aria-controls="speed-limits"
-        aria-label={`${t("speed.title")}: ${main}. ${t("speed.limit")}`}
+        aria-label={name}
         onClick={() => setOpened(!open)}
       >
         <Sparkline past={past} />

@@ -6,7 +6,7 @@ type Wire = components["schemas"]["Operation"];
 export type Keep = "keep" | "trash" | "delete";
 /** Which downloads: these ids, or everything the filter finds, also what is not loaded. */
 export type Scope = { ids: string[] } | { filter: string };
-export type Item = { id: string; ok: boolean; code: string | null };
+export type Item = { id: string; ok: boolean; code: string | null; values?: Record<string, string> };
 export type Ran = { kind: "done"; id: string; results: Item[]; undoUntil: number | null } | { kind: "failed"; code: string };
 
 const viaGlobal = (request: Request) => globalThis.fetch(request);
@@ -20,7 +20,7 @@ function ran(operation: Wire): Ran {
   return {
     kind: "done",
     id: operation.id,
-    results: operation.results.map((r) => ({ id: r.id, ok: r.ok, code: r.problem?.code ?? null })),
+    results: operation.results.map((r) => ({ id: r.id, ok: r.ok, code: r.problem?.code ?? null, values: r.problem?.values ?? {} })),
     undoUntil: operation.undo_until === null ? null : Date.parse(operation.undo_until),
   };
 }
