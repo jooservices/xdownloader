@@ -317,6 +317,10 @@ actions = ["close"]
 ["host.version"]
 actions = ["open_settings"]
 
+["html.too_large"]
+status = 413
+actions = ["close"]
+
 ["idempotency.mismatch"]
 actions = ["close"]
 

@@ -7419,6 +7419,8 @@ export interface operations {
                     headers?: components["schemas"]["Header"][];
                     /** @description id */
                     credential?: string;
+                    /** @description The page as the browser has it. When present, links holds exactly one link, the address of that page, and the engine reads the files from this HTML instead of fetching the page. At most 5 MB. */
+                    html?: string;
                 };
             };
         };
@@ -7444,6 +7446,15 @@ export interface operations {
             };
             /** @description access.denied */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description html.too_large */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

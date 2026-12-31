@@ -98,6 +98,7 @@ export const errors: Record<Code, ErrorEntry> = {
   "host.sandbox": entry("host.sandbox", ["open_settings"]),
   "host.too_big": entry("host.too_big", ["close"]),
   "host.version": entry("host.version", ["open_settings"]),
+  "html.too_large": entry("html.too_large", ["close"]),
   "idempotency.mismatch": entry("idempotency.mismatch", ["close"]),
   "image.fallback": entry("image.fallback", ["close"]),
   "import.invalid": entry("import.invalid", ["close"]),

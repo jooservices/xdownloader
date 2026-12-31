@@ -857,3 +857,101 @@ async fn test_a_referer_of_the_request_is_not_replaced_and_no_page_means_no_refe
     let none = service.context(&broken.id).unwrap();
     assert!(none.headers_for("http://127.0.0.1:1/f.bin").is_empty());
 }
+
+#[tokio::test]
+async fn test_posted_html_is_read_with_the_page_as_base_and_the_page_is_not_fetched_xdwl_534() {
+    let mut replies = HashMap::new();
+    replies.insert("/docs/a.bin".into(), MockReply::sized(7));
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let page = format!("{}/docs/page#part", server.url);
+    let body = Bytes::from(
+        json!({
+            "links": [page],
+            "html": r#"<title>Seen</title><a href="a.bin">a</a><a href="/b.bin">b</a>"#,
+        })
+        .to_string(),
+    );
+    let (status, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let shown = format!("{}/docs/page", server.url);
+    assert_eq!(started.page_url.as_deref(), Some(shown.as_str()));
+    let done = wait_finished(&service, &started.id).await;
+    assert_eq!(done.state, ResolutionState::Done);
+    assert_eq!(done.title.as_deref(), Some("Seen"));
+    let links: Vec<&str> = done.items.iter().map(|item| item.link.as_str()).collect();
+    assert_eq!(
+        links,
+        vec![
+            format!("{}/docs/a.bin", server.url),
+            format!("{}/b.bin", server.url)
+        ]
+    );
+    assert_eq!(done.items[0].size, Some(7));
+    let paths: Vec<String> = server
+        .seen_headers
+        .lock()
+        .await
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert!(
+        !paths.iter().any(|path| path.starts_with("/docs/page")),
+        "{paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_posted_html_at_the_limit_is_taken_and_one_byte_more_is_refused_xdwl_534() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let page = "http://127.0.0.1:1/page";
+    let at_limit = json!({ "links": [page], "html": "a".repeat(MAX_HTML_BYTES) });
+    assert!(
+        post(
+            Extension(Arc::clone(&service)),
+            Bytes::from(at_limit.to_string())
+        )
+        .await
+        .is_ok()
+    );
+    let over = json!({ "links": [page], "html": "a".repeat(MAX_HTML_BYTES + 1) });
+    let refused = post(
+        Extension(Arc::clone(&service)),
+        Bytes::from(over.to_string()),
+    )
+    .await
+    .expect_err("too large");
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(refused.code, "html.too_large");
+}
+
+#[tokio::test]
+async fn test_html_needs_one_page_link_xdwl_534() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    for links in [
+        json!([]),
+        json!(["http://127.0.0.1:1/a", "http://127.0.0.1:1/b"]),
+    ] {
+        let body = json!({ "links": links, "html": "<a href=\"/x\">x</a>" });
+        let refused = post(
+            Extension(Arc::clone(&service)),
+            Bytes::from(body.to_string()),
+        )
+        .await
+        .expect_err("one link");
+        assert_eq!(refused.code, "link.invalid");
+    }
+}
+
+#[tokio::test]
+async fn test_html_with_a_link_that_is_not_an_address_is_refused_xdwl_534() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = json!({ "links": ["no page"], "html": "<a href=\"/x\">x</a>" });
+    let refused = post(
+        Extension(Arc::clone(&service)),
+        Bytes::from(body.to_string()),
+    )
+    .await
+    .expect_err("bad link");
+    assert_eq!(refused.code, "link.invalid");
+}

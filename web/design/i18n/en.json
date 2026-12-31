@@ -407,6 +407,8 @@
   "error.host.too_big.text": "The answer of the engine does not fit in one message to the browser. Use the Web UI for this.",
   "error.host.version.title": "Extension and host do not match",
   "error.host.version.text": "The extension and the host program speak different versions. Update both in settings.",
+  "error.html.too_large.title": "Page is too large",
+  "error.html.too_large.text": "The page sent by the browser is larger than 5 MB, so its files cannot be listed. Pick the files from a smaller page.",
   "error.idempotency.mismatch.title": "Retry key does not match",
   "error.idempotency.mismatch.text": "The same request key came with different content. Try again as a new request.",
   "error.image.fallback.title": "A fallback image was used",
