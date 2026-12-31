@@ -58,8 +58,18 @@ function createSessionMock(initial: Record<string, unknown> = {}): SessionMock {
   const set = vi.fn(async (items: Record<string, unknown>) => {
     Object.assign(data, items);
   });
-  vi.stubGlobal("chrome", { storage: { session: { get, set } } });
+  vi.stubGlobal("chrome", { ...directProxyApi(), storage: { session: { get, set } } });
   return { data, get, set };
+}
+
+function directProxyApi() {
+  return {
+    proxy: {
+      settings: {
+        get: vi.fn(async () => ({ levelOfControl: "controllable_by_this_extension", value: { mode: "direct" } })),
+      },
+    },
+  };
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -594,7 +604,7 @@ describe("handoff integration and edge cases", () => {
   });
 
   it("works safely when chrome.storage.session is missing or rejects", async () => {
-    vi.stubGlobal("chrome", undefined);
+    vi.stubGlobal("chrome", directProxyApi());
     const host = createFakeHost({
       onPost: () => ({
         status: 201,
@@ -606,6 +616,7 @@ describe("handoff integration and edge cases", () => {
     expect(await handle(downloadItem({ id: 60 }), fake.browser)).toBe("confirmed");
 
     vi.stubGlobal("chrome", {
+      ...directProxyApi(),
       storage: {
         session: {
           get: vi.fn(async () => {

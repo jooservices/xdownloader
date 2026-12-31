@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { headersFor } from "./context.ts";
+import { contextFor, headersFor } from "./context.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -14,6 +14,7 @@ function browser(options: {
   userAgent?: string;
   language?: string;
   languages?: string[];
+  proxy?: unknown;
 } = {}) {
   const contains = vi.fn(async () => {
     if (options.permissionError) throw new Error("permission lookup failed");
@@ -23,17 +24,45 @@ function browser(options: {
     if (options.cookieError) throw new Error("cookie lookup failed");
     return options.cookies ?? [];
   });
+  const getProxy = vi.fn(async () => ({
+    levelOfControl: "controllable_by_this_extension",
+    value: options.proxy ?? { mode: "direct" },
+  }));
   vi.stubGlobal("chrome", {
     permissions: { contains },
     cookies: { getAll },
+    proxy: { settings: { get: getProxy } },
   });
   vi.stubGlobal("navigator", {
     userAgent: options.userAgent ?? "Browser/1",
     language: options.language ?? "en-US",
     languages: options.languages ?? ["en-US", "en"],
   });
-  return { contains, getAll };
+  return { contains, getAll, getProxy };
 }
+
+describe("contextFor", () => {
+  it("keeps headers, cookie permission, and the browser proxy in one request context", async () => {
+    const api = browser({ proxy: { mode: "pac_script", pacScript: { url: "https://proxy.test/rules.pac" } } });
+    await expect(contextFor({ id: 12, url: "https://files.test/file.zip" } as chrome.downloads.DownloadItem)).resolves.toEqual({
+      headers: [
+        { name: "User-Agent", value: "Browser/1" },
+        { name: "Accept-Language", value: "en-US,en" },
+      ],
+      cookiePermission: false,
+      proxy: { type: "pac", pac_url: "https://proxy.test/rules.pac", bypass: [] },
+    });
+    expect(api.getProxy).toHaveBeenCalledWith({});
+  });
+
+  it("keeps private downloads in the browser because proxyFor reads the regular context", async () => {
+    const api = browser({ proxy: { mode: "fixed_servers", rules: { singleProxy: { host: "proxy.test", port: 8080 } } } });
+    await expect(
+      contextFor({ id: 13, url: "https://files.test/private.zip", incognito: true } as chrome.downloads.DownloadItem),
+    ).resolves.toMatchObject({ proxy: "unknown" });
+    expect(api.getProxy).not.toHaveBeenCalled();
+  });
+});
 
 describe("headersFor", () => {
   it("reads cookies only for the final download URL when cookie permission is present", async () => {

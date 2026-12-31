@@ -210,10 +210,10 @@ export async function handle(
   const link = itemLink(item);
   if (!canOfferUrl(link)) return next("seen", "refused");
   let cookiePermission = true;
-  const readHeaders = async () => {
+  const readContext = async () => {
     const context = await contextFor({ ...item, finalUrl: link });
     cookiePermission = context.cookiePermission;
-    return context.headers;
+    return context;
   };
 
   const startedAt = Date.now();
@@ -227,7 +227,7 @@ export async function handle(
     pause: (id: number) => browser.downloads.pause(id),
     resume: (id: number) => browser.downloads.resume(id),
   };
-  const capture = await offerDownload(tools, { ...item, finalUrl: link }, readHeaders);
+  const capture = await offerDownload(tools, { ...item, finalUrl: link }, readContext);
   if (capture === null) {
     const returned = next("seen", "refused");
     await saveEntry({ id: item.id, captureId: null, state: returned, deadline: baseDeadline });
