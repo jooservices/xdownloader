@@ -41,13 +41,19 @@ async function until<T>(what: string, read: () => Promise<T | undefined> | T | u
   throw new Error(`timeout: ${what}`);
 }
 
+async function stop(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const ended = new Promise((ok) => child.once("exit", ok));
+    child.kill();
+    await ended;
+  }
+}
+
 async function firstLine(child: ChildProcess): Promise<string> {
   let text = "";
   child.stdout?.on("data", (chunk: Buffer) => (text += chunk.toString()));
   return until("the fake server address", () => (text.includes("\n") ? text.split("\n")[0]?.trim() : undefined));
 }
-
-test.setTimeout(300_000);
 
 test("the page of the real engine has no console error, shows no lost connection, lists the download and adds one", async ({ browser }) => {
   build("--package", "xdownloader", "--bin", "xdownloader", "--package", "xd-test-kit", "--example", "fake-server");
@@ -109,7 +115,9 @@ test("the page of the real engine has no console error, shows no lost connection
     const row = page.getByRole("row", { name: /c\.bin/ });
     await expect(row).toHaveCount(1);
     await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
-    await expect(row.getByText("Đã xong")).toBeVisible({ timeout: 30_000 });
+    // The row of the saved columns has no status text; it carries the state of the download, and its progress cell reads 100%.
+    await expect(row).toHaveAttribute("data-state", "completed", { timeout: 30_000 });
+    await expect(row.getByRole("gridcell", { name: "100%", exact: true })).toBeVisible();
     await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
     await expect(page.getByText(LOST)).toHaveCount(0);
 
@@ -117,11 +125,9 @@ test("the page of the real engine has no console error, shows no lost connection
     expect(missing.filter((path) => !NOT_BUILT_YET.includes(path))).toEqual([]);
     await context.close();
   } finally {
-    engine.kill();
-    fake.kill();
-    second.kill();
-    big.kill();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(user, { recursive: true, force: true });
+    // A process that is still running holds its folder (Windows refuses to delete it), so each one is waited for.
+    await Promise.all([engine, fake, second, big].map(stop));
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    rmSync(user, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

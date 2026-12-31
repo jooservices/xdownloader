@@ -64,6 +64,24 @@ test("a completed or failed event carries no revision and still loads the downlo
   expect(mine).toHaveBeenCalledTimes(2);
 });
 
+test("a download that has ended shows no progress frame, also one that comes after the end", async () => {
+  const engine = startEngine();
+  engine.downloads.set("a", download("a", 2));
+  const s = createStore();
+  await s.ensure("a");
+  s.setProgress([progress("a", 0)]);
+  expect(s.progress("a")).toMatchObject({ done: 0 });
+  engine.downloads.set("a", { ...download("a", 3), state: "completed", size: 10 });
+  await s.apply({ kind: "completed", id: "a" });
+  expect(s.progress("a")).toBeUndefined();
+  s.setProgress([progress("a", 0)]);
+  expect(s.progress("a")).toBeUndefined();
+  engine.downloads.set("a", { ...download("a", 4), state: "failed" });
+  await s.apply({ kind: "failed", id: "a", failure: { code: "source.interrupted", values: {} } });
+  expect(s.progress("a")).toBeUndefined();
+  expect(s.progress("other")).toBeUndefined();
+});
+
 test("ensure reads a missing download once and a 404 removes it", async () => {
   const engine = startEngine();
   engine.downloads.set("a", download("a"));
