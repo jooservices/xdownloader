@@ -27,5 +27,7 @@
 @media (max-width: 760px), (pointer: coarse) {
   .page button, .panel button, .rows button, .message button, .over-foot button, .choice, .pick label { min-height: 44px; min-width: 44px; }
   .mantine-ActionIcon-root, .mini { min-height: 44px; min-width: 44px; }
+  .mantine-NumberInput-input { min-height: 44px; }
+  .mantine-NumberInput-control { min-width: 44px; }
 }
 .tick path { fill: none; stroke: var(--accent-ink); stroke-width: 2; }

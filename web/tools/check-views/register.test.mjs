@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fault } from './faults.mjs';
 import { registerTests, reportFaults } from './register.mjs';
@@ -25,7 +28,7 @@ function fakeTest() {
 describe('registerTests', () => {
   it('makes one test of every view at every size, grouped by view and then by size', () => {
     const { test, events } = fakeTest();
-    const job = { views: [{ code: 'V13' }, { code: 'V15' }], configs: [desktop, small] };
+    const job = { views: [{ code: 'V13' }, { code: 'V15' }], configs: [desktop, small], pictures: 'nowhere' };
     registerTests({ test, expect: 0 }, job, { checkView: async () => [], axeSource: '' });
     assert.deepEqual(
       events.filter(([kind]) => kind !== 'use'),
@@ -46,12 +49,28 @@ describe('registerTests', () => {
 
   it('sets the browser to the size, theme and language before the test', () => {
     const { test, events } = fakeTest();
-    registerTests({ test, expect: 0 }, { views: [{ code: 'V13' }], configs: [small] }, { checkView: async () => [], axeSource: '' });
+    registerTests({ test, expect: 0 }, { views: [{ code: 'V13' }], configs: [small], pictures: 'nowhere' }, { checkView: async () => [], axeSource: '' });
     const at = events.findIndex(([kind]) => kind === 'use');
     assert.equal(events[at][1].viewport.width, 360);
     assert.equal(events[at][1].colorScheme, 'dark');
     assert.equal(events[at][1].locale, 'en');
     assert.ok(at < events.findIndex(([kind]) => kind === 'test'));
+  });
+
+  it('sets the scale of the browser to the scale of the picture of the view', async () => {
+    const pictures = await mkdtemp(path.join(os.tmpdir(), 'xdl-register-test-'));
+    try {
+      const header = Buffer.alloc(24);
+      header.writeUInt32BE(2880, 16);
+      await writeFile(path.join(pictures, 'V13-desktop.png'), header);
+      const { test, events } = fakeTest();
+      const job = { views: [{ code: 'V13' }, { code: 'V15' }], configs: [desktop], pictures };
+      registerTests({ test, expect: 0 }, job, { checkView: async () => [], axeSource: '' });
+      const scales = events.filter(([kind]) => kind === 'use').map(([, options]) => options.deviceScaleFactor);
+      assert.deepEqual(scales, [2, 1]);
+    } finally {
+      await rm(pictures, { recursive: true, force: true });
+    }
   });
 
   it('hands the page, the view and the size to the check and reports what it finds', async () => {

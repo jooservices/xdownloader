@@ -13,12 +13,20 @@ const view = { code: 'V13', path: '/downloads' };
 
 const CLEAN = { page: { width: 1440, window: 1440 }, wide: [], fonts: [], controls: [], stops: [] };
 
+/** The start of a PNG file with a size. */
+function header(width, height) {
+  const bytes = Buffer.alloc(24);
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+
 describe('page-check', () => {
   let pictures;
 
   before(async () => {
     pictures = await mkdtemp(path.join(os.tmpdir(), 'xdl-page-check-test-'));
-    await writeFile(path.join(pictures, 'V13-desktop.png'), 'png');
+    await writeFile(path.join(pictures, 'V13-desktop.png'), header(1440, 1800));
   });
 
   after(async () => {
@@ -36,6 +44,7 @@ describe('page-check', () => {
           await handler({ request: () => ({ url: () => url }), continue: () => 0, abort: () => 0 });
         }
       },
+      setViewportSize: async (size) => seen.push(['size', size]),
       goto: async (address, options) => {
         seen.push(['goto', address, options]);
         return status === null ? null : { ok: () => status < 400, status: () => status };
@@ -56,15 +65,18 @@ describe('page-check', () => {
 
   function fakeExpect({ differs = null } = {}) {
     const asked = [];
+    const shots = [];
     const expect = (page) => ({
-      toHaveScreenshot: async (name) => {
+      toHaveScreenshot: async (name, options) => {
         asked.push(name);
+        shots.push(options);
         if (differs !== null) {
           throw new Error(differs);
         }
       },
     });
     expect.asked = asked;
+    expect.options = shots;
     return expect;
   }
 
@@ -140,6 +152,27 @@ describe('page-check', () => {
     const expect = fakeExpect();
     assert.deepEqual(await checkView(context(fakePage(), { expect })), []);
     assert.deepEqual(expect.asked, ['V13-desktop.png']);
+  });
+
+  it('gives the window the height of the picture for the comparison, then its own height again', async () => {
+    const page = fakePage();
+    await checkView(context(page));
+    assert.deepEqual(page.seen.filter(([kind]) => kind === 'size'), [
+      ['size', { width: 1440, height: 1800 }],
+      ['size', { width: 1440, height: 900 }],
+    ]);
+  });
+
+  it('puts the window back also when the comparison fails', async () => {
+    const page = fakePage();
+    await checkView(context(page, { expect: fakeExpect({ differs: 'x' }) }));
+    assert.equal(page.seen.filter(([kind]) => kind === 'size').length, 2);
+  });
+
+  it('takes the whole page at the scale of the screen, as the pictures were drawn', async () => {
+    const expect = fakeExpect();
+    await checkView(context(fakePage(), { expect }));
+    assert.deepEqual(expect.options, [{ fullPage: true, scale: 'device' }]);
   });
 
   it('names the picture and what differs when the comparison fails', async () => {

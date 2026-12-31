@@ -5,5 +5,5 @@
 Checks: picture (Playwright `toHaveScreenshot`, `maxDiffPixelRatio` 0.01), axe WCAG 2.2 AA, sideways scroll, cut text, touch areas of 44 px on phones, visible focus, fonts loaded, no request outside the app.
 
 - `views.json`: view code to address. A new view adds one line.
-- Pictures: `docs/design/V13-desktop.png`, `-desktop-dark`, `-phone`, `-phone-dark` (css pixels, scale 1). A size without a picture file is only noted.
+- Pictures: `docs/design/V13-desktop.png`, `-desktop-dark`, `-phone`, `-phone-dark` (whole page; the scale is read from the width of the picture file: 1440 css px drawn 2880 wide is scale 2, drawn 1440 wide is scale 1, and the browser opens at that scale). A size without a picture file, for example a missing `-phone-dark`, is only noted.
 - Without `--url` the app starts with the sample data: `npm run dev -w @xdownloader/app-web -- --mode sample`.

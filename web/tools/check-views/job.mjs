@@ -1,3 +1,4 @@
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { JOB_ENV } from './config.mjs';
 
@@ -21,14 +22,52 @@ export function pictureName(code, [width, , scheme]) {
   return `${code}-${size}${scheme === 'dark' ? '-dark' : ''}.png`;
 }
 
-/** No motion, so a picture never shows a moment of an animation; the policy of the page may not stop the checks from running in it. */
-export function contextOptions([width, height, colorScheme, locale]) {
+/** The width and height in pixels of a PNG file: two numbers after the signature and the name of the header chunk. */
+function pngSize(file) {
+  const bytes = Buffer.alloc(24);
+  const handle = openSync(file, 'r');
+  try {
+    readSync(handle, bytes, 0, bytes.length, 0);
+  } finally {
+    closeSync(handle);
+  }
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/** What a picture file says of itself, or null where the size has no picture or the file is missing. */
+function pictureSize(pictures, code, config) {
+  const name = pictureName(code, config);
+  const file = name === null ? null : path.join(pictures, name);
+  return file === null || !existsSync(file) ? null : pngSize(file);
+}
+
+/**
+ * The scale a picture was drawn at: its width divided by the width of the viewport. A picture that
+ * is missing, or whose width is no scale of 2, gets 1: the comparison then reports the size.
+ */
+export function pictureScale(pictures, code, config) {
+  const size = pictureSize(pictures, code, config);
+  return size !== null && size.width === config[0] * 2 ? 2 : 1;
+}
+
+/**
+ * The height in css pixels that the picture was drawn with, so that a page that is as high as its
+ * window (as the app is) is as high as the picture. The height of the size where there is no picture.
+ */
+export function pictureHeight(pictures, code, config) {
+  const size = pictureSize(pictures, code, config);
+  return size === null ? config[1] : Math.round(size.height / pictureScale(pictures, code, config));
+}
+
+/** The browser for a size at the scale of its picture. No motion, so a picture never shows a moment of an animation; the policy of the page may not stop the checks from running in it. */
+export function contextOptions([width, height, colorScheme, locale], scale = 1) {
   return {
     viewport: { width, height },
     colorScheme,
     locale,
     reducedMotion: 'reduce',
     bypassCSP: true,
+    deviceScaleFactor: scale,
   };
 }
 
