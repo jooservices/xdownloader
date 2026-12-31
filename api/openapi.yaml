@@ -2773,6 +2773,7 @@ paths:
                     - resume_all
                     - stop_after
                     - schedule
+                    - remove
                 sound:
                   type: boolean
                 ask_before_adding:
@@ -9993,6 +9994,7 @@ components:
             - resume_all
             - stop_after
             - schedule
+            - remove
         sound:
           type: boolean
         ask_before_adding:

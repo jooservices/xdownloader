@@ -6,7 +6,7 @@ export const FILES = 8;
 export const SETTINGS_HITS = 5;
 export const SUGGESTED = 3;
 
-export type CommandId = "add" | "many" | "mode" | "pause";
+export type CommandId = "add" | "many" | "mode" | "pause" | "remove";
 
 /** A command is { id, title: Key, words: Key[], run() }; run is bound by the view. */
 export type Command = { id: CommandId; title: Key; words: Key[]; suggested: boolean };
@@ -19,6 +19,7 @@ export const COMMANDS: readonly Command[] = [
   { id: "many", title: "add.many_go", words: ["palette.words.many"], suggested: true },
   { id: "mode", title: "palette.mode", words: ["palette.words.mode"], suggested: true },
   { id: "pause", title: "frame.pause_all", words: ["palette.words.pause"], suggested: false },
+  { id: "remove", title: "action.remove", words: ["palette.words.remove"], suggested: false },
 ];
 
 export type Row =
@@ -36,9 +37,19 @@ export function matches(query: string, texts: readonly string[]): boolean {
   return words.every((word) => hay.includes(word));
 }
 
-/** The commands for a query. An empty query shows the suggested ones; "pause all" is left out when nothing can be paused. */
-export function commandsFor(query: string, say: Say, busy: boolean): Command[] {
-  const usable = COMMANDS.filter((command) => command.id !== "pause" || busy);
+function isUsable(command: Command, busy: boolean, selected: boolean): boolean {
+  if (command.id === "pause") {
+    return busy;
+  }
+  if (command.id === "remove") {
+    return selected;
+  }
+  return true;
+}
+
+/** The commands for a query. An empty query shows the suggested ones; "pause all" needs active work and "remove" needs a selection. */
+export function commandsFor(query: string, say: Say, busy: boolean, selected = false): Command[] {
+  const usable = COMMANDS.filter((command) => isUsable(command, busy, selected));
   if (query.trim() === "") {
     return usable.filter((command) => command.suggested);
   }

@@ -1,9 +1,44 @@
-import type { DownloadList } from "@xdownloader/data";
-import { useCallback, useState } from "react";
+import type { DownloadList, Scope } from "@xdownloader/data";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { between, picked, type Press } from "./list-model.ts";
 
 /** cursor: the row the keyboard is on; anchor: where a range began; all: everything that fits the filter, loaded or not. */
 export type Selection = { cursor: string | null; anchor: string | null; ids: ReadonlySet<string>; all: boolean };
+
+/** The active selection formatted for removal actions: explicit ids or a filter with its matching count. */
+export type SelectionTarget = { scope: Scope; count: number };
+
+let currentSelection: SelectionTarget | undefined;
+const selectionWatchers = new Set<() => void>();
+
+export function setListSelection(next: SelectionTarget | undefined): void {
+  currentSelection = next;
+  selectionWatchers.forEach((watch) => watch());
+}
+
+const watchSelection = (watch: () => void): (() => void) => {
+  selectionWatchers.add(watch);
+  return () => void selectionWatchers.delete(watch);
+};
+
+const readSelection = (): SelectionTarget | undefined => currentSelection;
+
+/** The selection published by the download list, shared with the command palette across route navigation. */
+export function useListSelection(): SelectionTarget | undefined {
+  return useSyncExternalStore(watchSelection, readSelection);
+}
+
+/** Explicit selection for toolbar and palette removal actions (cursor alone without chosen rows returns undefined). */
+export function selectedTarget(selection: Selection, filter: string, total: number): SelectionTarget | undefined {
+  if (selection.all) {
+    return { scope: { filter }, count: total };
+  }
+  if (selection.ids.size > 0) {
+    const ids = [...selection.ids];
+    return { scope: { ids }, count: ids.length };
+  }
+  return undefined;
+}
 
 export const NOTHING: Selection = { cursor: null, anchor: null, ids: new Set(), all: false };
 const STEP = { up: -1, down: 1 };

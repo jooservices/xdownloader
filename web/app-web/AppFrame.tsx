@@ -6,6 +6,7 @@ import { needsSetup, pauseAll, useCapabilities, useConnection, usePreferences, u
 import { useText } from "@xdownloader/design/i18n";
 import { useEffect, useState, type JSX } from "react";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router";
+import { setListSelection } from "../views/downloads/useSelection.ts";
 import { addressOf, placeOf, visiblePages } from "./frame-model.ts";
 import { pages } from "./pages.ts";
 import { PALETTE } from "./PaletteRoute.tsx";
@@ -13,6 +14,7 @@ import { PhoneFrame } from "./PhoneFrame.tsx";
 import "./AppFrame.css";
 
 const ADD = "/downloads/add";
+const KEEP_SELECTION = new Set(["/downloads", PALETTE]);
 
 function Brand(): JSX.Element {
   const t = useText();
@@ -110,6 +112,11 @@ export function AppFrame(): JSX.Element {
   const close = () => setMenu(false);
   useEscape(menu, close);
   const palette = here.pathname === PALETTE;
+  useEffect(() => {
+    if (!KEEP_SELECTION.has(here.pathname)) {
+      setListSelection(undefined);
+    }
+  }, [here.pathname]);
   usePaletteKey(() => !palette && navigate(PALETTE));
   const go = (place: Place) => {
     close();

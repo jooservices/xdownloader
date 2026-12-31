@@ -16,7 +16,7 @@ import {
   ariaSort, commandOf, grouped, nextSort, problemOf, tickOf,
   type Press,
 } from "./list-model.ts";
-import { useSelection, type Selection } from "./useSelection.ts";
+import { selectedTarget, setListSelection, useSelection, type Selection } from "./useSelection.ts";
 import "@xdownloader/blocks/list.css";
 import "./DownloadList.css";
 
@@ -185,10 +185,9 @@ function Foot(p: { total: number; chosen: Selection }) {
   return <footer className="list-foot num" aria-live="polite">{text}</footer>;
 }
 
-function Grid(p: { list: Page; mode: ListMode; layout: Layout; narrow: boolean; sort: string; filter: string; byFilter: boolean; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
+function Grid(p: { list: Page; chosen: Chosen; mode: ListMode; layout: Layout; narrow: boolean; sort: string; filter: string; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
   const box = useRef<HTMLDivElement>(null);
-  const { list } = p;
-  const chosen = useSelection(list, p.byFilter);
+  const { list, chosen } = p;
   const { selection } = chosen;
   const t = useText();
   const act = useActions(list, p.say, p.noExtension, chosen.click);
@@ -239,12 +238,12 @@ function insteadOf(list: Page, link: Link, filtered: boolean, add: () => void, c
   return undefined;
 }
 
-function Body(p: { list: Page; mode: ListMode; layout: Layout; filtered: boolean; filter: string; byFilter: boolean; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
+function Body(p: { list: Page; chosen: Chosen; mode: ListMode; layout: Layout; filtered: boolean; filter: string; add(): void; clear(): void; narrow: boolean; sort: string; setSort(key: string): void; say(code: string): void; noExtension(on: boolean): void; onColumns(): void }) {
   const instead = insteadOf(p.list, useConnection(), p.filtered, p.add, p.clear);
   if (instead !== undefined) {
     return <div className="list-state">{instead}</div>;
   }
-  return <Grid list={p.list} mode={p.mode} layout={p.layout} narrow={p.narrow} sort={p.sort} filter={p.filter} byFilter={p.byFilter} setSort={p.setSort} say={p.say} noExtension={p.noExtension} onColumns={p.onColumns} />;
+  return <Grid list={p.list} chosen={p.chosen} mode={p.mode} layout={p.layout} narrow={p.narrow} sort={p.sort} filter={p.filter} setSort={p.setSort} say={p.say} noExtension={p.noExtension} onColumns={p.onColumns} />;
 }
 
 /** V13: the downloads, 100 to a page, only the rows in view in the page. */
@@ -258,6 +257,7 @@ export function DownloadList(): JSX.Element {
   const [failed, setFailed] = useState<string>();
   const [missing, setMissing] = useState(false);
   const list = useDownloadList({ q, filter, sort });
+  const chosen = useSelection(list, q === "");
   const narrow = useNarrow();
   const { preferences } = usePreferences();
   const link = useConnection();
@@ -267,9 +267,13 @@ export function DownloadList(): JSX.Element {
   const layout = layoutOf(mode, preferences);
   const tools = toolIds(preferences);
   const running = firstRunning(list.loaded(), (id) => itemAt(list, id));
+  const selected = useMemo(() => selectedTarget(chosen.selection, filter, list.total), [chosen.selection, filter, list.total]);
+  useEffect(() => {
+    setListSelection(selected);
+  }, [selected]);
   return (
     <div className="list-view">
-      {tools !== undefined && <ListToolbar ids={tools} running={running} off={link.state !== "open"} />}
+      {tools !== undefined && <ListToolbar ids={tools} running={running} selection={selected} off={link.state !== "open"} />}
       {failed !== undefined && (
         <Message tone="bad" icon={<Glyph name="warn" size={28} />} title={t("list.change_title")}>
           {t("list.change_failed", { code: failed })}
@@ -280,7 +284,7 @@ export function DownloadList(): JSX.Element {
           {t("verify.no_extension_text")}
         </Message>
       )}
-      <Body list={list} mode={mode} layout={layout} filtered={q !== "" || filter !== ""} filter={filter} byFilter={q === ""} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} noExtension={setMissing} onColumns={() => setPicker(true)} />
+      <Body list={list} chosen={chosen} mode={mode} layout={layout} filtered={q !== "" || filter !== ""} filter={filter} add={() => void navigate(`${LIST}/add`)} clear={() => void navigate(LIST)} narrow={narrow} sort={sort} setSort={setSort} say={setFailed} noExtension={setMissing} onColumns={() => setPicker(true)} />
       {picker && <ColumnDialog onClose={() => setPicker(false)} />}
     </div>
   );

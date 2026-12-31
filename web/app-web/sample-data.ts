@@ -165,7 +165,7 @@ const preferences: Preferences = {
   speed_unit: "MB/s",
   mode: "full",
   columns: ["name", "progress", "size", "speed", "left", "added", "site"],
-  toolbar: ["add", "pause_all", "resume_all", "stop_after", "schedule"],
+  toolbar: ["add", "pause_all", "resume_all", "stop_after", "schedule", "remove"],
   sound: false,
   ask_before_adding: true,
   notify_when_done: true,

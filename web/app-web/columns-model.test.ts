@@ -16,6 +16,7 @@ import {
   runPress,
   sameList,
   sortOf,
+  toolDisabled,
   toolIds,
   tracks,
   type ColumnId,
@@ -171,6 +172,26 @@ test("a toolbar press goes to the page or reports the engine", async () => {
   });
   await runPress("stop_after", marked);
   expect(marked.said).toEqual(["revision.old"]);
+  const removed = act({ selection: { scope: { ids: ["a", "b"] }, count: 2 } });
+  await runPress("remove", removed);
+  expect(removed.gone).toEqual(["/downloads/remove?ids=a,b"]);
+  const removedAll = act({ selection: { scope: { filter: "" }, count: 5 } });
+  await runPress("remove", removedAll);
+  expect(removedAll.gone).toEqual(["/downloads/remove?all=1&count=5"]);
+  const removedNone = act();
+  await runPress("remove", removedNone);
+  expect(removedNone.gone).toEqual([]);
+});
+
+test("toolDisabled locks every tool offline, stop_after without running, and remove without selection", () => {
+  const running = { id: "dl_1" } as Download;
+  const selection = { scope: { ids: ["a"] }, count: 1 };
+  expect(toolDisabled("add", true, running, selection)).toBe(true);
+  expect(toolDisabled("add", false, undefined, undefined)).toBe(false);
+  expect(toolDisabled("stop_after", false, undefined, selection)).toBe(true);
+  expect(toolDisabled("stop_after", false, running, undefined)).toBe(false);
+  expect(toolDisabled("remove", false, running, undefined)).toBe(true);
+  expect(toolDisabled("remove", false, undefined, selection)).toBe(false);
 });
 
 test("column ids stay the catalogue", () => {

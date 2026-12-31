@@ -20,11 +20,13 @@ import {
   reorder,
   runPress,
   sameList,
+  toolDisabled,
   tools,
   type ColumnId,
   type ToolId,
 } from "./columns.ts";
 import { DEFAULT_SORT } from "./list-model.ts";
+import type { SelectionTarget } from "./useSelection.ts";
 import "./ColumnPicker.css";
 
 type OrderProps<T extends string> = {
@@ -211,7 +213,7 @@ export function ChosenRow(p: {
   );
 }
 
-export function ListToolbar(p: { ids: readonly ToolId[]; running: Download | undefined; off: boolean }): JSX.Element | null {
+export function ListToolbar(p: { ids: readonly ToolId[]; running: Download | undefined; selection?: SelectionTarget | undefined; off: boolean }): JSX.Element | null {
   const t = useText();
   const navigate = useNavigate();
   const change = useChanges();
@@ -220,6 +222,7 @@ export function ListToolbar(p: { ids: readonly ToolId[]; running: Download | und
     void runPress(id, {
       go: (path) => void navigate(path),
       running: p.running,
+      selection: p.selection,
       change,
       pauseAll,
       resumeAll: () => runOperation("resume", { filter: "" }),
@@ -231,7 +234,7 @@ export function ListToolbar(p: { ids: readonly ToolId[]; running: Download | und
   return (
     <div className="column-bar" role="toolbar" aria-label={t("columns.toolbar")}>
       {p.ids.map((id) => (
-        <button key={id} type="button" className={id === "add" ? "column-tool column-tool-add" : "column-tool"} disabled={p.off || (id === "stop_after" && p.running === undefined)} onClick={() => press(id)}>
+        <button key={id} type="button" className={id === "add" ? "column-tool column-tool-add" : "column-tool"} disabled={toolDisabled(id, p.off, p.running, p.selection)} onClick={() => press(id)}>
           {t(tools[id].title)}
         </button>
       ))}

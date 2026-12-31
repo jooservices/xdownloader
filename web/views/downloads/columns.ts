@@ -1,8 +1,10 @@
 import { durationText, sizeText } from "@xdownloader/blocks/format.ts";
 import type { ListMode } from "@xdownloader/blocks/types.ts";
-import type { Download, DownloadChange, Preferences, Ran, Saved } from "@xdownloader/data";
+import { parseToolbar, type Download, type DownloadChange, type Preferences, type Ran, type Saved } from "@xdownloader/data";
 import { speed, type Key, type Language, type SpeedUnit, type Values } from "@xdownloader/design/i18n";
+import { removeAddress } from "../add/confirm-model.ts";
 import { columnsFor, LIST } from "./list-model.ts";
+import type { SelectionTarget } from "./useSelection.ts";
 
 export type ColumnId = Preferences["columns"][number];
 export type ToolId = Preferences["toolbar"][number];
@@ -24,6 +26,7 @@ export const tools: Record<ToolId, { title: Key }> = {
   resume_all: { title: "columns.tool.resume_all" },
   stop_after: { title: "columns.tool.stop_after" },
   schedule: { title: "columns.tool.schedule" },
+  remove: { title: "columns.tool.remove" },
 };
 
 export const COLUMN_IDS = Object.keys(columns) as ColumnId[];
@@ -128,7 +131,7 @@ export function toolIds(preferences: Preferences | undefined): ToolId[] | undefi
   if (preferences === undefined) {
     return undefined;
   }
-  return knownIds(TOOL_IDS, preferences.toolbar);
+  return parseToolbar(preferences.toolbar);
 }
 
 export function problemCode(saved: Saved): string | undefined {
@@ -216,19 +219,38 @@ export async function markStopAfter(
 export type PressAct = {
   go(path: string): void;
   running: Download | undefined;
+  selection?: SelectionTarget | undefined;
   change(id: string, body: DownloadChange): Promise<Saved>;
   pauseAll(): Promise<Saved>;
   resumeAll(): Promise<Ran>;
   say(code: string | undefined): void;
 };
 
+const ROUTE_TOOLS: Partial<Record<ToolId, string>> = {
+  add: `${LIST}/add`,
+  schedule: "/schedule",
+};
+
+export function toolDisabled(id: ToolId, off: boolean, running: Download | undefined, selection: SelectionTarget | undefined): boolean {
+  if (off) {
+    return true;
+  }
+  if (id === "stop_after") {
+    return running === undefined;
+  }
+  return id === "remove" && selection === undefined;
+}
+
 export async function runPress(id: ToolId, act: PressAct): Promise<void> {
-  if (id === "add") {
-    act.go(`${LIST}/add`);
+  const path = ROUTE_TOOLS[id];
+  if (path !== undefined) {
+    act.go(path);
     return;
   }
-  if (id === "schedule") {
-    act.go("/schedule");
+  if (id === "remove") {
+    if (act.selection !== undefined) {
+      act.go(removeAddress(act.selection.scope, act.selection.count));
+    }
     return;
   }
   if (id === "pause_all") {

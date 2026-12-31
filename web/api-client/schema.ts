@@ -2780,7 +2780,7 @@ export interface components {
             /** @enum {string} */
             mode: "simple" | "full";
             columns: ("name" | "progress" | "size" | "speed" | "left" | "added" | "site")[];
-            toolbar: ("add" | "pause_all" | "resume_all" | "stop_after" | "schedule")[];
+            toolbar: ("add" | "pause_all" | "resume_all" | "stop_after" | "schedule" | "remove")[];
             sound: boolean;
             ask_before_adding: boolean;
             notify_when_done: boolean;
@@ -6590,7 +6590,7 @@ export interface operations {
                     /** @enum {string} */
                     mode?: "simple" | "full";
                     columns?: ("name" | "progress" | "size" | "speed" | "left" | "added" | "site")[];
-                    toolbar?: ("add" | "pause_all" | "resume_all" | "stop_after" | "schedule")[];
+                    toolbar?: ("add" | "pause_all" | "resume_all" | "stop_after" | "schedule" | "remove")[];
                     sound?: boolean;
                     ask_before_adding?: boolean;
                     notify_when_done?: boolean;
@@ -13423,7 +13423,7 @@ export const pathsMePreferencesPatchRequestBodyContentApplicationJsonText_sizeVa
 export const pathsMePreferencesPatchRequestBodyContentApplicationJsonSpeed_unitValues: ReadonlyArray<FlattenedDeepRequired<paths>["/me/preferences"]["patch"]["requestBody"]["content"]["application/json"]["speed_unit"]> = ["MB/s", "Mbit/s"];
 export const pathsMePreferencesPatchRequestBodyContentApplicationJsonModeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/me/preferences"]["patch"]["requestBody"]["content"]["application/json"]["mode"]> = ["simple", "full"];
 export const pathsMePreferencesPatchRequestBodyContentApplicationJsonColumnsValues: ReadonlyArray<FlattenedDeepRequired<paths>["/me/preferences"]["patch"]["requestBody"]["content"]["application/json"]["columns"]> = ["name", "progress", "size", "speed", "left", "added", "site"];
-export const pathsMePreferencesPatchRequestBodyContentApplicationJsonToolbarValues: ReadonlyArray<FlattenedDeepRequired<paths>["/me/preferences"]["patch"]["requestBody"]["content"]["application/json"]["toolbar"]> = ["add", "pause_all", "resume_all", "stop_after", "schedule"];
+export const pathsMePreferencesPatchRequestBodyContentApplicationJsonToolbarValues: ReadonlyArray<FlattenedDeepRequired<paths>["/me/preferences"]["patch"]["requestBody"]["content"]["application/json"]["toolbar"]> = ["add", "pause_all", "resume_all", "stop_after", "schedule", "remove"];
 export const pathsClientsPostRequestBodyContentApplicationJsonScopeValues: ReadonlyArray<FlattenedDeepRequired<paths>["/clients"]["post"]["requestBody"]["content"]["application/json"]["scope"]> = ["all", "add_only", "read_only"];
 export const pathsRepairsPostRequestBodyContentApplicationJsonKindValues: ReadonlyArray<FlattenedDeepRequired<paths>["/repairs"]["post"]["requestBody"]["content"]["application/json"]["kind"]> = ["native_host", "permissions", "engine"];
 export const pathsCapturePolicyPatchRequestBodyContentApplicationJsonBypass_keyValues: ReadonlyArray<FlattenedDeepRequired<paths>["/capture-policy"]["patch"]["requestBody"]["content"]["application/json"]["bypass_key"]> = ["alt", "ctrl", "shift"];
@@ -13477,7 +13477,7 @@ export const preferencesText_sizeValues: ReadonlyArray<FlattenedDeepRequired<com
 export const preferencesSpeed_unitValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Preferences"]["speed_unit"]> = ["MB/s", "Mbit/s"];
 export const preferencesModeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Preferences"]["mode"]> = ["simple", "full"];
 export const preferencesColumnsValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Preferences"]["columns"]> = ["name", "progress", "size", "speed", "left", "added", "site"];
-export const preferencesToolbarValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Preferences"]["toolbar"]> = ["add", "pause_all", "resume_all", "stop_after", "schedule"];
+export const preferencesToolbarValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Preferences"]["toolbar"]> = ["add", "pause_all", "resume_all", "stop_after", "schedule", "remove"];
 export const clientKindValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Client"]["kind"]> = ["extension", "cli", "app", "mcp"];
 export const clientScopeValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Client"]["scope"]> = ["all", "add_only", "read_only"];
 export const roleValues: ReadonlyArray<FlattenedDeepRequired<components>["schemas"]["Role"]> = ["admin", "member", "viewer"];

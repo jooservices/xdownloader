@@ -26,6 +26,12 @@ test("an empty query shows the three suggested commands, and pause all only when
   expect(COMMANDS.every((c) => c.words.length > 0)).toBe(true);
 });
 
+test("remove is offered in the palette only when downloads are selected", () => {
+  expect(commandsFor("", say, true, true).map((c) => c.id)).toEqual(["add", "many", "mode"]);
+  expect(commandsFor("xoa", say, false, false)).toEqual([]);
+  expect(commandsFor("xoa", say, false, true).map((c) => c.id)).toEqual(["remove"]);
+});
+
 test("pages are found only by a query", () => {
   expect(placesFor("", places)).toEqual([]);
   expect(placesFor("hang doi", places).map((p) => p.id)).toEqual(["queues"]);

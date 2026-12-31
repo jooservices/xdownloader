@@ -141,6 +141,7 @@ function mount(path = "/downloads") {
       { path: "/downloads", element: <DownloadList /> },
       { path: "/downloads/columns", element: <ColumnsPage /> },
       { path: "/downloads/add", element: <p>add-page</p> },
+      { path: "/downloads/remove", element: <p>remove-page</p> },
       { path: "/downloads/:id/menu", element: <p>menu-page</p> },
       { path: "/schedule", element: <p>schedule-page</p> },
     ],
@@ -312,4 +313,46 @@ test("the columns page lists every switch, and a chosen row still pauses, resume
   expect(screen.getByRole("checkbox", { name: "Chọn second.iso" })).toBeChecked();
   expect(screen.getByRole("checkbox", { name: "Chọn ubuntu.iso" })).toBeChecked();
   expect(screen.getAllByRole("row")[2]).toHaveAttribute("aria-current", "true");
+});
+
+test("AC1 given two selected downloads, when the toolbar Remove is clicked, then the route has ids=a,b", async () => {
+  const user = userEvent.setup();
+  toolbar = ["add", "remove"];
+  rows = [item("a", "running", "first.iso"), item("b", "paused", "second.iso"), item("c", "paused", "third.iso")];
+  const router = mount();
+  const removeButton = await screen.findByRole("button", { name: "Xóa" });
+  expect(removeButton).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Chọn first.iso" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Chọn second.iso" }));
+  expect(removeButton).toBeEnabled();
+  await user.click(removeButton);
+  expect(router.state.location.pathname + router.state.location.search).toBe("/downloads/remove?ids=a,b");
+  expect(await screen.findByText("remove-page")).toBeTruthy();
+});
+
+test("toolbar Remove uses all=1 when every download is chosen and disables when cleared", async () => {
+  const user = userEvent.setup();
+  toolbar = ["remove"];
+  rows = [item("a", "running", "first.iso"), item("b", "paused", "second.iso")];
+  const router = mount();
+  const removeButton = await screen.findByRole("button", { name: "Xóa" });
+  expect(removeButton).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: "Chọn tất cả" }));
+  expect(removeButton).toBeEnabled();
+  await user.click(removeButton);
+  expect(router.state.location.pathname + router.state.location.search).toBe("/downloads/remove?all=1&count=2");
+});
+
+test("AC3 old saved toolbar preferences without remove still apply and allow turning remove on", async () => {
+  const user = userEvent.setup();
+  toolbar = ["add", "pause_all"];
+  mount();
+  expect(await screen.findByRole("button", { name: "Thêm" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Dừng tất cả" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Xóa" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Chọn cột" }));
+  const removeSwitch = await screen.findByRole("switch", { name: "Xóa" });
+  expect(removeSwitch).not.toBeChecked();
+  await user.click(removeSwitch);
+  await waitFor(() => expect(toolbar).toEqual(["add", "pause_all", "remove"]));
 });

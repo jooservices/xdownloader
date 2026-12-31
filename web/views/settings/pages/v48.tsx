@@ -29,6 +29,7 @@ const TOOLS: [Tool, Key][] = [
   ["resume_all", "settings.general.tb_resume_all"],
   ["stop_after", "settings.general.tb_stop_after"],
   ["schedule", "settings.general.tb_schedule"],
+  ["remove", "action.remove"],
 ];
 
 function Refusal(p: { code: string | null }): JSX.Element | null {
