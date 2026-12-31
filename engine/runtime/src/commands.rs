@@ -18,7 +18,7 @@ use xd_platform_files::DiskFiles;
 use xd_store_kit::StoreError;
 
 use crate::diary::Diary;
-use crate::http::{DEFAULT_ROOT, only_stop_queue_after};
+use crate::http::{DEFAULT_ROOT, RequestPatch, request_patch};
 use crate::recover::recover;
 use crate::schedule::Scheduler;
 use crate::settings::Settings;
@@ -191,6 +191,50 @@ impl Commands {
         let _ = self.events.0.send(event);
         Ok(())
     }
+
+    async fn apply_headers(
+        &self,
+        id: &str,
+        desired: Desired,
+        headers: Vec<(String, String)>,
+    ) -> Result<(), ControlError> {
+        let state = self.supervisor.set_headers(id, headers).await?;
+        if state == State::Held {
+            if desired != Desired::Running {
+                self.supervisor.signal(id, 0, Signal::Start).await;
+            }
+            self.supervisor.signal(id, 0, Signal::Clear).await;
+        } else {
+            self.supervisor.signal(id, 0, Signal::Start).await;
+        }
+        Ok(())
+    }
+}
+
+fn check_headers_state(state: State) -> Result<(), ControlError> {
+    match state {
+        State::Held | State::Paused => Ok(()),
+        State::Completed => Err(denied("download.completed")),
+        State::Running | State::Queued => Err(denied("download.running")),
+        State::Failed => Err(denied("download.failed")),
+    }
+}
+
+fn validate_patch(now: &Snapshot, patch: &Patch) -> Result<RequestPatch, ControlError> {
+    let changes = match &patch.request {
+        None => RequestPatch::default(),
+        Some(request) => request_patch(&now.request, request).ok_or_else(not_ready)?,
+    };
+    if patch.plan.is_some() || patch.target.is_some() {
+        return Err(not_ready());
+    }
+    if patch.urgent == Some(true) && now.state == State::Completed {
+        return Err(denied("download.completed"));
+    }
+    if changes.headers.is_some() {
+        check_headers_state(now.state)?;
+    }
+    Ok(changes)
 }
 
 fn denied(code: &str) -> ControlError {
@@ -273,9 +317,9 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// `group`, `urgent` and `Extras.stop_queue_after` are wired. The other choices cannot be
-    /// changed while the supervisor holds the download, so a change of them is refused with
-    /// `engine.not_ready` and nothing is done.
+    /// `group`, `urgent`, `Extras.stop_queue_after` and `headers` (for held or paused downloads)
+    /// are wired. The other choices cannot be changed while the supervisor holds the download, so
+    /// a change of them is refused with `engine.not_ready` and nothing is done.
     async fn patch(
         &self,
         id: &str,
@@ -283,24 +327,16 @@ impl Downloads for Commands {
         if_revision: Option<u64>,
     ) -> Result<(), ControlError> {
         let now = self.current(id, if_revision).await?;
-        let stop_after = match &patch.request {
-            None => None,
-            Some(request) => {
-                Some(only_stop_queue_after(&now.request, request).ok_or_else(not_ready)?)
-            }
-        };
-        if patch.plan.is_some() || patch.target.is_some() {
-            return Err(not_ready());
-        }
-        if patch.urgent == Some(true) && now.state == State::Completed {
-            return Err(denied("download.completed"));
-        }
+        let changes = validate_patch(&now, &patch)?;
         let mut revision = now.revision;
-        if let Some(stop) = stop_after {
+        if let Some(stop) = changes.stop_queue_after {
             revision = self.apply_stop_after(id, stop, revision).await?;
         }
         if let Some(group) = patch.group {
             self.apply_group(id, group.as_deref(), revision).await?;
+        }
+        if let Some(headers) = changes.headers {
+            self.apply_headers(id, now.desired, headers).await?;
         }
         match patch.urgent {
             Some(true) => self.supervisor.urgent(id).await,
@@ -855,5 +891,86 @@ mod tests {
         let code = failed.failure.map(|failure| failure.code);
         assert_eq!(code.as_deref(), Some("source.unsupported"));
         commands.hold(&id, Failure::new("vpn.down")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn patch_headers_accepts_held_or_paused_and_refuses_completed_running_and_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, store) = commands(dir.path()).await;
+
+        // Held with Desired::Paused: patching headers sets headers, flips desired to Running, clears hold.
+        let held_id = commands
+            .add(new("https://h/held", Desired::Paused))
+            .await
+            .unwrap();
+        let mut held = store.one(&held_id).await.unwrap().unwrap();
+        held.state = State::Held;
+        held.desired = Desired::Paused;
+        held.hold = Some(Failure::new("source.human_check"));
+        store.put(&held, None, None).await.unwrap();
+        commands
+            .adopt_stored(&DiskFiles::new(BTreeMap::new()))
+            .await
+            .unwrap();
+
+        let mut updated = held.request.clone();
+        updated.headers = vec![("Cookie".into(), "ok=1".into())];
+        let patch = Patch {
+            request: Some(updated),
+            ..Patch::default()
+        };
+        assert_eq!(commands.patch(&held_id, patch, Some(1)).await, Ok(()));
+        let after = commands.get(&held_id).await.unwrap();
+        assert_eq!(after.state, State::Queued);
+        assert_eq!(after.desired, Desired::Running);
+        assert_eq!(after.hold, None);
+        assert_eq!(after.request.headers, [("Cookie".into(), "ok=1".into())]);
+
+        // Queued download refuses headers with download.running.
+        let mut bad_q = after.request.clone();
+        bad_q.headers = vec![("Cookie".into(), "nope=1".into())];
+        assert_eq!(
+            commands
+                .patch(
+                    &held_id,
+                    Patch {
+                        request: Some(bad_q),
+                        ..Patch::default()
+                    },
+                    None,
+                )
+                .await,
+            Err(denied("download.running"))
+        );
+
+        // Failed download refuses headers with download.failed and changes nothing.
+        let failed_id = commands
+            .add(new("https://h/failed", Desired::Paused))
+            .await
+            .unwrap();
+        let mut failed = store.one(&failed_id).await.unwrap().unwrap();
+        failed.state = State::Failed;
+        store.put(&failed, None, None).await.unwrap();
+        commands
+            .adopt_stored(&DiskFiles::new(BTreeMap::new()))
+            .await
+            .unwrap();
+        let mut failed_req = failed.request.clone();
+        failed_req.headers = vec![("Cookie".into(), "nope=2".into())];
+        assert_eq!(
+            commands
+                .patch(
+                    &failed_id,
+                    Patch {
+                        request: Some(failed_req),
+                        group: Some(Some("grp_no".into())),
+                        ..Patch::default()
+                    },
+                    None,
+                )
+                .await,
+            Err(denied("download.failed"))
+        );
+        assert_eq!(commands.get(&failed_id).await.unwrap().group, None);
     }
 }

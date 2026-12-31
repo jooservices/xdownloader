@@ -58,7 +58,7 @@ pub use capture::looker as capture_looker;
 pub use capture::mount as capture;
 pub use categories::mount as categories;
 pub use content::available;
-pub(crate) use convert::{only_stop_queue_after, set_stop_queue_after, stop_queue_after_of};
+pub(crate) use convert::{RequestPatch, request_patch, set_stop_queue_after, stop_queue_after_of};
 pub use groups::mount as groups;
 pub use insight::mount as insight;
 pub use listen::Listen;

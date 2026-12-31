@@ -63,6 +63,7 @@ export const errors: Record<Code, ErrorEntry> = {
   "download.failed": entry("download.failed", ["resume"]),
   "download.missing": entry("download.missing", ["resume"]),
   "download.not_resumable": entry("download.not_resumable", ["resume"]),
+  "download.running": entry("download.running", ["close"]),
   "engine.not_ready": entry("engine.not_ready", ["report"]),
   "engine.not_started": entry("engine.not_started", ["report"]),
   "errand.space": entry("errand.space", ["resume"]),
