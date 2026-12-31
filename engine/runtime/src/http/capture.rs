@@ -48,19 +48,40 @@ pub async fn looker(registry: &RwLock<Registry>) -> Arc<dyn Challenges> {
     Arc::new(Looker::new(parts(registry).await.lane))
 }
 
+/// The page resolutions of this engine. One is shared by the `/resolutions` routes and by the
+/// adding of downloads, so a file chosen from a page gets the page and the headers it was found with.
+pub async fn resolutions(registry: &RwLock<Registry>) -> Arc<Resolutions> {
+    let Parts {
+        resolvers, lane, ..
+    } = parts(registry).await;
+    Arc::new(Resolutions::new(resolvers, lane))
+}
+
+/// What the engine shares between its parts: the looker of human checks and the page resolutions.
+pub async fn shared(registry: &RwLock<Registry>) -> (Arc<dyn Challenges>, Arc<Resolutions>) {
+    (looker(registry).await, resolutions(registry).await)
+}
+
 /// Prepares the capture tables and returns the guarded `/captures`, `/resolutions` and
 /// `/link-checks` routes.
 ///
 /// # Errors
 /// The error of the store.
 pub async fn mount(pool: &Pool, registry: &RwLock<Registry>) -> Result<Vec<Routes>, StoreError> {
+    mount_with(pool, registry, resolutions(registry).await).await
+}
+
+/// [`mount`] with the page resolutions that the downloads also use.
+///
+/// # Errors
+/// The error of the store.
+pub async fn mount_with(
+    pool: &Pool,
+    registry: &RwLock<Registry>,
+    resolutions: Arc<Resolutions>,
+) -> Result<Vec<Routes>, StoreError> {
     xd_feature_capture::prepare(pool).await?;
-    let Parts {
-        sources,
-        resolvers,
-        lane,
-    } = parts(registry).await;
-    let resolutions = Arc::new(Resolutions::new(resolvers, Arc::clone(&lane)));
+    let Parts { sources, lane, .. } = parts(registry).await;
     let looker = Arc::new(Looker::new(Arc::clone(&lane)));
     let checker = Arc::new(Checker::new(sources, lane));
     Ok(xd_api_kit::guard(vec![

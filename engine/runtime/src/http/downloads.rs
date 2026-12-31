@@ -152,6 +152,7 @@ async fn one_download(
     if let Some(group) = group {
         copy.group = Some(group.to_owned());
     }
+    app.adopt_resolution(&mut copy);
     let made = copy.build()?;
     app.allow(&made.target).await?;
     Ok(made)

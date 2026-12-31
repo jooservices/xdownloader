@@ -112,7 +112,8 @@ function linksFor(resolution: Resolution, indexes: ReadonlySet<number>, root: st
   return resolution.items.flatMap((item, index) => {
     if (!indexes.has(index)) return [];
     const target = targetFor(item.name, root);
-    return [{ url: item.link, resolution: resolution.id, ...(target === undefined ? {} : { target }) }];
+    const page = resolution.page_url === null ? {} : { page_url: resolution.page_url };
+    return [{ url: item.link, resolution: resolution.id, ...page, ...(target === undefined ? {} : { target }) }];
   });
 }
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { readResolution, useAddResolvedFiles, useResolution, type Resolution } from "./resolutions.ts";
 import { replyJson, replyProblem } from "./testkit.ts";
 
-const sample: Resolution = { id: "res_1", state: "done", title: "download.blender.org", items: [], failure: null };
+const sample: Resolution = { id: "res_1", state: "done", title: "download.blender.org", page_url: null, items: [], failure: null };
 const operation = { id: "op_1", state: "running", total: 1, results: [], undo_until: null };
 const requests: { method: string; path: string; body?: unknown }[] = [];
 let answer: (request: Request) => Response | Promise<Response>;
