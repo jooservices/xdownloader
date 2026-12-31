@@ -38,11 +38,17 @@ struct Input {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct Change {
+    #[schema(value_type = String)]
     name: Option<String>,
+    #[schema(value_type = Vec<String>)]
     extensions: Option<Vec<String>>,
+    #[schema(value_type = Vec<String>)]
     sites: Option<Vec<String>>,
+    #[schema(value_type = String)]
     root: Option<String>,
+    #[schema(value_type = String)]
     pattern: Option<String>,
+    #[schema(value_type = u32)]
     position: Option<u32>,
 }
 

@@ -42,14 +42,13 @@ async fn send_as(
     answer(router, req).await
 }
 
-// PATCH is left out: the library code and the yaml differ (see the pull request, open question).
 #[tokio::test]
-async fn mounted_category_routes_match_openapi_yaml() {
+async fn mounted_category_routes_match_openapi_yaml_ac1() {
     let code = serde_json::to_value(document(categories(files()))).unwrap();
     let spec = approved_spec();
     let ours: Vec<_> = compare(&code, &spec)
         .into_iter()
-        .filter(|line| line.contains("categories") && !line.starts_with("PATCH "))
+        .filter(|line| line.contains("categories"))
         .collect();
     assert_eq!(ours, Vec::<String>::new());
     let paths = code["paths"].as_object().unwrap();
