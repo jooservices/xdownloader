@@ -3,12 +3,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
+use xd_core::admission::{After, queue_of, queue_paused};
 use xd_core::control::{Event, Failure, Snapshot, State};
 use xd_core::resume::Mark;
 use xd_core::supervisor::Keep;
-use xd_store_kit::StoreError;
+use xd_store_kit::{StoreError, Tx, append};
 
+use crate::http::stop_queue_after_of;
 use crate::store::{SqliteDownloads, failure_of};
 
 /// Wraps the download store so every persisted state transition is recorded in `insight_log`.
@@ -54,6 +56,47 @@ fn record_change(
     }
 }
 
+/// Pauses the download's queue in the same transaction when a file marked `stop_queue_after`
+/// finishes, using [`xd_core::admission::queue_paused`].
+fn pause_queue_if_marked(
+    tx: &Tx<'_>,
+    before: Option<State>,
+    snapshot: &Snapshot,
+) -> Result<(), StoreError> {
+    if before == Some(State::Completed) || snapshot.state != State::Completed {
+        return Ok(());
+    }
+    let after = After::from(stop_queue_after_of(&snapshot.request));
+    let queue = queue_of(snapshot);
+    let row: Option<(bool, i64)> = tx
+        .query_row(
+            "SELECT paused, revision FROM core_queue WHERE id = ?1",
+            params![queue],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((paused, revision)) = row else {
+        return Ok(());
+    };
+    let next = queue_paused(paused, after);
+    if next == paused {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE core_queue SET paused = ?2, revision = revision + 1 WHERE id = ?1",
+        params![queue, next],
+    )?;
+    let revision = u64::try_from(revision).unwrap_or(0).saturating_add(1);
+    append(
+        tx,
+        &Event::Changed {
+            id: queue.to_owned(),
+            revision,
+        },
+    )
+    .map(drop)
+}
+
 #[async_trait]
 impl Keep for Diary {
     async fn save(
@@ -66,8 +109,9 @@ impl Keep for Diary {
         let state = download.state;
         let failure = download.failure.clone();
         self.store
-            .put_from_supervisor(download, mark, events, move |tx, before| {
-                record_change(tx, &id, before, state, failure.as_ref())
+            .put_from_supervisor(download, mark, events, move |tx, before, saved| {
+                record_change(tx, &id, before, state, failure.as_ref())?;
+                pause_queue_if_marked(tx, before, saved)
             })
             .await
             .map_err(failure_of)
@@ -320,5 +364,76 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(missing.code, "store.failed");
+    }
+
+    #[tokio::test]
+    async fn stop_queue_after_pauses_queue_on_completion_only_and_is_idempotent_ac2() {
+        let (_dir, pool, store, diary) = setup().await;
+        let mut marked = snapshot("dl_mark", State::Running, None);
+        crate::http::set_stop_queue_after(&mut marked.request, true);
+        diary.save(&marked, None, &[]).await.unwrap();
+
+        // Failing or pausing a marked download does not pause the queue.
+        let mut failed = marked.clone();
+        failed.state = State::Failed;
+        diary.save(&failed, None, &[]).await.unwrap();
+        let paused: bool = pool
+            .read(|c| {
+                Ok(
+                    c.query_row("SELECT paused FROM core_queue WHERE id = 'main'", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap();
+        assert!(!paused);
+
+        // Completing a marked download pauses the queue and appends a Changed event.
+        let mut done = marked.clone();
+        done.state = State::Completed;
+        diary.save(&done, None, &[]).await.unwrap();
+        let (paused, rev): (bool, i64) = pool
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT paused, revision FROM core_queue WHERE id = 'main'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(paused);
+        assert_eq!(rev, 2);
+        assert!(store.events().await.unwrap().contains(&Event::Changed {
+            id: "main".into(),
+            revision: 2,
+        }));
+
+        // Completing a second marked download in an already-paused queue does not bump revision.
+        let mut second = snapshot("dl_mark2", State::Running, None);
+        crate::http::set_stop_queue_after(&mut second.request, true);
+        diary.save(&second, None, &[]).await.unwrap();
+        second.state = State::Completed;
+        diary.save(&second, None, &[]).await.unwrap();
+        let rev_after: i64 = pool
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT revision FROM core_queue WHERE id = 'main'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rev_after, 2);
+
+        // A marked download pointing to a missing queue completes without error.
+        let mut orphan = snapshot("dl_orphan", State::Running, None);
+        orphan.plan.queue = Some("q_gone".into());
+        crate::http::set_stop_queue_after(&mut orphan.request, true);
+        diary.save(&orphan, None, &[]).await.unwrap();
+        orphan.state = State::Completed;
+        diary.save(&orphan, None, &[]).await.unwrap();
     }
 }

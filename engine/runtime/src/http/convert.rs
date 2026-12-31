@@ -3,6 +3,8 @@
 //! The core carries choices of modules unread in `Request::options`. What the core has no field for
 //! (extras, mirrors, the answer to a duplicate, the wish for a video) is kept there until the module
 //! that owns it exists: `downloads` for the first three, `media` for the last.
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
@@ -133,6 +135,64 @@ fn visible_extras_of(request: &Request) -> Extras {
         .headers
         .retain(|header| !header.name.eq_ignore_ascii_case("cookie"));
     extras
+}
+
+/// Whether `Extras.stop_queue_after` is set on `request`.
+pub(crate) fn stop_queue_after_of(request: &Request) -> bool {
+    request
+        .options
+        .get(OPTIONS)
+        .and_then(|own| own.get("extras"))
+        .and_then(|extras| extras.get("stop_queue_after"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Writes `Extras.stop_queue_after` into `request.options["downloads"]["extras"]`.
+pub(crate) fn set_stop_queue_after(request: &mut Request, stop_queue_after: bool) {
+    let mut extras = extras_of(request);
+    extras.stop_queue_after = stop_queue_after;
+    let mut rest = extras;
+    rest.headers.clear();
+    rest.credential = None;
+    let own = request
+        .options
+        .entry(OPTIONS.to_owned())
+        .or_insert_with(|| json!({}));
+    if !own.is_object() {
+        *own = json!({});
+    }
+    own["extras"] = json!(rest);
+}
+
+fn without_extras(options: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let mut copy = options.clone();
+    if let Some(own) = copy.get_mut(OPTIONS).and_then(Value::as_object_mut) {
+        own.remove("extras");
+        if own.is_empty() {
+            copy.remove(OPTIONS);
+        }
+    }
+    copy
+}
+
+/// Returns `Some(stop_queue_after)` when `updated` matches `current` in every field except
+/// `Extras.stop_queue_after`; returns `None` if anything else changed.
+pub(crate) fn only_stop_queue_after(current: &Request, updated: &Request) -> Option<bool> {
+    let same_base = current.link == updated.link
+        && current.method == updated.method
+        && current.page == updated.page
+        && current.headers == updated.headers
+        && current.body == updated.body
+        && current.credential == updated.credential
+        && current.purpose == updated.purpose;
+    if !same_base || without_extras(&current.options) != without_extras(&updated.options) {
+        return None;
+    }
+    let stop = stop_queue_after_of(updated);
+    let mut expected = extras_of(current);
+    expected.stop_queue_after = stop;
+    (expected == extras_of(updated)).then_some(stop)
 }
 
 /// Puts extras into the request: headers and credential are the request's own, the rest is kept in the options.
@@ -393,5 +453,33 @@ pub(super) fn download(s: &Snapshot, text: Text, step: Option<StepResult>) -> Do
         added_at: rfc3339(s.added_at),
         finished_at: None,
         revision: s.revision,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_stop_queue_after_accepts_flag_change_and_rejects_other_changes() {
+        let mut base = Request {
+            link: "https://example.com/a.bin".into(),
+            ..Request::default()
+        };
+        base.options.insert(OPTIONS.into(), json!("not-an-object"));
+        let mut updated = base.clone();
+        set_stop_queue_after(&mut updated, true);
+        assert!(stop_queue_after_of(&updated));
+
+        let mut clean = Request {
+            link: "https://example.com/a.bin".into(),
+            ..Request::default()
+        };
+        let mut flagged = clean.clone();
+        set_stop_queue_after(&mut flagged, true);
+        assert_eq!(only_stop_queue_after(&clean, &flagged), Some(true));
+
+        clean.options.insert("media".into(), json!({"height": 720}));
+        assert_eq!(only_stop_queue_after(&clean, &flagged), None);
     }
 }
