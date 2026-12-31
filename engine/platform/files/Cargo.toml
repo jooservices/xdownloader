@@ -17,6 +17,9 @@ xd-core = { path = "../../core" }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["process"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

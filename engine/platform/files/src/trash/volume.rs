@@ -139,6 +139,13 @@ mod unix {
         meta.permissions().mode()
     }
 
+    /// The mount point of the volume that holds `folder`, asked of the system.
+    #[cfg(target_os = "macos")]
+    fn mount_of(folder: &Path) -> PathBuf {
+        mounted::of(&normalized(folder))
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn mount_of(folder: &Path) -> PathBuf {
         let folder = normalized(folder);
         let table = text_or_empty(fs::read_to_string("/proc/self/mountinfo"));
@@ -149,10 +156,12 @@ mod unix {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn text_or_empty(read: Result<String, std::io::Error>) -> String {
         read.unwrap_or_default()
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn longest_mount(table: &str, path: &Path) -> PathBuf {
         let mut best = PathBuf::from("/");
         for point in mount_points(table) {
@@ -163,25 +172,48 @@ mod unix {
         best
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn mount_points(table: &str) -> Vec<PathBuf> {
         table.lines().filter_map(mount_point).collect()
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn mount_point(line: &str) -> Option<PathBuf> {
         let raw = line.split_whitespace().nth(4)?;
         Some(PathBuf::from(raw.replace("\\040", " ")))
     }
 
+    /// macOS has no `/proc`: the system itself says where the volume of a folder is mounted.
+    #[cfg(target_os = "macos")]
+    mod mounted {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::{Path, PathBuf};
+
+        pub(super) fn of(folder: &Path) -> PathBuf {
+            rustix::fs::statfs(folder).map_or_else(
+                |_| PathBuf::from("/"),
+                |stat| PathBuf::from(OsStr::from_bytes(&name_bytes(&stat.f_mntonname))),
+            )
+        }
+
+        fn name_bytes(raw: &[std::ffi::c_char]) -> Vec<u8> {
+            raw.iter()
+                .take_while(|byte| **byte != 0)
+                .map(|byte| byte.cast_unsigned())
+                .collect()
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use std::fs;
-        use std::io;
         use std::path::{Path, PathBuf};
 
         use super::{
             anchor_from, devices_match, effective_user, env_path_of, foreign_on, is_sticky_dir,
-            longest_mount, nearest_dir, normalized, on_home_anchor, ready, sticky_for,
-            text_or_empty, uid_line, user_id, user_id_at, user_id_from, writable_dir,
+            nearest_dir, normalized, on_home_anchor, ready, sticky_for, uid_line, user_id,
+            user_id_at, user_id_from, writable_dir,
         };
 
         #[test]
@@ -212,6 +244,47 @@ mod unix {
             assert_eq!(env_path_of(None), None);
             assert_eq!(env_path_of(Some(std::ffi::OsString::new())), None);
             assert_eq!(env_path_of(Some("a".into())), Some(PathBuf::from("a")));
+        }
+
+        /// A small disk image is attached outside `/Volumes`: only the system knows its mount.
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_mounted_disk_image_is_found_ac1() {
+            let root = std::env::temp_dir().join(format!("xd-volume-ac1-{}", std::process::id()));
+            let mount = root.join("mount");
+            fs::create_dir_all(&mount).expect("folder");
+            let image = root.join("disk.dmg");
+            hdiutil(
+                &["create", "-size", "8m", "-fs", "HFS+", "-volname", "xdac1"],
+                &[&image],
+            );
+            let _detach = Detach(root.clone(), mount.clone());
+            hdiutil(&["attach", "-nobrowse", "-mountpoint"], &[&mount, &image]);
+            let file = mount.join("a.bin");
+            fs::write(&file, b"x").expect("file");
+            assert!(ready(&file));
+        }
+
+        #[cfg(target_os = "macos")]
+        fn hdiutil(args: &[&str], paths: &[&Path]) {
+            let mut command = std::process::Command::new("hdiutil");
+            command.args(args).args(paths);
+            assert!(command.status().expect("hdiutil").success());
+        }
+
+        /// Detaches the image and removes the folder when the test ends, also when it fails.
+        #[cfg(target_os = "macos")]
+        struct Detach(PathBuf, PathBuf);
+
+        #[cfg(target_os = "macos")]
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("hdiutil")
+                    .args(["detach", "-force"])
+                    .arg(&self.1)
+                    .status();
+                let _ = fs::remove_dir_all(&self.0);
+            }
         }
 
         #[test]
@@ -257,8 +330,12 @@ mod unix {
             assert_eq!(normalized(&root.join("missing")), root.join("missing"));
         }
 
+        #[cfg(not(target_os = "macos"))]
         #[test]
         fn the_longest_mount_point_wins() {
+            use super::{longest_mount, text_or_empty};
+            use std::io;
+
             assert_eq!(text_or_empty(Ok("a".into())), "a");
             assert_eq!(text_or_empty(Err(io::Error::other("x"))), "");
             let table = "\
