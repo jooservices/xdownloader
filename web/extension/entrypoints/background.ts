@@ -1,6 +1,7 @@
 import { createBrowser, listenForDownloads } from "../browsers/index.ts";
 import { createBridge, type HostPort } from "../bridge/port.ts";
 import { handle, resumePending } from "../capture/handoff.ts";
+import { watchOnce } from "../capture/finished.ts";
 import { contextFor } from "../capture/context.ts";
 import { watchForms, type FormSessionArea, type FormTools } from "../capture/form.ts";
 import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type InlineTools } from "../capture/inline.ts";
@@ -53,6 +54,10 @@ listenForDownloads(extension, (item) => {
     await chrome.storage.local.set({ lastDownloadId: item.id, capturedCount });
     return handle(item, extension, () => caught.cookieHelp(item));
   });
+});
+
+watchOnce(extension, (item) => {
+  void handle(item, extension);
 });
 
 const inlineTools: InlineTools = {
