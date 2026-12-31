@@ -257,6 +257,7 @@ async fn a_download_view_never_returns_cookie_header_values() {
         let mut all = rig.fake.all.lock().unwrap();
         all[0].request.headers = vec![
             ("Cookie".into(), "session-secret".into()),
+            ("Authorization".into(), "Bearer token-secret".into()),
             ("User-Agent".into(), "Browser/1".into()),
         ];
     }
@@ -270,6 +271,7 @@ async fn a_download_view_never_returns_cookie_header_values() {
         ])
     );
     assert!(!answer.body.to_string().contains("session-secret"));
+    assert!(!answer.body.to_string().contains("token-secret"));
 }
 
 #[tokio::test]

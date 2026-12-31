@@ -336,6 +336,8 @@
   "error.download.missing.text": "This download is no longer in the list.",
   "error.download.not_resumable.title": "Cannot resume this download",
   "error.download.not_resumable.text": "The server does not allow the rest of this file to be loaded. Try to continue or download again.",
+  "error.download.running.title": "Download is running",
+  "error.download.running.text": "This download is running, so its request headers cannot be changed yet. Pause it first.",
   "error.engine.not_ready.title": "xDownloader is not ready",
   "error.engine.not_ready.text": "The {part} part of xDownloader is still starting. Wait a moment and try again, or send a report if it lasts.",
   "error.engine.not_started.title": "xDownloader is not running",

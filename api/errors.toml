@@ -190,6 +190,10 @@ actions = ["resume"]
 status = 409
 actions = ["resume"]
 
+["download.running"]
+status = 409
+actions = ["close"]
+
 ["engine.not_ready"]
 status = 503
 values = ["part"]

@@ -50,6 +50,7 @@ export const CODES = [
   "download.failed",
   "download.missing",
   "download.not_resumable",
+  "download.running",
   "engine.not_ready",
   "engine.not_started",
   "errand.space",

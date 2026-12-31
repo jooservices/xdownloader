@@ -335,6 +335,8 @@
   "error.download.missing.text": "Lượt tải này không còn trong danh sách nữa.",
   "error.download.not_resumable.title": "Không tải tiếp được",
   "error.download.not_resumable.text": "Máy chủ không cho tải tiếp phần còn lại của tệp này. Thử tiếp tục hoặc tải lại.",
+  "error.download.running.title": "Lượt tải đang chạy",
+  "error.download.running.text": "Lượt tải này đang chạy nên chưa thể đổi tiêu đề yêu cầu. Tạm dừng trước.",
   "error.engine.not_ready.title": "xDownloader chưa sẵn sàng",
   "error.engine.not_ready.text": "Phần {part} của xDownloader vẫn đang khởi động. Chờ một chút rồi thử lại, hoặc gửi báo cáo nếu lỗi kéo dài.",
   "error.engine.not_started.title": "xDownloader chưa chạy",

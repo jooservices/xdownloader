@@ -99,7 +99,7 @@ fn completed(mut snapshot: Snapshot, mark: Option<Mark>, size: u64) -> Step {
     snapshot
         .request
         .headers
-        .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
+        .retain(|(name, _)| !xd_core::source::is_secret_header(name));
     snapshot.state = State::Completed;
     snapshot.done = size;
     snapshot.size = Some(size);
@@ -339,6 +339,7 @@ mod tests {
         one.request.headers = vec![
             ("Cookie".into(), "private-session".into()),
             ("Authorization".into(), "Bearer private".into()),
+            ("User-Agent".into(), "Browser/1".into()),
         ];
         std::fs::write(folder.join(&one.name), vec![0; 100]).unwrap();
 
@@ -355,7 +356,7 @@ mod tests {
         assert_eq!(saved.state, State::Completed);
         assert_eq!(
             saved.request.headers,
-            [("Authorization".into(), "Bearer private".into())]
+            [("User-Agent".into(), "Browser/1".into())]
         );
     }
 

@@ -133,7 +133,7 @@ fn visible_extras_of(request: &Request) -> Extras {
     let mut extras = extras_of(request);
     extras
         .headers
-        .retain(|header| !header.name.eq_ignore_ascii_case("cookie"));
+        .retain(|header| !xd_core::source::is_secret_header(&header.name));
     extras
 }
 
@@ -176,13 +176,25 @@ fn without_extras(options: &BTreeMap<String, Value>) -> BTreeMap<String, Value> 
     copy
 }
 
-/// Returns `Some(stop_queue_after)` when `updated` matches `current` in every field except
-/// `Extras.stop_queue_after`; returns `None` if anything else changed.
-pub(crate) fn only_stop_queue_after(current: &Request, updated: &Request) -> Option<bool> {
+/// The fields of `Request` that `Commands::patch` can change.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RequestPatch {
+    pub(crate) stop_queue_after: Option<bool>,
+    pub(crate) headers: Option<Vec<(String, String)>>,
+}
+
+fn extras_without_headers(request: &Request) -> Extras {
+    let mut extras = extras_of(request);
+    extras.headers.clear();
+    extras
+}
+
+/// Returns the supported request changes (`Extras.stop_queue_after` and/or `headers`) when
+/// `updated` matches `current` in every other field; returns `None` if anything else changed.
+pub(crate) fn request_patch(current: &Request, updated: &Request) -> Option<RequestPatch> {
     let same_base = current.link == updated.link
         && current.method == updated.method
         && current.page == updated.page
-        && current.headers == updated.headers
         && current.body == updated.body
         && current.credential == updated.credential
         && current.purpose == updated.purpose;
@@ -190,9 +202,18 @@ pub(crate) fn only_stop_queue_after(current: &Request, updated: &Request) -> Opt
         return None;
     }
     let stop = stop_queue_after_of(updated);
-    let mut expected = extras_of(current);
+    let mut expected = extras_without_headers(current);
     expected.stop_queue_after = stop;
-    (expected == extras_of(updated)).then_some(stop)
+    if expected != extras_without_headers(updated) {
+        return None;
+    }
+    let stop_changed = stop != stop_queue_after_of(current);
+    let headers_changed = updated.headers != current.headers;
+    let headers = (headers_changed || !stop_changed).then(|| updated.headers.clone());
+    Some(RequestPatch {
+        stop_queue_after: stop_changed.then_some(stop),
+        headers,
+    })
 }
 
 /// Puts extras into the request: headers and credential are the request's own, the rest is kept in the options.
@@ -461,7 +482,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_stop_queue_after_accepts_flag_change_and_rejects_other_changes() {
+    fn request_patch_accepts_stop_queue_after_and_headers_and_rejects_other_changes() {
         let mut base = Request {
             link: "https://example.com/a.bin".into(),
             ..Request::default()
@@ -477,9 +498,66 @@ mod tests {
         };
         let mut flagged = clean.clone();
         set_stop_queue_after(&mut flagged, true);
-        assert_eq!(only_stop_queue_after(&clean, &flagged), Some(true));
+        assert_eq!(
+            request_patch(&clean, &flagged),
+            Some(RequestPatch {
+                stop_queue_after: Some(true),
+                headers: None,
+            })
+        );
+
+        let mut with_headers = clean.clone();
+        with_headers.headers = vec![("Cookie".into(), "c=1".into())];
+        assert_eq!(
+            request_patch(&clean, &with_headers),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: Some(vec![("Cookie".into(), "c=1".into())]),
+            })
+        );
+
+        let mut both = with_headers.clone();
+        set_stop_queue_after(&mut both, true);
+        assert_eq!(
+            request_patch(&clean, &both),
+            Some(RequestPatch {
+                stop_queue_after: Some(true),
+                headers: Some(vec![("Cookie".into(), "c=1".into())]),
+            })
+        );
+
+        // Identical request is treated as a headers touch so empty-header refusals and same-cookie
+        // check clears still run.
+        assert_eq!(
+            request_patch(&clean, &clean),
+            Some(RequestPatch {
+                stop_queue_after: None,
+                headers: Some(vec![]),
+            })
+        );
 
         clean.options.insert("media".into(), json!({"height": 720}));
-        assert_eq!(only_stop_queue_after(&clean, &flagged), None);
+        assert_eq!(request_patch(&clean, &flagged), None);
+    }
+
+    #[test]
+    fn visible_extras_hides_cookie_and_authorization_headers() {
+        let req = Request {
+            link: "https://example.com/a.bin".into(),
+            headers: vec![
+                ("Cookie".into(), "sid=1".into()),
+                ("Authorization".into(), "Bearer tok".into()),
+                ("X-Keep".into(), "ok".into()),
+            ],
+            ..Request::default()
+        };
+        let extras = visible_extras_of(&req);
+        assert_eq!(
+            extras.headers,
+            vec![Header {
+                name: "X-Keep".into(),
+                value: "ok".into(),
+            }]
+        );
     }
 }

@@ -5,6 +5,7 @@ mod capture;
 mod categories;
 mod flow;
 mod insight;
+mod patch_headers;
 mod pause_all;
 mod queues;
 mod resolutions_and_checksum;

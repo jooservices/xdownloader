@@ -247,6 +247,7 @@ async fn apply(
     request_body = DownloadChange,
     responses(
         (status = 200, description = "Done", body = Download),
+        (status = 403, description = "gate.denied", body = ProblemBody),
         (status = 404, description = "download.missing", body = ProblemBody),
         (status = 409, description = "download.not_resumable", body = ProblemBody),
         (status = 412, description = "revision.old", body = ProblemBody),

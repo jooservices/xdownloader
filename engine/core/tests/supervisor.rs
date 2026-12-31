@@ -471,6 +471,7 @@ async fn a_completed_download_forgets_its_request_headers() {
     let mut item = download("dl_a", State::Queued, "plain");
     item.request.headers = vec![
         ("Cookie".into(), "session-secret".into()),
+        ("Authorization".into(), "Bearer secret".into()),
         ("User-Agent".into(), "Browser/1".into()),
     ];
     rig.supervisor.adopt(item, None).await;
@@ -1441,4 +1442,84 @@ async fn again_on_by_caller_waits_for_turn_and_keeps_target_plan_and_options() {
     rig.supervisor.signal(&second, 0, Signal::Turn).await;
     rig.reaches(&second, State::Completed).await;
     assert_eq!(rig.lab.read("doc.pdf").as_deref(), Some(&b"v2"[..]));
+}
+
+#[tokio::test]
+async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_other_states() {
+    let mut rig = rig();
+    assert_eq!(
+        rig.supervisor.set_headers("dl_missing", vec![]).await,
+        Err(ControlError::NotFound)
+    );
+
+    rig.adopt("dl_held", State::Held, "plain").await;
+    let headers = vec![("Cookie".into(), "k=v".into())];
+    assert_eq!(
+        rig.supervisor.set_headers("dl_held", headers.clone()).await,
+        Ok(State::Held)
+    );
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_held")
+            .await
+            .unwrap()
+            .request
+            .headers,
+        headers
+    );
+    assert_eq!(
+        rig.event().await,
+        Event::Changed {
+            id: "dl_held".into(),
+            revision: 2,
+        }
+    );
+
+    // Store failure restores the previous headers and revision.
+    rig.store.refuse.store(true, Ordering::SeqCst);
+    let err = rig
+        .supervisor
+        .set_headers("dl_held", vec![("X-Fail".into(), "1".into())])
+        .await;
+    assert_eq!(
+        err,
+        Err(ControlError::Denied {
+            code: "store.full".into()
+        })
+    );
+    let snap = rig.supervisor.snapshot("dl_held").await.unwrap();
+    assert_eq!(snap.request.headers, headers);
+    assert_eq!(snap.revision, 2);
+    rig.store.refuse.store(false, Ordering::SeqCst);
+
+    rig.adopt("dl_paused", State::Paused, "plain").await;
+    assert_eq!(
+        rig.supervisor.set_headers("dl_paused", vec![]).await,
+        Ok(State::Paused)
+    );
+
+    rig.adopt("dl_done", State::Completed, "plain").await;
+    assert_eq!(
+        rig.supervisor.set_headers("dl_done", vec![]).await,
+        Err(ControlError::Denied {
+            code: "download.completed".into()
+        })
+    );
+
+    rig.adopt("dl_failed", State::Failed, "plain").await;
+    assert_eq!(
+        rig.supervisor.set_headers("dl_failed", vec![]).await,
+        Err(ControlError::Denied {
+            code: "download.failed".into()
+        })
+    );
+
+    rig.adopt("dl_run", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    assert_eq!(
+        rig.supervisor.set_headers("dl_run", vec![]).await,
+        Err(ControlError::Denied {
+            code: "download.running".into()
+        })
+    );
 }
