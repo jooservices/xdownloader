@@ -72,7 +72,7 @@ test("arrows stop at the input and at the last row", () => {
 
 test("the places of the palette are the status entries and the pages the side list shows", () => {
   const found = framePlaces(pages, undefined, "simple", say);
-  expect(found.map((p) => p.to)).toEqual(["/downloads", "/downloads?state=running", "/downloads?state=queued", "/downloads?state=paused", "/downloads?state=completed", "/downloads?state=attention", "/settings", "/queues"]);
+  expect(found.map((p) => p.to)).toEqual(["/downloads", "/downloads?state=running", "/downloads?state=queued", "/downloads?state=paused", "/downloads?state=completed", "/downloads?state=attention", "/settings", "/queues", "/categories"]);
   const hidden = framePlaces([{ id: "x", path: "/x", title: "settings.title", advanced: true }], undefined, "simple", say);
   expect(hidden.some((p) => p.id === "x")).toBe(false);
 });

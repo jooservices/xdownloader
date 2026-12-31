@@ -10,6 +10,7 @@ import { ColumnsPage } from "../views/downloads/ColumnPicker.tsx";
 import { FilterPanel } from "../views/downloads/FilterPanel.tsx";
 import { Detail, isTab } from "../views/detail/Detail.tsx";
 import { Properties } from "../views/detail/Properties.tsx";
+import { Categories } from "../views/plan/Categories.tsx";
 import { Queues } from "../views/plan/Queues.tsx";
 import { SettingsHome } from "../views/settings/SettingsHome.tsx";
 import { PaletteRoute } from "./PaletteRoute.tsx";
@@ -19,6 +20,7 @@ import { pages, type PageEntry } from "./pages.ts";
 export const HOME = "/downloads";
 const SETTINGS = "/settings";
 const QUEUES = "/queues";
+const CATEGORIES = "/categories";
 
 function DetailRoute() {
   const { id, tab } = useParams();
@@ -47,9 +49,10 @@ export function buildRoutes(entries: readonly PageEntry[]): RouteObject[] {
         { path: SETTINGS, element: <SettingsHome /> },
         { path: `${SETTINGS}/:page`, element: <SettingsHome /> },
         { path: QUEUES, element: <Queues /> },
+        { path: CATEGORIES, element: <Categories /> },
         { path: "/schedule", element: null },
         { path: "/devices", element: null },
-        ...entries.filter((entry) => entry.path !== SETTINGS && entry.path !== QUEUES).map((entry) => ({ path: entry.path, element: null })),
+        ...entries.filter((entry) => entry.path !== SETTINGS && entry.path !== QUEUES && entry.path !== CATEGORIES).map((entry) => ({ path: entry.path, element: null })),
       ],
     },
     { path: "/setup", element: <Welcome /> },

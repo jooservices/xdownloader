@@ -41,6 +41,7 @@ describe("design sample data", () => {
       "/api/v1/lanes",
       "/api/v1/credentials",
       "/api/v1/clients",
+      "/api/v1/categories",
       "/api/v1/tags",
       "/api/v1/saved-filters",
       "/api/v1/resolutions/res_sample",
@@ -51,9 +52,10 @@ describe("design sample data", () => {
     expect(await json(replies[2] as Response)).toMatchObject({ total: 15, items: expect.any(Array) });
     expect(await json(replies[3] as Response)).toMatchObject({ counts: { running: 3, completed: 5 } });
     expect(await json(replies[10] as Response)).toMatchObject([{ id: "cl_chrome", name: "Chrome", kind: "extension" }]);
-    expect(await json(replies[11] as Response)).toMatchObject([{ name: "3D", count: 2 }, { name: "Linux", count: 3 }]);
-    expect(await json(replies[12] as Response)).toMatchObject([{ id: "sf_blender", name: "Từ Blender", pinned: true }]);
-    expect(await json(replies[13] as Response)).toMatchObject({
+    expect(await json(replies[11] as Response)).toEqual(expect.arrayContaining([expect.objectContaining({ id: "cat_video", name: "Video", pattern: "{loại}/{năm}-{tháng}" })]));
+    expect(await json(replies[12] as Response)).toMatchObject([{ name: "Linux", count: 3 }, { name: "3D", count: 2 }, { name: "Gia đình", count: 1 }]);
+    expect(await json(replies[13] as Response)).toMatchObject([{ id: "sf_blender", name: "Từ Blender", pinned: true }]);
+    expect(await json(replies[14] as Response)).toMatchObject({
       id: "res_sample",
       state: "done",
       title: "download.blender.org",

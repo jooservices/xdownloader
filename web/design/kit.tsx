@@ -20,13 +20,13 @@ export function Page(p: {
   return (
     <div className="page" tabIndex={0} role="region" aria-label={p.title}>
       <div className={p.wide ? "page-in page-wide" : "page-in"}>
-        <header className="page-head">
+        <div className="page-head">
           <div>
             <h1>{p.title}</h1>
             {p.hint && <p>{p.hint}</p>}
           </div>
           {p.actions && <div className="acts">{p.actions}</div>}
-        </header>
+        </div>
         {p.children}
       </div>
     </div>
@@ -182,10 +182,18 @@ function useOver(p: OverProps, closeLabel: string) {
 /** A dialog asks one thing and closes; it gives the focus back to what opened it. */
 export function Dialog(p: OverProps) {
   const t = useText();
+  const { opened, onClose, transitionProps } = useOver(p, t("design.close"));
   return (
-    <Modal {...useOver(p, t("design.close"))} size={p.size ?? 560} centered>
-      {body(p)}
-    </Modal>
+    <Modal.Root opened={opened} onClose={onClose} transitionProps={transitionProps} size={p.size ?? 560} centered>
+      <Modal.Overlay />
+      <Modal.Content>
+        <Modal.Header component="div">
+          <Modal.Title className="over-title">{p.title}</Modal.Title>
+          <Modal.CloseButton aria-label={t("design.close")} />
+        </Modal.Header>
+        <Modal.Body>{body(p)}</Modal.Body>
+      </Modal.Content>
+    </Modal.Root>
   );
 }
 

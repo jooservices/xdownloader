@@ -25,6 +25,8 @@ export { moduleTarget, queueTarget, useSetting } from "./engine-settings.ts";
 export type { Setting, SettingsTarget } from "./engine-settings.ts";
 export { createQueue, putQueueOrder, removeQueue, useQueueBoard } from "./queues.ts";
 export type { Board, QueueInput } from "./queues.ts";
+export { createCategory, deleteCategory, deleteTag, readCategories, readTags, updateCategory, useCategoryBoard, useTagBoard } from "./categories.ts";
+export type { Category, CategoryBoard, CategoryChange, CategoryInput, ListStatus, TagBoard } from "./categories.ts";
 export { createSavedFilter, deleteSavedFilter, updateSavedFilter, useTags } from "./filters.ts";
 export type { FilterSaved, SavedFilterChange, SavedFilterInput, Tag } from "./filters.ts";
 export { readResolution, useAddResolvedFiles, useResolution } from "./resolutions.ts";
