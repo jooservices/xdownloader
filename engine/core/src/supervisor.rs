@@ -1,17 +1,24 @@
 //! Keeps the state of every download and does what the table in [`crate::transition`] says. No other code changes a state.
 use crate::{
     admission,
-    control::{ControlError, Desired, Event, Events, Failure, Snapshot, State, Stop},
+    control::{ControlError, Desired, Event, Events, Failure, New, Snapshot, State, Stop, Target},
+    files::OnExisting,
+    names,
     resume::Mark,
-    source::Probe,
+    source::{Probe, Request},
     transition::{Effect, Goal, Next, Signal, next},
 };
 use async_trait::async_trait;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::RandomState},
     future::Future,
+    hash::BuildHasher,
     pin::Pin,
-    sync::{Arc, Mutex as Lock, PoisonError},
+    sync::{
+        Arc, Mutex as Lock, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Mutex, watch};
 use tracing::{debug, warn};
@@ -48,6 +55,12 @@ pub trait Work: Send + Sync {
     async fn progress(&self, download: &Snapshot) -> Option<(u64, Mark)>;
     /// Gives the complete file its final name.
     async fn publish(&self, download: &Snapshot) -> Result<(), Failure>;
+    /// Gives the complete file its final name using `rule` when a file already exists there.
+    /// Defaults to [`Work::publish`] for implementations that have not wired `rule` yet.
+    async fn publish_with(&self, download: &Snapshot, rule: OnExisting) -> Result<(), Failure> {
+        let _ = rule;
+        self.publish(download).await
+    }
 }
 
 /// How an attempt tells the supervisor what happened. A signal of an older attempt is dropped.
@@ -193,19 +206,56 @@ impl Supervisor {
         self.inner.wake(id).await;
     }
 
+    /// Stores a new download and takes it under control.
+    ///
+    /// When `new.desired` is [`Desired::Paused`], it is stored as [`State::Paused`] with `done == 0`
+    /// and nothing is probed or loaded until a later [`Signal::Start`]. When `new.desired` is
+    /// [`Desired::Running`], it is stored as [`State::Queued`] and gets [`Signal::Turn`] at once,
+    /// unless this supervisor was made [`Supervisor::by_caller`].
+    ///
+    /// # Errors
+    /// `Denied` with the failure code of [`Keep::save`] when the download cannot be stored.
+    pub async fn add(&self, new: New) -> Result<String, ControlError> {
+        let snapshot = snapshot_from_new(new_id(), new);
+        self.inner.store_and_adopt(snapshot).await
+    }
+
+    /// Starts a new download for the link and target of `id`, downloading to a temporary file and
+    /// replacing the existing file only after completion. On failure the existing file is untouched.
+    /// Returns the id of the new download.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id; `Denied` with the failure code of [`Keep::save`] when the new
+    /// download cannot be stored.
+    pub async fn again(&self, id: &str) -> Result<String, ControlError> {
+        let entry = self.inner.entry(id).ok_or(ControlError::NotFound)?;
+        let orig = entry.lock().await.snapshot.clone();
+        let fresh = redownload_of(new_id(), orig);
+        self.inner.store_and_adopt(fresh).await
+    }
+
     /// The state of a download that is under control.
     pub async fn state(&self, id: &str) -> Option<State> {
         let entry = self.inner.entry(id)?;
         let entry = entry.lock().await;
         Some(entry.snapshot.state)
     }
+
+    /// Current snapshot of a download that is under control.
+    pub async fn snapshot(&self, id: &str) -> Option<Snapshot> {
+        let entry = self.inner.entry(id)?;
+        let entry = entry.lock().await;
+        Some(entry.snapshot.clone())
+    }
 }
 
 impl Entry {
     fn new(mut snapshot: Snapshot, mark: Option<Mark>) -> Self {
-        if snapshot.state == State::Running {
-            snapshot.state = State::Queued;
-        }
+        snapshot.state = match (snapshot.state, snapshot.desired) {
+            (State::Running | State::Queued, Desired::Paused) => State::Paused,
+            (State::Running, Desired::Running) => State::Queued,
+            (state, _) => state,
+        };
         Self {
             snapshot,
             goal: None,
@@ -228,6 +278,28 @@ fn empty_probe() -> Probe {
 type Undone = Option<Signal>;
 
 impl Inner {
+    async fn store_and_adopt(self: &Arc<Self>, snapshot: Snapshot) -> Result<String, ControlError> {
+        let id = snapshot.id.clone();
+        let told = Event::Changed {
+            id: id.clone(),
+            revision: snapshot.revision,
+        };
+        self.keep
+            .save(&snapshot, None, std::slice::from_ref(&told))
+            .await
+            .map_err(|failure| ControlError::Denied { code: failure.code })?;
+        let queued = snapshot.state == State::Queued;
+        self.downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), Arc::new(Mutex::new(Entry::new(snapshot, None))));
+        let _ = self.events.0.send(told);
+        if queued && !self.by_caller {
+            self.clone().signal(id.clone(), 0, Signal::Turn, None).await;
+        }
+        Ok(id)
+    }
+
     fn entry(&self, id: &str) -> Option<Arc<Mutex<Entry>>> {
         let downloads = self
             .downloads
@@ -443,7 +515,8 @@ impl Inner {
     }
 
     async fn publish(&self, e: &Entry) -> Result<(), Undone> {
-        let published = self.work.publish(&e.snapshot).await;
+        let rule = on_existing_of(&e.snapshot.request);
+        let published = self.work.publish_with(&e.snapshot, rule).await;
         published.map_err(|failure| Some(Signal::Failed(failure)))
     }
 
@@ -560,6 +633,130 @@ fn failure_after(signal: &Signal) -> Option<Failure> {
     }
 }
 
+/// The duplicate-file rule carried in `Request::options["downloads"]["on_duplicate"]`.
+/// Defaults to [`OnExisting::Ask`] when unset or unrecognised.
+pub fn on_existing_of(request: &Request) -> OnExisting {
+    let raw = request
+        .options
+        .get("downloads")
+        .and_then(|value| value.get("on_duplicate"))
+        .and_then(serde_json::Value::as_str);
+    match raw {
+        Some("rename") => OnExisting::Rename,
+        Some("replace") => OnExisting::Replace,
+        Some("skip") => OnExisting::Skip,
+        _ => OnExisting::Ask,
+    }
+}
+
+fn with_replace(request: &mut Request) {
+    let mut map = match request.options.remove("downloads") {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    map.insert(
+        "on_duplicate".to_owned(),
+        serde_json::Value::String("replace".into()),
+    );
+    request
+        .options
+        .insert("downloads".to_owned(), serde_json::Value::Object(map));
+}
+
+fn link_name(link: &str) -> &str {
+    let clean = &link[..link.find(['?', '#']).unwrap_or(link.len())];
+    let path = match clean.find("://") {
+        Some(scheme) => {
+            let after = &clean[scheme + 3..];
+            after.find('/').map_or("", |slash| &after[slash + 1..])
+        }
+        None => clean,
+    };
+    path.rfind('/').map_or(path, |slash| &path[slash + 1..])
+}
+
+fn name_for(target: &Target, link: &str) -> String {
+    let raw = target.name.as_deref().unwrap_or_else(|| link_name(link));
+    names::legal(raw, names::System::Windows)
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// 26 Crockford-base32 characters after `dl_`: millisecond timestamp followed by mixed entropy.
+fn new_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let time = u64::try_from(now_ms()).unwrap_or_default();
+    let mix = |salt: u64| RandomState::new().hash_one((time, seq, salt));
+    let (hi, lo) = (mix(0), mix(1) ^ seq);
+    let letter = |bits: u64| char::from(ALPHABET[(bits & 31) as usize]);
+    let stamp = (0..10).rev().map(|n| letter(time >> (5 * n)));
+    let body = (0..16).map(|n| {
+        let word = if n < 8 { hi } else { lo };
+        letter(word >> (5 * (n % 8)))
+    });
+    format!("dl_{}", stamp.chain(body).collect::<String>())
+}
+
+fn snapshot_from_new(id: String, new: New) -> Snapshot {
+    let state = match new.desired {
+        Desired::Running => State::Queued,
+        Desired::Paused => State::Paused,
+    };
+    let name = name_for(&new.target, &new.request.link);
+    Snapshot {
+        id,
+        name,
+        target: new.target,
+        request: new.request,
+        desired: new.desired,
+        state,
+        hold: None,
+        paused_by: None,
+        done: 0,
+        size: None,
+        owner: new.owner,
+        by: new.by,
+        group: new.group,
+        plan: new.plan,
+        failure: None,
+        added_at: now_ms(),
+        revision: 1,
+    }
+}
+
+fn redownload_of(id: String, orig: Snapshot) -> Snapshot {
+    let mut request = orig.request;
+    with_replace(&mut request);
+    let mut target = orig.target;
+    if target.name.is_none() {
+        target.name = Some(orig.name.clone());
+    }
+    Snapshot {
+        id,
+        name: orig.name,
+        target,
+        request,
+        desired: Desired::Running,
+        state: State::Queued,
+        hold: None,
+        paused_by: None,
+        done: 0,
+        size: None,
+        owner: orig.owner,
+        by: orig.by,
+        group: orig.group,
+        plan: orig.plan,
+        failure: None,
+        added_at: now_ms(),
+        revision: 1,
+    }
+}
+
 /// `next` cannot know the id and the revision, so its events hold none; this puts those of the download in.
 /// Events of the other kinds are not about a step and come back unchanged.
 pub fn stamp(event: &Event, d: &Snapshot) -> Event {
@@ -634,5 +831,76 @@ mod tests {
         let mut e = entry(State::Paused, Some("dl_d"));
         who_paused(&mut e, &Signal::Turn, None);
         assert_eq!(e.snapshot.paused_by.as_deref(), Some("dl_d"));
+    }
+
+    #[test]
+    fn on_existing_reads_all_rules_and_defaults_to_ask() {
+        let mut req = Request::default();
+        assert_eq!(on_existing_of(&req), OnExisting::Ask);
+        for (raw, expected) in [
+            ("ask", OnExisting::Ask),
+            ("rename", OnExisting::Rename),
+            ("replace", OnExisting::Replace),
+            ("skip", OnExisting::Skip),
+            ("unknown", OnExisting::Ask),
+        ] {
+            req.options.insert(
+                "downloads".into(),
+                serde_json::json!({ "on_duplicate": raw }),
+            );
+            assert_eq!(on_existing_of(&req), expected);
+        }
+    }
+
+    #[test]
+    fn with_replace_sets_replace_and_keeps_other_download_options() {
+        let mut fresh = Request::default();
+        with_replace(&mut fresh);
+        assert_eq!(on_existing_of(&fresh), OnExisting::Replace);
+
+        let mut non_object = Request::default();
+        non_object
+            .options
+            .insert("downloads".into(), serde_json::json!("bad"));
+        with_replace(&mut non_object);
+        assert_eq!(on_existing_of(&non_object), OnExisting::Replace);
+
+        let mut existing = Request::default();
+        existing
+            .options
+            .insert("downloads".into(), serde_json::json!({ "mirrors": ["m"] }));
+        with_replace(&mut existing);
+        assert_eq!(on_existing_of(&existing), OnExisting::Replace);
+        assert_eq!(
+            existing.options["downloads"]["mirrors"],
+            serde_json::json!(["m"])
+        );
+    }
+
+    #[test]
+    fn name_for_handles_explicit_names_and_all_link_shapes() {
+        let explicit = Target {
+            name: Some("mine.bin".into()),
+            ..Target::default()
+        };
+        assert_eq!(name_for(&explicit, "https://a.test/other.bin"), "mine.bin");
+        let empty = Target::default();
+        assert_eq!(
+            name_for(&empty, "https://a.test/dir/file.zip?x=1#y"),
+            "file.zip"
+        );
+        assert_eq!(name_for(&empty, "https://a.test"), "download");
+        assert_eq!(name_for(&empty, "https://a.test/"), "download");
+        assert_eq!(name_for(&empty, "plain.bin"), "plain.bin");
+        assert_eq!(name_for(&empty, "sub/plain.bin"), "plain.bin");
+    }
+
+    #[test]
+    fn new_id_has_dl_prefix_26_base32_chars_and_is_unique() {
+        let (a, b) = (new_id(), new_id());
+        assert!(a.starts_with("dl_"), "{a}");
+        assert_eq!(a.len(), 29, "{a}");
+        assert!(a[3..].bytes().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(a, b);
     }
 }
