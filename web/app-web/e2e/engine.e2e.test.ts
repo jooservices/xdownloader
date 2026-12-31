@@ -47,8 +47,6 @@ async function firstLine(child: ChildProcess): Promise<string> {
   return until("the fake server address", () => (text.includes("\n") ? text.split("\n")[0]?.trim() : undefined));
 }
 
-test.setTimeout(300_000);
-
 test("the page of the real engine has no console error, shows no lost connection, lists the download and adds one", async ({ browser }) => {
   build("--package", "xdownloader", "--bin", "xdownloader", "--package", "xd-test-kit", "--example", "fake-server");
   const home = mkdtempSync(join(tmpdir(), "xd-home-"));
@@ -109,7 +107,9 @@ test("the page of the real engine has no console error, shows no lost connection
     const row = page.getByRole("row", { name: /c\.bin/ });
     await expect(row).toHaveCount(1);
     await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
-    await expect(row.getByText("Đã xong")).toBeVisible({ timeout: 30_000 });
+    // The row of the saved columns has no status text; it carries the state of the download, and its progress cell reads 100%.
+    await expect(row).toHaveAttribute("data-state", "completed", { timeout: 30_000 });
+    await expect(row.getByRole("gridcell", { name: "100%", exact: true })).toBeVisible();
     await expect(row.getByRole("gridcell", { name: "5 MB", exact: true })).toBeVisible();
     await expect(page.getByText(LOST)).toHaveCount(0);
 
