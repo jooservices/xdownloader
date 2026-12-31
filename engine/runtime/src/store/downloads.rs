@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use xd_core::admission::Limits;
-use xd_core::control::{Event, Failure, Page, Query, Snapshot, State};
+use xd_core::control::{Event, Failure, Page, Query, Snapshot, State, Target};
 use xd_core::resume::Mark;
 use xd_core::supervisor::Keep;
 use xd_store_kit::{Migration, Pool, append, migrate, prepare, stored_events};
@@ -264,6 +264,46 @@ impl SqliteDownloads {
                     params![group, rev, id],
                 )?;
                 if changed > 0 {
+                    append(tx, &event)?;
+                }
+                Ok(changed > 0)
+            })
+            .await
+    }
+
+    /// Stores where the finished file of `id` is now, and its name.
+    ///
+    /// # Errors
+    /// The error of the store; then nothing was changed.
+    pub(crate) async fn set_target(
+        &self,
+        id: &str,
+        target: &Target,
+        name: &str,
+        (revision, event): (u64, &Event),
+    ) -> Result<bool, Error> {
+        let id = id.to_owned();
+        let name = name.to_owned();
+        let text = serde_json::to_string(target).map_err(|error| Error::Sql(error.to_string()))?;
+        let rev = i64::try_from(revision).unwrap_or(i64::MAX);
+        let event = event.clone();
+        self.0
+            .write(move |tx| {
+                let changed = tx.execute(
+                    "UPDATE core_download SET name = ?1, target_json = ?2, revision = ?3 WHERE id = ?4",
+                    params![name, text, rev, id],
+                )?;
+                if changed > 0 {
+                    let site: String = tx.query_row(
+                        "SELECT site FROM core_download WHERE id = ?1",
+                        params![id],
+                        |row| row.get(0),
+                    )?;
+                    let folded = xd_feature_library::fold(&format!("{name} {site}"));
+                    tx.execute(
+                        "INSERT OR REPLACE INTO library_search(download_id, folded) VALUES (?1, ?2)",
+                        params![id, folded],
+                    )?;
                     append(tx, &event)?;
                 }
                 Ok(changed > 0)

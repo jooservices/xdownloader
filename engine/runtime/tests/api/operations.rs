@@ -324,6 +324,45 @@ async fn move_goes_back_to_the_old_queue() {
 }
 
 #[tokio::test]
+async fn ac3_move_with_a_folder_moves_the_files_and_the_undo_puts_them_back() {
+    let rig = rig().await;
+    let all = ids(&rig, 2);
+    let target = json!({ "root": "", "folder": "films", "name": null });
+    let moved = start(
+        &rig,
+        &json!({ "action": "move", "ids": all, "target": target }),
+    )
+    .await;
+    assert_eq!(moved.status, 202, "{}", moved.body);
+    assert_eq!(
+        results(&moved).iter().filter(|r| r["ok"] == true).count(),
+        2
+    );
+    let folders = |rig: &Rig| -> Vec<String> {
+        let all = rig.fake.all.lock().unwrap();
+        all.iter().map(|s| s.target.folder.clone()).collect()
+    };
+    assert_eq!(folders(&rig), ["films", "films"]);
+    let id = moved.body["id"].as_str().unwrap();
+    rig.post(&reversal(id), &json!({})).await;
+    assert_eq!(folders(&rig), ["", ""]);
+}
+
+#[tokio::test]
+async fn ac3_move_with_a_folder_outside_the_root_is_refused_before_anything_moves() {
+    let rig = rig().await;
+    let all = ids(&rig, 1);
+    let outside = json!({ "root": "", "folder": "../x", "name": null });
+    let answer = start(
+        &rig,
+        &json!({ "action": "move", "ids": all, "target": outside }),
+    )
+    .await;
+    answer.problem(422, "folder.not_allowed");
+    assert_eq!(rig.fake.all.lock().unwrap()[0].target.folder, "");
+}
+
+#[tokio::test]
 async fn links_are_added_and_the_undo_removes_them_without_files() {
     let rig = rig().await;
     let links = json!([{ "url": link("/one.bin") }, { "url": link("/denied") }, { "url": link("/two.bin") }]);

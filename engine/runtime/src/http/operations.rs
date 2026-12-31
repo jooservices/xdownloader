@@ -20,9 +20,12 @@ use tokio::time::Instant;
 use utoipa::ToSchema;
 use xd_api_kit::{ApiState, Problem};
 use xd_core::admission;
-use xd_core::control::{ControlError, Desired, Downloads, New, Patch, Plan, Query, Snapshot};
+use xd_core::control::{
+    ControlError, Desired, Downloads, New, Patch, Plan, Query, Snapshot, Target as Place,
+};
 use xd_core::files::Removal;
 
+use super::convert::core_target;
 use super::filter::matching;
 use super::problem::control;
 use super::support::keyed;
@@ -60,6 +63,8 @@ pub enum Action {
     Remove(Keep),
     /// The download goes to this queue.
     Move(String),
+    /// The finished file goes to this folder, with this name when one is given.
+    MoveFiles(Place),
     /// New downloads are stored.
     Add,
 }
@@ -161,6 +166,8 @@ enum Undo {
     Added(String),
     /// Put a finished file's name back.
     Rename(rename_action::Restore),
+    /// Put a moved file back where it was.
+    Place(String, Place),
 }
 
 /// What is needed to undo an operation, and until when.
@@ -347,6 +354,18 @@ async fn change(
             done.map(|()| Some(Undo::Plan(own, before.plan)))
                 .map_err(control)
         }
+        Action::MoveFiles(place) => {
+            let patch = Patch {
+                target: Some(place.clone()),
+                ..Patch::default()
+            };
+            let back = Place {
+                name: Some(before.name.clone()),
+                ..before.target
+            };
+            let done = downloads.patch(id, patch, None).await;
+            done.map(|()| Some(Undo::Place(own, back))).map_err(control)
+        }
         Action::Add => Err(mismatch()),
     }
 }
@@ -465,6 +484,14 @@ async fn take_back(undo: Undo, place: usize, downloads: &dyn Downloads) -> Done 
             let done = downloads.patch(&id, patch, None).await;
             (id, done.map(|()| None).map_err(control))
         }
+        Undo::Place(id, place) => {
+            let patch = Patch {
+                target: Some(place),
+                ..Patch::default()
+            };
+            let done = downloads.patch(&id, patch, None).await;
+            (id, done.map(|()| None).map_err(control))
+        }
         Undo::Restore(new) => store(*new, place, downloads, |_| None).await,
         Undo::Added(id) => {
             let done = downloads.remove(&id, None, None).await;
@@ -548,13 +575,13 @@ pub(super) struct OperationBody {
 }
 
 impl OperationBody {
-    /// A folder `target` is not built. Rename is handled before this, so a pattern or `dry_run` here is refused.
+    /// A folder `target` belongs to `move` only. Rename is handled before this, so a pattern or `dry_run` here is refused.
     fn supported(&self) -> Result<(), Problem> {
         let not_yet = [
             ("action", matches!(self.action, Verb::Rename)),
             ("pattern", self.pattern.is_some()),
             ("dry_run", self.dry_run.is_some()),
-            ("target", self.target.is_some()),
+            ("target", self.target.is_some() && self.action != Verb::Move),
         ];
         match not_yet.iter().find(|(_, used)| *used) {
             Some((field, _)) => Err(invalid(field)),
@@ -573,12 +600,18 @@ impl OperationBody {
             Verb::Resume => Ok(Action::Resume),
             Verb::Remove => Ok(Action::Remove(files)),
             Verb::Add => Ok(Action::Add),
-            Verb::Move => self
-                .queue
-                .clone()
-                .map(Action::Move)
-                .ok_or_else(|| invalid("queue")),
+            Verb::Move => self.moving(),
             Verb::Rename => Err(invalid("action")),
+        }
+    }
+
+    /// Move to a queue, or move the files to a folder; exactly one of the two.
+    fn moving(&self) -> Result<Action, Problem> {
+        match (&self.queue, &self.target) {
+            (Some(queue), None) => Ok(Action::Move(queue.clone())),
+            (None, Some(target)) => Ok(Action::MoveFiles(core_target(target.clone()))),
+            (Some(_), Some(_)) => Err(invalid("target")),
+            (None, None) => Err(invalid("queue")),
         }
     }
 
@@ -658,6 +691,9 @@ impl OperationBody {
     async fn input(self, api: &ApiState, app: &App) -> Result<OperationInput, Problem> {
         self.supported()?;
         let action = self.action()?;
+        if let Action::MoveFiles(place) = &action {
+            app.allow(place).await?;
+        }
         let adding = action == Action::Add;
         let target = self.items(adding, api, app).await?;
         Ok(OperationInput { action, target })

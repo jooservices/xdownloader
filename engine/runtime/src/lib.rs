@@ -11,6 +11,7 @@ mod library;
 mod lock;
 mod log;
 pub mod modules;
+mod placed;
 pub mod recover;
 mod schedule;
 pub mod settings;
@@ -299,6 +300,8 @@ async fn core(
     } = prepared;
     let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
+    // A move that was killed in the middle of a copy leaves a temporary file: it is not a download.
+    let _ = xd_feature_library::sweep_moves(&files);
     // The modules need the downloads to start, the downloads need the modules to find a source:
     // the registry is made empty first and filled when the modules have started.
     let registry = Arc::new(RwLock::new(Registry::default()));

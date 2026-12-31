@@ -103,7 +103,10 @@ async fn copy_all(
     temp: &Place,
     stop: &mut Stop,
 ) -> Result<[u8; 32], Failure> {
-    let source = files.open(from).await.map_err(|failure| failed_by(&failure))?;
+    let source = files
+        .open(from)
+        .await
+        .map_err(|failure| failed_by(&failure))?;
     let target = files
         .create(temp, None)
         .await
@@ -133,7 +136,10 @@ async fn copy_all(
 }
 
 async fn digest_of(files: &dyn Files, at: &Place) -> Result<[u8; 32], Failure> {
-    let handle = files.open(at).await.map_err(|failure| failed_by(&failure))?;
+    let handle = files
+        .open(at)
+        .await
+        .map_err(|failure| failed_by(&failure))?;
     let mut hash = Sha256::new();
     let mut offset = 0_u64;
     loop {

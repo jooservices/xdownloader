@@ -152,9 +152,14 @@ async fn ac3_a_move_on_the_same_disk_is_immediate_and_gives_the_new_place() {
     let rig = rig(false);
     let bytes = big(&rig, "a.bin", 4096);
     let began = Instant::now();
-    let got = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap();
+    let got = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap();
     assert!(began.elapsed() < Duration::from_millis(100));
     assert_eq!(got, place("b", "a.bin"));
     assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), bytes);
@@ -165,9 +170,14 @@ async fn ac3_a_move_on_the_same_disk_is_immediate_and_gives_the_new_place() {
 async fn ac3_a_move_to_the_place_it_has_changes_nothing() {
     let rig = rig(false);
     let bytes = big(&rig, "a.bin", 10);
-    let got = move_file(&rig.files, &place("a", "a.bin"), &place("a", "a.bin"), rig.stop())
-        .await
-        .unwrap();
+    let got = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("a", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap();
     assert_eq!(got, place("a", "a.bin"));
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
 }
@@ -177,9 +187,14 @@ async fn ac3_a_taken_name_is_refused_and_both_files_stay() {
     let rig = rig(false);
     let bytes = big(&rig, "a.bin", 10);
     fs::write(rig.path("b", "a.bin"), b"other").unwrap();
-    let failure = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.exists");
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), b"other");
@@ -188,9 +203,14 @@ async fn ac3_a_taken_name_is_refused_and_both_files_stay() {
 #[tokio::test]
 async fn ac3_a_missing_file_is_refused() {
     let rig = rig(false);
-    let failure = move_file(&rig.files, &place("a", "no.bin"), &place("b", "no.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "no.bin"),
+        &place("b", "no.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_ne!(failure.code, "file.move_failed");
     assert!(rig.names("b").is_empty());
 }
@@ -199,9 +219,14 @@ async fn ac3_a_missing_file_is_refused() {
 async fn ac1_another_disk_copies_checks_renames_and_deletes_the_old_one() {
     let rig = rig(true);
     let bytes = big(&rig, "a.bin", 3 * 1024 * 1024 + 17);
-    let got = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap();
+    let got = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap();
     assert_eq!(got, place("b", "a.bin"));
     assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), bytes);
     assert!(rig.names("a").is_empty());
@@ -212,9 +237,14 @@ async fn ac1_another_disk_copies_checks_renames_and_deletes_the_old_one() {
 async fn ac1_an_empty_file_moves_to_another_disk() {
     let rig = rig(true);
     big(&rig, "a.bin", 0);
-    move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap();
+    move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap();
     assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), b"");
 }
 
@@ -223,11 +253,19 @@ async fn ac1_an_interrupted_copy_leaves_the_old_file_whole_and_no_half_file() {
     let mut rig = rig(true);
     let bytes = big(&rig, "a.bin", 4 * 1024 * 1024);
     rig.files.kill_after = Some(1024 * 1024);
-    let failure = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.move_failed");
-    assert_eq!(failure.values.get("reason").map(String::as_str), Some("stopped"));
+    assert_eq!(
+        failure.values.get("reason").map(String::as_str),
+        Some("stopped")
+    );
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert!(rig.names("b").is_empty());
 }
@@ -237,9 +275,14 @@ async fn ac1_a_taken_name_on_another_disk_is_refused_and_nothing_is_copied() {
     let rig = rig(true);
     let bytes = big(&rig, "a.bin", 100);
     fs::write(rig.path("b", "a.bin"), b"other").unwrap();
-    let failure = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.exists");
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert_eq!(rig.names("b"), ["a.bin"]);
@@ -248,9 +291,14 @@ async fn ac1_a_taken_name_on_another_disk_is_refused_and_nothing_is_copied() {
 #[tokio::test]
 async fn ac1_a_missing_source_on_another_disk_is_a_failed_move_without_a_temporary_copy() {
     let rig = rig(true);
-    let failure = move_file(&rig.files, &place("a", "no.bin"), &place("b", "no.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "no.bin"),
+        &place("b", "no.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.move_failed");
     assert!(rig.names("b").is_empty());
 }
@@ -265,7 +313,13 @@ async fn ac1_a_temporary_copy_left_by_a_kill_is_swept_and_a_whole_file_is_not() 
     let removed = sweep_moves(&rig.files.inner);
     assert_eq!(removed, 2);
     assert_eq!(rig.names("b"), ["keep.bin", "sub"]);
-    assert!(Path::new(&rig.path("b", "sub")).read_dir().unwrap().next().is_none());
+    assert!(
+        Path::new(&rig.path("b", "sub"))
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -273,9 +327,14 @@ async fn ac1_a_leftover_temporary_copy_does_not_block_the_next_move() {
     let rig = rig(true);
     let bytes = big(&rig, "a.bin", 100);
     fs::write(rig.path("b", &format!("a.bin{MOVE_SUFFIX}")), b"half").unwrap();
-    move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap();
+    move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap();
     assert_eq!(fs::read(rig.path("b", "a.bin")).unwrap(), bytes);
     assert_eq!(rig.names("b"), ["a.bin"]);
 }
@@ -285,11 +344,19 @@ async fn ac1_a_copy_that_differs_is_refused_and_removed() {
     let mut rig = rig(true);
     let bytes = big(&rig, "a.bin", 1000);
     rig.files.corrupt = true;
-    let failure = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.move_failed");
-    assert_eq!(failure.values.get("reason").map(String::as_str), Some("checksum"));
+    assert_eq!(
+        failure.values.get("reason").map(String::as_str),
+        Some("checksum")
+    );
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert!(rig.names("b").is_empty());
 }
@@ -299,9 +366,14 @@ async fn ac1_an_old_file_that_cannot_go_keeps_its_place_and_the_copy_goes() {
     let mut rig = rig(true);
     let bytes = big(&rig, "a.bin", 1000);
     rig.files.sticky = true;
-    let failure = move_file(&rig.files, &place("a", "a.bin"), &place("b", "a.bin"), rig.stop())
-        .await
-        .unwrap_err();
+    let failure = move_file(
+        &rig.files,
+        &place("a", "a.bin"),
+        &place("b", "a.bin"),
+        rig.stop(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(failure.code, "file.move_failed");
     assert_eq!(fs::read(rig.path("a", "a.bin")).unwrap(), bytes);
     assert!(rig.names("b").is_empty());
