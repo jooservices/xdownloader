@@ -20,6 +20,14 @@ async fn delete(engine: &Engine, id: &str) -> u16 {
     engine.call_with("DELETE", &path, None, &tag).await.0
 }
 
+/// Adds a download that does not start, so its revision stays as it was read.
+async fn add(engine: &Engine, link: &str) -> String {
+    let body = json!({"url": link, "desired_state": "paused"});
+    let (status, item) = engine.call("POST", "/downloads", Some(&body)).await;
+    assert_eq!(status, 201, "{item}");
+    item["id"].as_str().unwrap().to_owned()
+}
+
 async fn engine() -> Engine {
     Engine::start(&Script::new(Plan::file(10))).await
 }
@@ -27,7 +35,7 @@ async fn engine() -> Engine {
 #[tokio::test]
 async fn patch_sets_tags_and_a_note_and_get_and_tags_show_them_ac1() {
     let engine = engine().await;
-    let id = engine.add("fake://host/a.bin").await;
+    let id = add(&engine, "fake://host/a.bin").await;
     let body = json!({"tags": ["b", "a"], "note": "for later"});
     let (status, patched) = change(&engine, &id, &body).await;
     assert_eq!(status, 200, "{patched}");
@@ -50,7 +58,7 @@ async fn patch_sets_tags_and_a_note_and_get_and_tags_show_them_ac1() {
 #[tokio::test]
 async fn the_source_page_is_kept_and_an_empty_one_takes_it_away_ac1() {
     let engine = engine().await;
-    let id = engine.add("fake://host/a.bin").await;
+    let id = add(&engine, "fake://host/a.bin").await;
     let page = json!({"page_url": "https://example.com/post"});
     let (status, patched) = change(&engine, &id, &page).await;
     assert_eq!(status, 200, "{patched}");
@@ -66,7 +74,7 @@ async fn the_source_page_is_kept_and_an_empty_one_takes_it_away_ac1() {
 #[tokio::test]
 async fn a_bad_tag_is_refused_and_nothing_is_stored_ac1() {
     let engine = engine().await;
-    let id = engine.add("fake://host/a.bin").await;
+    let id = add(&engine, "fake://host/a.bin").await;
     let body = json!({"tags": ["ok", " "], "note": "x"});
     let (status, problem) = change(&engine, &id, &body).await;
     assert_eq!(status, 422, "{problem}");
@@ -80,8 +88,8 @@ async fn a_bad_tag_is_refused_and_nothing_is_stored_ac1() {
 #[tokio::test]
 async fn removing_a_download_takes_its_tags_and_note_away_ac2() {
     let engine = engine().await;
-    let id = engine.add("fake://host/a.bin").await;
-    let other = engine.add("fake://host/b.bin").await;
+    let id = add(&engine, "fake://host/a.bin").await;
+    let other = add(&engine, "fake://host/b.bin").await;
     let both = json!({"tags": ["a", "b"], "note": "n"});
     change(&engine, &id, &both).await;
     change(&engine, &other, &json!({"tags": ["a"]})).await;
@@ -97,7 +105,7 @@ async fn removing_a_download_takes_its_tags_and_note_away_ac2() {
 #[tokio::test]
 async fn a_bulk_removal_takes_the_tags_away_too_ac2() {
     let engine = engine().await;
-    let id = engine.add("fake://host/a.bin").await;
+    let id = add(&engine, "fake://host/a.bin").await;
     change(&engine, &id, &json!({"tags": ["a"]})).await;
     let op = json!({"action": "remove", "ids": [id]});
     let (status, started) = engine.call("POST", "/operations", Some(&op)).await;

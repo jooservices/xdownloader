@@ -170,6 +170,33 @@ fn precondition(read: IfMatch, change: &DownloadChange, now: &Snapshot) -> Resul
     }
 }
 
+/// What the core does with a change: its patch, then the wish.
+async fn apply(
+    api: &ApiState,
+    app: &App,
+    id: &str,
+    read: IfMatch,
+    change: &DownloadChange,
+    now: &Snapshot,
+) -> Result<(), Problem> {
+    let patch = change.patch(now)?;
+    if let Some(target) = patch.as_ref().and_then(|patch| patch.target.as_ref()) {
+        app.allow(target).await?;
+    }
+    let patched = patch.is_some();
+    if let Some(patch) = patch {
+        api.downloads
+            .patch(id, patch, read.0)
+            .await
+            .map_err(control)?;
+    }
+    if let Some(wish) = change.desired_state {
+        let read = read.0.filter(|_| !patched);
+        api.downloads.set(id, wish, read).await.map_err(control)?;
+    }
+    Ok(())
+}
+
 /// Changes a download. Plan, extras and target are merged field by field; `null` sets the automatic value.
 #[utoipa::path(
     patch,
@@ -195,22 +222,8 @@ pub(super) async fn change(
     let change: DownloadChange = parse(&body)?;
     let now = api.downloads.get(&id).await.ok_or_else(missing)?;
     precondition(read, &change, &now)?;
-    let patch = change.patch(&now)?;
     let text = change.text()?;
-    if let Some(target) = patch.as_ref().and_then(|patch| patch.target.as_ref()) {
-        app.allow(target).await?;
-    }
-    let patched = patch.is_some();
-    if let Some(patch) = patch {
-        api.downloads
-            .patch(&id, patch, read.0)
-            .await
-            .map_err(control)?;
-    }
-    if let Some(wish) = change.desired_state {
-        let read = read.0.filter(|_| !patched);
-        api.downloads.set(&id, wish, read).await.map_err(control)?;
-    }
+    apply(&api, &app, &id, read, &change, &now).await?;
     if let Some(text) = text {
         save_text(&api.pool, &id, text).await?;
     }
