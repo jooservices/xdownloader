@@ -89,8 +89,12 @@ impl DiskFiles {
     pub fn make_folder(&self, root: &str, folder: &str) -> Result<(), Failure> {
         let real_root = fs::canonicalize(self.root_path(root)?).map_err(io_failure)?;
         // `split_place` checks the parts; the dummy name only makes the whole folder its parent.
-        let probe = Path::new(folder).join("_");
-        let (parts, _) = split_place(&probe.to_string_lossy())?;
+        let probe = if folder.is_empty() {
+            "_".to_owned()
+        } else {
+            format!("{folder}/_")
+        };
+        let (parts, _) = split_place(&probe)?;
         let path = real_root.join(parts);
         fs::create_dir_all(&path).map_err(io_failure)?;
         let real = fs::canonicalize(&path).map_err(io_failure)?;
