@@ -4,7 +4,7 @@ import { HOST_NAME } from "../browsers/index.ts";
 export const PROTOCOL_VERSION = 1;
 
 type FromHost =
-  | { type: "hello"; version: number; engine: string }
+  | { type: "hello"; version: number; engine: string; port?: unknown }
   | { type: "reply"; id: number; status: number; body: unknown }
   | { type: "event"; event: unknown }
   | { type: "fail"; id: number; code: string };
@@ -45,6 +45,13 @@ export interface Bridge {
   engineReady(): boolean;
   /** True when the open host session's hello reported no running engine (empty version). */
   startedEngine(): boolean;
+  /** The origin of the engine reported by the open host session, or undefined when unknown. */
+  engineOrigin(): string | undefined;
+}
+
+function originOf(port: unknown): string | undefined {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return undefined;
+  return `http://127.0.0.1:${String(port)}`;
 }
 
 function problemCode(status: number, body: unknown): string {
@@ -57,6 +64,7 @@ export function createBridge(connect: () => HostPort): Bridge {
   let greeted = false;
   let warm = false;
   let startedOnConnect = false;
+  let origin: string | undefined;
   let nextId = 1;
   const pending = new Map<number, Pending>();
   const listeners: ((event: unknown) => void)[] = [];
@@ -91,6 +99,7 @@ export function createBridge(connect: () => HostPort): Bridge {
     if (message.type === "hello") {
       greeted = true;
       startedOnConnect = message.engine === "";
+      origin = originOf(message.port);
       if (!startedOnConnect) warm = true;
     } else if (message.type === "event") {
       for (const listener of listeners) listener(message.event);
@@ -106,11 +115,13 @@ export function createBridge(connect: () => HostPort): Bridge {
     greeted = false;
     warm = false;
     startedOnConnect = false;
+    origin = undefined;
     fresh.onMessage.addListener(receive);
     fresh.onDisconnect.addListener(() => {
       port = undefined;
       warm = false;
       startedOnConnect = false;
+      origin = undefined;
       failAll(greeted ? "engine.not_started" : "host.missing");
     });
     fresh.postMessage({ type: "hello", version: PROTOCOL_VERSION });
@@ -131,6 +142,7 @@ export function createBridge(connect: () => HostPort): Bridge {
     },
     engineReady: () => warm,
     startedEngine: () => startedOnConnect,
+    engineOrigin: () => origin,
   };
 }
 

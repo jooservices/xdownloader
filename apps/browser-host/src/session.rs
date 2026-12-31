@@ -46,6 +46,7 @@ fn greet(first: Option<Vec<u8>>, engine: &Engine) -> Result<ToBrowser, ToBrowser
         Some(FromBrowser::Hello { version: VERSION }) => Ok(ToBrowser::Hello {
             version: VERSION,
             engine: engine.version(),
+            port: engine.port(),
         }),
         _ => Err(ToBrowser::fail(0, HOST_VERSION)),
     }

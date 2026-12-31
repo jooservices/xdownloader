@@ -39,6 +39,7 @@ export interface LivePort {
 
 export interface LiveDeps {
   call: Caller["call"];
+  engineOrigin(): string | undefined;
   session(): SessionArea | undefined;
   download(link: string): Promise<number>;
   open(url: string): void;
@@ -133,7 +134,7 @@ export function installCaught(deps: LiveDeps): CaughtLive {
       return;
     }
     if (parsed.type === "view") {
-      deps.open(viewAddress(parsed.downloadId));
+      deps.open(viewAddress(parsed.downloadId, deps.engineOrigin()));
       return;
     }
     await handBack(parsed.downloadId);

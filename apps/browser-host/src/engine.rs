@@ -240,6 +240,12 @@ impl Engine {
         read_file(&self.home).map(|f| f.version).unwrap_or_default()
     }
 
+    /// The port in the engine discovery file, if one is known.
+    #[must_use]
+    pub fn port(&self) -> Option<u16> {
+        read_file(&self.home).map(|f| f.port)
+    }
+
     fn spawn(&self) -> Result<Child, Failure> {
         let mut command = Command::new(&self.program);
         command

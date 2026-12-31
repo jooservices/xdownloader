@@ -119,6 +119,23 @@ fn test_ac1_a_stopped_engine_is_started_and_has_the_download() {
 }
 
 #[test]
+fn test_ac1_hello_reports_the_port_from_engine_discovery() {
+    let home = Home(TempDir::new().unwrap());
+    std::fs::write(
+        home.0.path().join("engine.json"),
+        json!({"port": 17485, "version": "0.1.0"}).to_string(),
+    )
+    .unwrap();
+    let mut host = Host::start(home.0.path(), &fake_engine());
+    assert_eq!(
+        host.hello(),
+        json!({"type": "hello", "version": 1, "engine": "0.1.0", "port": 17485})
+    );
+    assert!(host.close().success());
+    std::fs::remove_file(home.0.path().join("engine.json")).unwrap();
+}
+
+#[test]
 fn test_ac1_a_missing_program_fails_with_one_message_and_nothing_else() {
     let home = Home(TempDir::new().unwrap());
     let mut host = Host::start(home.0.path(), &home.0.path().join("no-such-engine"));

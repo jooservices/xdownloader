@@ -38,8 +38,13 @@ pub enum FromBrowser {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToBrowser {
-    /// The answer to `Hello`, with the version of the engine that is known (empty when none).
-    Hello { version: u32, engine: String },
+    /// The answer to `Hello`, with the known engine version and port (empty/absent when unknown).
+    Hello {
+        version: u32,
+        engine: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
+    },
     /// The answer of the engine to a call.
     Reply { id: u64, status: u16, body: Value },
     /// One event of the engine.
@@ -106,8 +111,21 @@ mod tests {
         let hello = ToBrowser::Hello {
             version: 1,
             engine: "0.1.0".into(),
+            port: Some(17485),
         };
-        assert_eq!(serde_json::to_value(hello).unwrap()["engine"], "0.1.0");
+        assert_eq!(
+            serde_json::to_value(hello).unwrap(),
+            json!({"type": "hello", "version": 1, "engine": "0.1.0", "port": 17485})
+        );
+        let hello = ToBrowser::Hello {
+            version: 1,
+            engine: String::new(),
+            port: None,
+        };
+        assert_eq!(
+            serde_json::to_value(hello).unwrap(),
+            json!({"type": "hello", "version": 1, "engine": ""})
+        );
         assert_eq!(
             serde_json::to_value(ToBrowser::fail(3, ENGINE_NOT_STARTED)).unwrap(),
             json!({"type": "fail", "id": 3, "code": "engine.not_started"})
