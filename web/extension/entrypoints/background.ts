@@ -8,6 +8,7 @@ import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type
 import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
 import { headersFor } from "../capture/context.ts";
+import { answerEngineOrigin } from "../capture/relay.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
 
@@ -153,7 +154,8 @@ bridge.listen([], (event) => {
 });
 
 // "Mở để xác minh" asks for the page of a held download to be opened.
-chrome.runtime.onMessage.addListener((message: unknown) => {
+chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+  if (answerEngineOrigin(message, () => bridge.engineOrigin(), respond)) return;
   const row = message as { type?: unknown; downloadId?: unknown };
   if (row.type !== VERIFY_COMMAND || typeof row.downloadId !== "string") return;
   void heldDownload(row.downloadId).then((held) => (held === null ? undefined : verify(held, challengeTools)));
