@@ -31,7 +31,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-describe("buildWeb", () => {
+// Owner rule: no time limit on a test (0 turns the limit off); each case starts a real npm.
+describe("buildWeb", { timeout: 0 }, () => {
   it("AC1: builds dist through the workspace root when dist is missing", () => {
     const dist = layout(BUILD);
     expect(existsSync(dist)).toBe(false);
