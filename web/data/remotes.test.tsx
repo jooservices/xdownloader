@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { JSX } from "react";
-import { addLinks, createCredential, createRemote, deleteRemote, readRemotes, readTree, updateRemote, useEntries, useRemoteBoard, type Remote, type RemoteEntry } from "./remotes.ts";
+import { addLinks, createCredential, createRemote, deleteRemote, readRemotes, readTree, trustHostKey, updateRemote, useEntries, useRemoteBoard, type Remote, type RemoteEntry } from "./remotes.ts";
 import { replyJson, replyProblem } from "./testkit.ts";
 import { store } from "./store.ts";
 
@@ -208,4 +208,24 @@ test("addLinks sends one add operation with every link", async () => {
   expect(sent[0]?.body).toEqual({ action: "add", links });
   handlers["POST /api/v1/operations"] = () => replyProblem(422, "operation.invalid");
   expect(await addLinks(links)).toEqual({ kind: "failed", code: "operation.invalid", values: {} });
+});
+
+test("trustHostKey sends POST /remotes/{id}/host-keys with replace for changed keys and reports failures", async () => {
+  handlers["POST /api/v1/remotes/rm_1/host-keys"] = () => new Response(null, { status: 204 });
+  expect(await trustHostKey("rm_1", { fingerprint: "SHA256:new", replace: true })).toEqual({ kind: "saved" });
+  expect(await trustHostKey("rm_1", { fingerprint: "SHA256:first" })).toEqual({ kind: "saved" });
+  expect(sent).toEqual([
+    { method: "POST", path: "/api/v1/remotes/rm_1/host-keys", query: "", body: { fingerprint: "SHA256:new", replace: true } },
+    { method: "POST", path: "/api/v1/remotes/rm_1/host-keys", query: "", body: { fingerprint: "SHA256:first" } },
+  ]);
+  handlers["POST /api/v1/remotes/rm_1/host-keys"] = () => replyProblem(409, "sftp.host_key", { fingerprint: "SHA256:other", kind: "ed25519", previous: "SHA256:old" });
+  expect(await trustHostKey("rm_1", { fingerprint: "SHA256:new", replace: true })).toEqual({
+    kind: "failed",
+    code: "sftp.host_key",
+    values: { fingerprint: "SHA256:other", kind: "ed25519", previous: "SHA256:old" },
+  });
+  handlers["POST /api/v1/remotes/rm_1/host-keys"] = () => replyProblem(403, "access.denied");
+  expect(await trustHostKey("rm_1", { fingerprint: "SHA256:new", replace: true })).toEqual({ kind: "failed", code: "access.denied" });
+  handlers["POST /api/v1/remotes/rm_1/host-keys"] = () => Promise.reject(new TypeError("down"));
+  expect(await trustHostKey("rm_1", { fingerprint: "SHA256:new", replace: true })).toEqual({ kind: "failed", code: "engine.unreachable" });
 });
