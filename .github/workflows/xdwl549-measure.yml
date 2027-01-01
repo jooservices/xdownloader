@@ -30,6 +30,12 @@ jobs:
       - name: Build the extension
         working-directory: web/extension
         run: node build.mjs chrome
-      - name: Run the ZIP tests
+      - name: Run the whole e2e suite 10 times in CI order
         working-directory: web/extension
-        run: npx playwright test extension.e2e -g "AC1 integration" --repeat-each=10 --reporter=list
+        shell: bash
+        run: |
+          fail=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            npx playwright test --reporter=list || fail=1
+          done
+          exit $fail
