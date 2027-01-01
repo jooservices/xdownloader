@@ -1,5 +1,6 @@
 import { VERIFY_COMMAND } from "./challenge.ts";
-import { RESCAN_COMMAND } from "./rescan.ts";
+import { RESCAN_COMMAND, type Rescanned } from "./rescan.ts";
+import type { ScrollEnd } from "./scroll.ts";
 
 /** Marks a message that the Web page sends to the extension (the same string as web/data/verify.ts). */
 export const PAGE_CHANNEL = "xdownloader-page";
@@ -71,7 +72,7 @@ export function relayVerify(env: RelayEnv): void {
 /** What the content script needs to serve a rescan request of V24. */
 export interface RescanEnv extends Pick<RelayEnv, "page" | "engineOrigin"> {
   /** Asks the background to scroll the tab of the page and scan it again; the new resolution id, or undefined. */
-  rescan(pageUrl: string): Promise<string | undefined>;
+  rescan(pageUrl: string): Promise<Rescanned | undefined>;
 }
 
 /** The page link of a rescan request of the Web page, or null for any other message. */
@@ -81,10 +82,15 @@ export function rescanRequest(data: unknown): string | null {
   return typeof row.pageUrl === "string" ? row.pageUrl : null;
 }
 
-/** The address of V24 that shows another resolution: the same page, with the new id. */
-export function showResolution(current: string, id: string): string {
+/** The query parameter that tells V24 the scroll stopped at its limit (V24 shows the notice once and removes it). */
+export const STOPPED_QUERY = "stopped";
+
+/** The address of V24 that shows another resolution: the same page, with the new id (and the limit notice when it applies). */
+export function showResolution(current: string, id: string, stopped: ScrollEnd = "end"): string {
   const next = new URL(current);
   next.searchParams.set("id", id);
+  if (stopped === "limit") next.searchParams.set(STOPPED_QUERY, "limit");
+  else next.searchParams.delete(STOPPED_QUERY);
   return next.href;
 }
 
@@ -94,8 +100,8 @@ export function showResolution(current: string, id: string): string {
  */
 export function relayRescan(env: RescanEnv): void {
   serveEnginePage(env, rescanRequest, (pageUrl) => {
-    void env.rescan(pageUrl).then((id) => {
-      if (id !== undefined) env.page.location.assign(showResolution(env.page.location.href, id));
+    void env.rescan(pageUrl).then((done) => {
+      if (done !== undefined) env.page.location.assign(showResolution(env.page.location.href, done.id, done.stopped));
     });
   });
 }
