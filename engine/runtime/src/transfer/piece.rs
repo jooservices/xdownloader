@@ -48,15 +48,31 @@ pub(super) fn failure_of(error: SourceError) -> Failure {
     }
 }
 
-/// The next bytes of the answer; `None` when the workers were told to end. An answer that ends
-/// before the range is complete is a broken connection.
-async fn next(stream: &mut ByteStream, stop: &mut Stop) -> Result<Option<Bytes>, Failure> {
+/// What the answer gave, or why it gave nothing yet.
+enum Next {
+    /// The next bytes.
+    Data(Bytes),
+    /// The workers were told to end.
+    Stopped,
+    /// Bytes are on the disk that no mark holds, the mark is due, and nothing comes.
+    Idle,
+}
+
+/// The next bytes of the answer. An answer that ends before the range is complete is a broken
+/// connection. When bytes wait for a mark, the wait for the answer ends at the time the mark is
+/// due: the mark holds what is on the disk even when the data stops.
+async fn next(
+    stream: &mut ByteStream,
+    stop: &mut Stop,
+    cadence: &Cadence,
+) -> Result<Next, Failure> {
     tokio::select! {
         data = stream.next() => match data {
-            Some(chunk) => chunk.map(Some).map_err(failure_of),
+            Some(chunk) => chunk.map(Next::Data).map_err(failure_of),
             None => Err(Failure::new("source.interrupted")),
         },
-        () = stop.wait() => Ok(None),
+        () = stop.wait() => Ok(Next::Stopped),
+        () = cadence.overdue() => Ok(Next::Idle),
     }
 }
 
@@ -77,6 +93,14 @@ impl Cadence {
             since: Instant::now(),
             bytes: 0,
         }
+    }
+
+    /// Returns when bytes wait for a mark and the time of the mark has come; never when none wait.
+    async fn overdue(&self) {
+        if self.bytes == 0 {
+            return std::future::pending().await;
+        }
+        tokio::time::sleep_until(self.since + SAVE_EVERY).await;
     }
 
     /// Notes `bytes` more; `true` when the mark is due, and then the count starts again.
@@ -152,8 +176,14 @@ impl Job<'_> {
         let mut stream = opened.stream;
         let mut at = range.start;
         while at < range.end {
-            let Some(data) = next(&mut stream, stop).await? else {
-                return Ok(Ended::Stopped);
+            let data = match next(&mut stream, stop, &tally.cadence).await? {
+                Next::Data(data) => data,
+                Next::Stopped => return Ok(Ended::Stopped),
+                Next::Idle => {
+                    self.report.signal(Signal::Checkpoint).await;
+                    tally.cadence = Cadence::new();
+                    continue;
+                }
             };
             let room = usize::try_from(range.end - at).unwrap_or(usize::MAX);
             let data = data.slice(..data.len().min(room));
@@ -188,6 +218,16 @@ impl Job<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use xd_core::control::{Desired, Event, Events, New, Snapshot};
+    use xd_core::files::FileHandle;
+    use xd_core::lane::{Endpoint, LaneError, Stream as LaneStream};
+    use xd_core::resume::Mark;
+    use xd_core::source::{Opened, Probe};
+    use xd_core::supervisor::{Keep, Supervisor, Work};
+    use xd_core::writer::Writer;
 
     #[test]
     fn every_source_error_has_its_code() {
@@ -218,6 +258,200 @@ mod tests {
         assert!(!due(Duration::from_millis(1999), PIECE - 1));
         assert!(due(SAVE_EVERY, 0));
         assert!(due(Duration::ZERO, PIECE));
+    }
+
+    fn silent() -> ByteStream {
+        Box::pin(futures_util::stream::pending())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_after_bytes_ends_the_wait_when_the_mark_is_due() {
+        let mut cadence = Cadence::new();
+        cadence.note(10);
+        let started = Instant::now();
+        let mut stream = silent();
+        let (_tell, heard) = tokio::sync::watch::channel(false);
+        let waited = next(&mut stream, &mut Stop(heard), &cadence).await;
+        assert!(matches!(waited, Ok(Next::Idle)));
+        assert_eq!(started.elapsed(), SAVE_EVERY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_without_bytes_waits_for_the_stop() {
+        let (tell, heard) = tokio::sync::watch::channel(false);
+        let cadence = Cadence::new();
+        let mut stream = silent();
+        let waiting = tokio::spawn(async move {
+            let waited = next(&mut stream, &mut Stop(heard), &cadence).await;
+            matches!(waited, Ok(Next::Stopped))
+        });
+        tokio::time::advance(SAVE_EVERY * 10).await;
+        assert!(!waiting.is_finished());
+        tell.send(true).unwrap();
+        assert!(waiting.await.unwrap());
+    }
+
+    /// A file that keeps what is written and is always in order.
+    struct Sink;
+
+    #[async_trait]
+    impl FileHandle for Sink {
+        async fn write_at(&self, _: u64, _: Bytes) -> Result<(), Failure> {
+            Ok(())
+        }
+        async fn read_at(&self, _: u64, _: u32) -> Result<Bytes, Failure> {
+            Ok(Bytes::new())
+        }
+        async fn sync(&self) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    struct NoWay;
+
+    #[async_trait]
+    impl Lane for NoWay {
+        fn id(&self) -> &str {
+            "none"
+        }
+        async fn lookup(&self, _: &str) -> Result<Option<Vec<std::net::IpAddr>>, LaneError> {
+            Ok(None)
+        }
+        async fn connect(&self, _: &Endpoint) -> Result<Box<dyn LaneStream>, LaneError> {
+            Err(LaneError::Unreachable)
+        }
+    }
+
+    /// An answer that gives ten bytes and then nothing, and never ends.
+    struct Stalls;
+
+    #[async_trait]
+    impl RangedSource for Stalls {
+        async fn open(
+            &self,
+            _: &Request,
+            _: &Item,
+            range: Range<u64>,
+            _: &dyn Lane,
+        ) -> Result<Opened, SourceError> {
+            let first = futures_util::stream::iter([Ok(Bytes::from_static(b"0123456789"))]);
+            Ok(Opened {
+                stream: Box::pin(first.chain(futures_util::stream::pending())),
+                start: range.start,
+                size: None,
+                validator: None,
+            })
+        }
+    }
+
+    /// Runs one load over the answer that stalls and lets the supervisor count the marks.
+    struct Loads {
+        marks: Arc<std::sync::atomic::AtomicUsize>,
+        marked: Arc<tokio::sync::Notify>,
+        told_stop: Arc<tokio::sync::Notify>,
+        ended: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Work for Loads {
+        async fn probe(&self, _: &Snapshot) -> Result<Probe, Failure> {
+            Ok(Probe {
+                items: vec![],
+                resumable: true,
+            })
+        }
+        async fn load(&self, _: &Snapshot, _: Probe, _: Option<Mark>, _: Stop, report: Report) {
+            let item = Item {
+                name: "a.bin".into(),
+                size: Some(100),
+                validator: None,
+                modified: None,
+                content_type: None,
+                digests: vec![],
+                mirrors: vec![],
+            };
+            let live = Mutex::new(Live {
+                writer: Writer::new(Box::new(Sink), 0, vec![]),
+                size: 100,
+                validator: None,
+                modified: None,
+            });
+            let request = Request::default();
+            let hub = ProgressHub::new();
+            let job = Job {
+                id: "dl_1",
+                source: &Stalls,
+                lane: &NoWay,
+                request: &request,
+                item: &item,
+                live: &live,
+                report: &report,
+                hub: &hub,
+            };
+            let piece = SavedPiece {
+                start: 0,
+                end: 100,
+                done: 0,
+            };
+            let (tell, heard) = tokio::sync::watch::channel(false);
+            let stop = Stop(heard);
+            let told = self.told_stop.clone();
+            tokio::spawn(async move {
+                told.notified().await;
+                tell.send(true).unwrap();
+            });
+            let mut stop = stop;
+            assert_eq!(job.run(&[piece], &mut stop).await, Ok(Ended::Stopped));
+            self.ended.notify_one();
+        }
+        async fn progress(&self, _: &Snapshot) -> Option<(u64, Mark)> {
+            self.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.marked.notify_one();
+            None
+        }
+        async fn publish(&self, _: &Snapshot) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    struct Nowhere;
+
+    #[async_trait]
+    impl Keep for Nowhere {
+        async fn save(&self, _: &Snapshot, _: Option<&Mark>, _: &[Event]) -> Result<(), Failure> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_that_stop_coming_are_marked_when_the_mark_is_due() {
+        let work = Loads {
+            marks: Arc::default(),
+            marked: Arc::default(),
+            told_stop: Arc::default(),
+            ended: Arc::default(),
+        };
+        let (marks, marked) = (work.marks.clone(), work.marked.clone());
+        let (told_stop, ended) = (work.told_stop.clone(), work.ended.clone());
+        let events = Events(tokio::sync::broadcast::channel(16).0);
+        let supervisor = Supervisor::new(Arc::new(Nowhere), Arc::new(work), events);
+        let new = New {
+            desired: Desired::Running,
+            owner: "local".into(),
+            by: "user".into(),
+            ..New::default()
+        };
+        supervisor.add(new).await.unwrap();
+        let started = Instant::now();
+        // Ten bytes came and nothing else comes: the mark is asked for without more data.
+        marked.notified().await;
+        assert_eq!(marks.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= SAVE_EVERY);
+        // The cadence starts again: the next mark needs bytes that wait, and none came.
+        tokio::time::advance(SAVE_EVERY * 10).await;
+        assert_eq!(marks.load(std::sync::atomic::Ordering::SeqCst), 1);
+        told_stop.notify_one();
+        ended.notified().await;
     }
 
     #[tokio::test(start_paused = true)]

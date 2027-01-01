@@ -94,3 +94,34 @@ async fn a_killed_engine_goes_on_from_its_mark() {
         1
     );
 }
+
+#[tokio::test]
+async fn the_bytes_that_came_before_the_data_stopped_are_marked() {
+    const HELD: u64 = 40_000_000;
+    let mut world = World::new().await;
+    let valve = Valve::start(&world.server, HELD).await;
+    world.start_engine().await;
+    let run = world.xdl(&["add", &format!("{}{PATH}", valve.url)]).await;
+    assert_eq!(run.code, 0, "{}", run.err);
+    let id = World::id_of(&run);
+    valve.closed().await;
+    // Less than 64 MiB came and less than two seconds went by while it came, and then nothing
+    // comes: the mark still has to hold what is on the disk.
+    // The valve counts the head of the answer too, so the body is a little less than HELD.
+    world.wait_done_at_least(&id, HELD - 1_000).await;
+    let marked = world.item(&id).await["done"].as_u64().unwrap();
+    world.kill_engine().await;
+    valve.open();
+    world.start_engine().await;
+    world.wait_for(&id, "completed").await;
+    assert_eq!(world.saved(), world.sha256);
+    let asked = world.requested();
+    assert_eq!(coverage(&asked).0, SIZE);
+    // The part that was loading is asked again from the mark, and nothing before it.
+    assert!(asked.iter().any(|r| r.start == marked), "{asked:?}");
+    assert_eq!(
+        asked.iter().filter(|r| r.start == 0 && r.end > 1).count(),
+        1,
+        "{asked:?}"
+    );
+}
