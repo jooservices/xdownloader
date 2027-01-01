@@ -1,0 +1,545 @@
+//! Integration coverage for the live ranged worker pool.
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_core::Stream;
+use std::{
+    future::Future,
+    ops::Range,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
+use xd_core::{
+    control::{Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target},
+    files::FileHandle,
+    lane::{Endpoint, Lane, LaneError, Stream as Connection},
+    planner::RacePolicy,
+    resume::{Mark, SavedPiece},
+    source::{
+        ByteStream, Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError, Transfer,
+    },
+    supervisor::{Keep, Report, Supervisor, Work},
+    transition::Signal,
+    worker::{ConnectionPool, PoolConfig, PoolEnd, PoolJob},
+    writer::Writer,
+};
+
+const SIZE: u64 = 8 * 1024 * 1024;
+const RANGE_SIZE: u64 = 64 * 1024;
+const PIECE_COUNT: u64 = 8;
+
+#[derive(Default)]
+struct ProbeLane;
+
+#[async_trait]
+impl Lane for ProbeLane {
+    fn id(&self) -> &str {
+        "test"
+    }
+    async fn lookup(&self, _: &str) -> Result<Option<Vec<std::net::IpAddr>>, LaneError> {
+        Ok(None)
+    }
+    async fn connect(&self, _: &Endpoint) -> Result<Box<dyn Connection>, LaneError> {
+        Err(LaneError::Refused)
+    }
+}
+
+struct StateOfServer {
+    active: AtomicUsize,
+    sent: AtomicU64,
+    requested: Mutex<Vec<Range<u64>>>,
+    resumed: std::sync::atomic::AtomicBool,
+    resume: Arc<Notify>,
+}
+
+impl Default for StateOfServer {
+    fn default() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            sent: AtomicU64::new(0),
+            requested: Mutex::default(),
+            resumed: std::sync::atomic::AtomicBool::new(false),
+            resume: Arc::new(Notify::new()),
+        }
+    }
+}
+
+struct SlowStream {
+    at: u64,
+    end: u64,
+    state: Arc<StateOfServer>,
+    delay: Pin<Box<tokio::time::Sleep>>,
+    resume: Pin<Box<dyn Future<Output = ()> + Send>>,
+    closed: bool,
+}
+
+impl SlowStream {
+    fn finish(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.state.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Stream for SlowStream {
+    type Item = Result<Bytes, SourceError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.at >= self.end {
+            self.finish();
+            return Poll::Ready(None);
+        }
+        if self.delay.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        let max_count = (self.end - self.at).min(RANGE_SIZE);
+        let mut count = self.state.reserve(max_count);
+        if count == 0 {
+            if self.resume.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            count = self.state.reserve(max_count);
+        }
+        self.at += count;
+        self.delay = Box::pin(tokio::time::sleep(Duration::from_millis(10)));
+        Poll::Ready(Some(Ok(Bytes::from(vec![7; count as usize]))))
+    }
+}
+
+impl StateOfServer {
+    fn reserve(&self, max_count: u64) -> u64 {
+        loop {
+            if self.resumed.load(Ordering::SeqCst) {
+                self.sent.fetch_add(max_count, Ordering::SeqCst);
+                return max_count;
+            }
+            let sent = self.sent.load(Ordering::SeqCst);
+            if sent >= SIZE / 2 {
+                return 0;
+            }
+            let count = max_count.min(SIZE / 2 - sent);
+            if self
+                .sent
+                .compare_exchange(sent, sent + count, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return count;
+            }
+        }
+    }
+}
+
+impl Drop for SlowStream {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+struct RangeServer(Arc<StateOfServer>);
+
+fn pool_probe() -> Probe {
+    Probe {
+        items: vec![item()],
+        resumable: true,
+    }
+}
+
+#[async_trait]
+impl Source for RangeServer {
+    fn id(&self) -> &str {
+        "test"
+    }
+    fn fit(&self, _: &Request) -> Fit {
+        Fit::Exact
+    }
+    async fn probe(&self, _: &Request, _: &dyn Lane) -> Result<Probe, SourceError> {
+        Ok(pool_probe())
+    }
+    fn transfer(&self) -> Transfer<'_> {
+        Transfer::Ranged(self)
+    }
+}
+
+#[async_trait]
+impl RangedSource for RangeServer {
+    async fn open(
+        &self,
+        _: &Request,
+        _: &Item,
+        range: Range<u64>,
+        _: &dyn Lane,
+    ) -> Result<Opened, SourceError> {
+        self.0.requested.lock().unwrap().push(range.clone());
+        self.0.active.fetch_add(1, Ordering::SeqCst);
+        let stream: ByteStream = Box::pin(SlowStream {
+            at: range.start,
+            end: range.end,
+            state: self.0.clone(),
+            delay: Box::pin(tokio::time::sleep(Duration::from_millis(10))),
+            resume: Box::pin(self.0.resume.clone().notified_owned()),
+            closed: false,
+        });
+        Ok(Opened {
+            stream,
+            start: range.start,
+            size: Some(SIZE),
+            validator: None,
+        })
+    }
+}
+
+fn item() -> Item {
+    Item {
+        name: "file.bin".into(),
+        size: Some(SIZE),
+        validator: None,
+        modified: None,
+        content_type: None,
+        digests: vec![],
+        mirrors: vec![],
+    }
+}
+
+#[derive(Clone)]
+struct MemoryFile {
+    data: Arc<Mutex<Vec<u8>>>,
+    coverage: Arc<Mutex<Vec<bool>>>,
+    written: Arc<AtomicU64>,
+}
+
+impl MemoryFile {
+    fn new() -> Self {
+        Self {
+            data: Arc::new(Mutex::new(vec![0; SIZE as usize])),
+            coverage: Arc::new(Mutex::new(vec![false; SIZE as usize])),
+            written: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+#[async_trait]
+impl FileHandle for MemoryFile {
+    async fn write_at(&self, offset: u64, data: Bytes) -> Result<(), Failure> {
+        let start = usize::try_from(offset).map_err(|_| Failure::new("disk.io"))?;
+        let end = start
+            .checked_add(data.len())
+            .ok_or_else(|| Failure::new("disk.io"))?;
+        let mut file = self.data.lock().unwrap();
+        file.get_mut(start..end)
+            .ok_or_else(|| Failure::new("disk.io"))?
+            .copy_from_slice(&data);
+        let mut coverage = self.coverage.lock().unwrap();
+        let mut new_bytes = 0_u64;
+        for seen in &mut coverage[start..end] {
+            if !*seen {
+                *seen = true;
+                new_bytes += 1;
+            }
+        }
+        self.written.fetch_add(new_bytes, Ordering::SeqCst);
+        Ok(())
+    }
+    async fn read_at(&self, offset: u64, len: u32) -> Result<Bytes, Failure> {
+        let start = usize::try_from(offset).map_err(|_| Failure::new("disk.io"))?;
+        let end = start
+            .checked_add(len as usize)
+            .ok_or_else(|| Failure::new("disk.io"))?;
+        let file = self.data.lock().unwrap();
+        Ok(Bytes::copy_from_slice(
+            file.get(start..end)
+                .ok_or_else(|| Failure::new("disk.io"))?,
+        ))
+    }
+    async fn sync(&self) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+struct PoolWork {
+    source: Arc<RangeServer>,
+    writer: Mutex<Option<Arc<AsyncMutex<Writer>>>>,
+    file: Mutex<Option<MemoryFile>>,
+}
+
+#[async_trait]
+impl Work for PoolWork {
+    async fn probe(&self, _: &Snapshot) -> Result<Probe, Failure> {
+        Ok(Probe {
+            items: vec![item()],
+            resumable: true,
+        })
+    }
+    async fn load(
+        &self,
+        download: &Snapshot,
+        _: Probe,
+        _: Option<Mark>,
+        stop: Stop,
+        report: Report,
+    ) {
+        let file = MemoryFile::new();
+        *self.file.lock().unwrap() = Some(file.clone());
+        let pieces = (0..PIECE_COUNT)
+            .map(|index| SavedPiece {
+                start: index * SIZE / PIECE_COUNT,
+                end: (index + 1) * SIZE / PIECE_COUNT,
+                done: 0,
+            })
+            .collect::<Vec<_>>();
+        let writer = Arc::new(AsyncMutex::new(Writer::new(
+            Box::new(file),
+            report.attempt(),
+            pieces.clone(),
+        )));
+        *self.writer.lock().unwrap() = Some(writer.clone());
+        let result = ConnectionPool::new(PoolConfig {
+            default_connections: 8,
+            min_split: RANGE_SIZE,
+            range_request_size: RANGE_SIZE,
+            race_policy: RacePolicy {
+                minimum_time_remaining: Duration::from_secs(u64::MAX),
+                free_time_factor: u64::MAX,
+            },
+        })
+        .run(
+            PoolJob {
+                source: self.source.clone(),
+                request: download.request.clone(),
+                item: item(),
+                lane: Arc::new(ProbeLane),
+                writer,
+                pieces,
+                resumable: true,
+                progress: None,
+            },
+            &report,
+            stop,
+        )
+        .await;
+        report.signal(Signal::Checkpoint).await;
+        report
+            .signal(match result {
+                Ok(result) if result.end == PoolEnd::Complete => Signal::Finished,
+                Ok(_) => Signal::Drained,
+                Err(error) => Signal::Failed(source_failure(error)),
+            })
+            .await;
+    }
+    async fn progress(&self, _: &Snapshot) -> Option<(u64, Mark)> {
+        let file = self.file.lock().unwrap().clone()?;
+        let done = file.written.load(Ordering::SeqCst).min(SIZE);
+        let pieces = vec![SavedPiece {
+            start: 0,
+            end: SIZE,
+            done,
+        }];
+        let writer = self.writer.lock().unwrap().clone()?;
+        writer.lock().await.checkpoint().await.ok()?;
+        Some((
+            done,
+            Mark {
+                version: 1,
+                validator: None,
+                size: Some(SIZE),
+                modified: None,
+                pieces,
+            },
+        ))
+    }
+    async fn publish(&self, _: &Snapshot) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+fn source_failure(error: SourceError) -> Failure {
+    match error {
+        SourceError::Permanent(failure) => failure,
+        _ => Failure::new("source.interrupted"),
+    }
+}
+
+struct MemoryKeep;
+
+#[async_trait]
+impl Keep for MemoryKeep {
+    async fn save(&self, _: &Snapshot, _: Option<&Mark>, _: &[Event]) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+struct ProgressKeep(Arc<AtomicU64>);
+
+#[async_trait]
+impl Keep for ProgressKeep {
+    async fn save(
+        &self,
+        download: &Snapshot,
+        _: Option<&Mark>,
+        _: &[Event],
+    ) -> Result<(), Failure> {
+        self.0.store(download.done, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn snapshot(connections: Option<u16>) -> Snapshot {
+    Snapshot {
+        id: "dl_test".into(),
+        name: "file.bin".into(),
+        target: Target::default(),
+        request: Request {
+            link: "test://file".into(),
+            ..Request::default()
+        },
+        desired: Desired::Running,
+        state: State::Queued,
+        hold: None,
+        paused_by: None,
+        done: 0,
+        size: None,
+        owner: "local".into(),
+        by: "user".into(),
+        group: None,
+        plan: Plan {
+            connections,
+            ..Plan::default()
+        },
+        failure: None,
+        added_at: 0,
+        revision: 1,
+    }
+}
+
+#[tokio::test]
+async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_ranges() {
+    let state = Arc::new(StateOfServer::default());
+    let source = Arc::new(RangeServer(state.clone()));
+    let marked = Arc::new(AtomicU64::new(0));
+    let work = Arc::new(PoolWork {
+        source: source.clone(),
+        writer: Mutex::default(),
+        file: Mutex::default(),
+    });
+    let supervisor = Supervisor::new(
+        Arc::new(ProgressKeep(marked.clone())),
+        work,
+        Events(broadcast::channel(16).0),
+    );
+    supervisor.adopt(snapshot(None), None).await;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.active.load(Ordering::SeqCst) != 8 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("eight worker requests should open");
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.sent.load(Ordering::SeqCst) < SIZE / 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the transfer should reach 50 percent");
+    assert_eq!(
+        state.sent.load(Ordering::SeqCst),
+        SIZE / 2,
+        "the server gate keeps the transfer at 50 percent until resize"
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while marked.load(Ordering::SeqCst) < SIZE / 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the pool marks received bytes after the server stops sending");
+    supervisor.resize("dl_test", Some(4)).await.unwrap();
+    state.resumed.store(true, Ordering::SeqCst);
+    state.resume.notify_waiters();
+
+    let four_open = tokio::time::timeout(Duration::from_secs(2), async {
+        while state.active.load(Ordering::SeqCst) != 4 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .is_ok();
+    let requested = state.requested.lock().unwrap().len();
+    let supervisor_state = supervisor.state("dl_test").await;
+    assert!(
+        four_open,
+        "four connections should remain open within two seconds; active={}, requested={}, state={:?}",
+        state.active.load(Ordering::SeqCst),
+        requested,
+        supervisor_state,
+    );
+    assert_eq!(state.active.load(Ordering::SeqCst), 4);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while supervisor.state("dl_test").await != Some(State::Completed) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("download should finish");
+
+    let requests = state.requested.lock().unwrap().clone();
+    let requested_bytes: u64 = requests.iter().map(|range| range.end - range.start).sum();
+    assert_eq!(
+        requested_bytes, SIZE,
+        "no requested byte may be lost or requested twice: {requests:?}"
+    );
+    for (index, left) in requests.iter().enumerate() {
+        for right in requests.iter().skip(index + 1) {
+            assert!(
+                left.end <= right.start || right.end <= left.start,
+                "overlap: {left:?} and {right:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ac1_pool_grows_from_four_to_eight_open_connections() {
+    let state = Arc::new(StateOfServer::default());
+    let source = Arc::new(RangeServer(state.clone()));
+    let work = Arc::new(PoolWork {
+        source,
+        writer: Mutex::default(),
+        file: Mutex::default(),
+    });
+    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
+    supervisor.adopt(snapshot(Some(4)), None).await;
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.active.load(Ordering::SeqCst) != 4 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("four worker requests should open");
+    supervisor.resize("dl_test", Some(8)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while state.active.load(Ordering::SeqCst) != 8 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the pool should grow to eight requests");
+    state.resumed.store(true, Ordering::SeqCst);
+    state.resume.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while supervisor.state("dl_test").await != Some(State::Completed) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("download should finish after growing");
+}

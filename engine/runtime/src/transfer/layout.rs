@@ -4,8 +4,8 @@ use xd_core::control::Failure;
 use xd_core::resume::{Mark, SavedPiece};
 use xd_core::source::Item;
 
-/// The longest part that one request asks for, and the number of bytes after which the mark is saved.
-/// Until the planner of XDWL-133 exists, one worker loads the parts one after the other.
+/// The longest part a resume mark tracks before the planner can subdivide it, and the number of
+/// bytes after which the mark is saved.
 pub(super) const PIECE: u64 = 64 * 1024 * 1024;
 
 /// The parts of the file, in the order they are loaded.

@@ -7,6 +7,7 @@ use crate::{
     resume::Mark,
     source::{Probe, Request, is_secret_header, merge_headers, same_headers},
     transition::{Effect, Goal, Next, Signal, next},
+    worker::{MAX_CONNECTIONS_PER_FILE, MIN_CONNECTIONS_PER_FILE},
 };
 use async_trait::async_trait;
 use std::{
@@ -72,14 +73,26 @@ pub struct Report {
     inner: Arc<Inner>,
     id: String,
     attempt: u32,
+    connection_updates: watch::Receiver<Option<u16>>,
 }
 impl Report {
+    /// The attempt number of this download's current run.
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
     /// Sends a signal of this attempt.
     pub async fn signal(&self, signal: Signal) {
         self.inner
             .clone()
             .signal(self.id.clone(), self.attempt, signal, None)
             .await;
+    }
+
+    /// Watches the requested number of connections for this download. `None` is automatic; the
+    /// worker pool reads the latest value when it starts and receives changes while it runs.
+    pub fn connection_updates(&self) -> watch::Receiver<Option<u16>> {
+        self.connection_updates.clone()
     }
 }
 
@@ -90,6 +103,7 @@ struct Entry {
     attempt: u32,
     probe: Probe,
     stop: watch::Sender<bool>,
+    connection_updates: watch::Sender<Option<u16>>,
 }
 
 struct Inner {
@@ -185,6 +199,42 @@ impl Supervisor {
             .clone()
             .signal(id.to_owned(), attempt, signal, None)
             .await;
+    }
+
+    /// Changes the requested connection count for a download. Running work receives the change
+    /// through [`Report::connection_updates`]; queued or paused work uses it on its next attempt.
+    /// `None` restores automatic selection.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown id; `Denied` with `core.connections` outside 1 to 32; `Denied`
+    /// with the store's failure code when the change cannot be saved.
+    pub async fn resize(&self, id: &str, connections: Option<u16>) -> Result<(), ControlError> {
+        let entry = self.inner.entry(id).ok_or(ControlError::NotFound)?;
+        if !valid_connections(connections) {
+            return Err(ControlError::Denied {
+                code: "core.connections".into(),
+            });
+        }
+        let mut entry = entry.lock().await;
+        if entry.snapshot.plan.connections == connections {
+            return Ok(());
+        }
+        let mut changed = entry.snapshot.clone();
+        changed.plan.connections = connections;
+        changed.revision += 1;
+        let told = Event::Changed {
+            id: changed.id.clone(),
+            revision: changed.revision,
+        };
+        self.inner
+            .keep
+            .save(&changed, entry.mark.as_ref(), std::slice::from_ref(&told))
+            .await
+            .map_err(|failure| ControlError::Denied { code: failure.code })?;
+        entry.snapshot = changed;
+        entry.connection_updates.send_replace(connections);
+        let _ = self.inner.events.0.send(told);
+        Ok(())
     }
 
     /// Makes a download urgent: the others of its queue that run or wait are paused and get
@@ -369,6 +419,7 @@ impl Entry {
             (State::Running, Desired::Running) => State::Queued,
             (state, _) => state,
         };
+        let connection_updates = watch::channel(snapshot.plan.connections).0;
         Self {
             snapshot,
             goal: None,
@@ -376,8 +427,14 @@ impl Entry {
             attempt: 0,
             probe: empty_probe(),
             stop: watch::channel(false).0,
+            connection_updates,
         }
     }
+}
+
+fn valid_connections(connections: Option<u16>) -> bool {
+    connections
+        .is_none_or(|count| (MIN_CONNECTIONS_PER_FILE..=MAX_CONNECTIONS_PER_FILE).contains(&count))
 }
 
 fn headers_allowed(state: State) -> Result<(), ControlError> {
@@ -661,6 +718,7 @@ impl Inner {
             inner: self.clone(),
             id: e.snapshot.id.clone(),
             attempt: e.attempt,
+            connection_updates: e.connection_updates.subscribe(),
         }
     }
 

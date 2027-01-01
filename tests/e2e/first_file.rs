@@ -30,7 +30,9 @@ async fn pause_and_resume_request_only_missing_bytes() {
     let mut world = World::new().await;
     let valve = Valve::start(&world.server, 100_000_000).await;
     world.start_engine().await;
-    let run = world.xdl(&["add", &format!("{}{PATH}", valve.url)]).await;
+    let run = world
+        .xdl(&["add", &format!("{}{PATH}", valve.url), "--connections", "1"])
+        .await;
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;
@@ -73,7 +75,9 @@ async fn a_killed_engine_goes_on_from_its_mark() {
     let mut world = World::new().await;
     let valve = Valve::start(&world.server, 100_000_000).await;
     world.start_engine().await;
-    let run = world.xdl(&["add", &format!("{}{PATH}", valve.url)]).await;
+    let run = world
+        .xdl(&["add", &format!("{}{PATH}", valve.url), "--connections", "1"])
+        .await;
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;
@@ -101,7 +105,9 @@ async fn the_bytes_that_came_before_the_data_stopped_are_marked() {
     let mut world = World::new().await;
     let valve = Valve::start(&world.server, HELD).await;
     world.start_engine().await;
-    let run = world.xdl(&["add", &format!("{}{PATH}", valve.url)]).await;
+    let run = world
+        .xdl(&["add", &format!("{}{PATH}", valve.url), "--connections", "1"])
+        .await;
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;

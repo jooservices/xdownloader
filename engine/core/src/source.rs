@@ -147,6 +147,7 @@ pub enum Fit {
 }
 
 /// One file behind a link.
+#[derive(Clone)]
 pub struct Item {
     /// Suggested name, not yet cleaned.
     pub name: String,

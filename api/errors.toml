@@ -132,6 +132,9 @@ status = 422
 values = ["line"]
 actions = ["close"]
 
+["core.connections"]
+actions = ["close"]
+
 ["core.check_joint"]
 actions = ["report"]
 

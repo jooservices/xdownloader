@@ -154,12 +154,12 @@ async fn probe_names_the_file_download_when_nothing_else_is_known() {
 }
 
 #[tokio::test]
-async fn probe_of_a_server_that_ignores_ranges_reads_the_whole_size() {
+async fn ac2_probe_of_a_server_that_ignores_ranges_reads_the_whole_size_and_disables_resume() {
     let server = FakeServer::start(1).await;
     server.file("/a", 50);
     server.script("/a", vec![Act::IgnoreRange]);
     let probe = probe_of(&server, "/a").await.unwrap();
-    assert!(probe.resumable);
+    assert!(!probe.resumable);
     assert_eq!(only_item(probe).size, Some(50));
 }
 

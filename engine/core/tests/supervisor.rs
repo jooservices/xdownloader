@@ -212,6 +212,7 @@ struct Lab {
     published: Mutex<Vec<String>>,
     publish_fails: AtomicBool,
     progress: Mutex<Option<(u64, Mark)>>,
+    connection_updates: Mutex<Option<tokio::sync::watch::Receiver<Option<u16>>>>,
 }
 
 impl Lab {
@@ -227,6 +228,7 @@ impl Lab {
             published: Mutex::new(vec![]),
             publish_fails: AtomicBool::new(false),
             progress: Mutex::new(None),
+            connection_updates: Mutex::new(None),
         }
     }
 
@@ -290,6 +292,7 @@ impl Work for Lab {
         stop: Stop,
         report: Report,
     ) {
+        *self.connection_updates.lock().unwrap() = Some(report.connection_updates());
         self.loaded.add_permits(1);
         let link = download.request.link.as_str();
         if let Some(source) = self.sources.get(link) {
@@ -520,6 +523,119 @@ async fn a_signal_of_an_older_attempt_is_dropped() {
     assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
     rig.supervisor.signal("dl_a", 1, Signal::Finished).await;
     assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Completed));
+}
+
+/// AC1: reducing the requested count updates the running worker pool without ending the download.
+#[tokio::test]
+async fn ac1_resize_changes_the_running_download_and_keeps_the_other_workers_running() {
+    let rig = rig();
+    let mut initial = download("dl_a", State::Queued, "two-workers");
+    initial.plan.connections = Some(8);
+    rig.supervisor.adopt(initial, None).await;
+    rig.runs(1).await;
+    let mut updates = rig.lab.connection_updates.lock().unwrap().clone().unwrap();
+
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_a")
+            .await
+            .unwrap()
+            .plan
+            .connections,
+        Some(8)
+    );
+    rig.supervisor.resize("dl_a", Some(4)).await.unwrap();
+
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_a")
+            .await
+            .unwrap()
+            .plan
+            .connections,
+        Some(4)
+    );
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), Some(4));
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
+}
+
+/// AC1: counts outside the accepted range are denied with the stable core.connections code.
+#[tokio::test]
+async fn ac1_resize_outside_one_to_thirty_two_is_denied_with_core_connections() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+
+    for connections in [Some(0), Some(33)] {
+        assert_eq!(
+            rig.supervisor.resize("dl_a", connections).await,
+            Err(ControlError::Denied {
+                code: "core.connections".into()
+            })
+        );
+    }
+
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_a")
+            .await
+            .unwrap()
+            .plan
+            .connections,
+        None
+    );
+}
+
+#[tokio::test]
+async fn resize_can_restore_automatic_selection() {
+    let rig = rig();
+    let mut initial = download("dl_a", State::Queued, "two-workers");
+    initial.plan.connections = Some(4);
+    rig.supervisor.adopt(initial, None).await;
+    rig.runs(1).await;
+    let mut updates = rig.lab.connection_updates.lock().unwrap().clone().unwrap();
+
+    rig.supervisor.resize("dl_a", None).await.unwrap();
+
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), None);
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_a")
+            .await
+            .unwrap()
+            .plan
+            .connections,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_refused_save_does_not_publish_a_connection_change() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    let updates = rig.lab.connection_updates.lock().unwrap().clone().unwrap();
+    rig.store.refuse.store(true, Ordering::SeqCst);
+
+    assert_eq!(
+        rig.supervisor.resize("dl_a", Some(4)).await,
+        Err(ControlError::Denied {
+            code: "store.full".into()
+        })
+    );
+
+    assert_eq!(
+        rig.supervisor
+            .snapshot("dl_a")
+            .await
+            .unwrap()
+            .plan
+            .connections,
+        None
+    );
+    assert!(!updates.has_changed().unwrap());
 }
 
 #[tokio::test]
