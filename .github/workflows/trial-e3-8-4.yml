@@ -32,13 +32,16 @@ jobs:
           uname -a
       - name: wasi-sdk 35
         run: |
-          curl -sSL -o "$RUNNER_TEMP/sdk.tgz" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-${{ matrix.sdk }}.tar.gz"
-          mkdir -p "$RUNNER_TEMP/sdk" && tar xzf "$RUNNER_TEMP/sdk.tgz" -C "$RUNNER_TEMP/sdk" --strip-components=1
-          ls "$RUNNER_TEMP/sdk/bin" | head -5
+          # GNU tar on Windows reads "D:\..." as a remote host: work with relative paths.
+          cd "$RUNNER_TEMP"
+          curl -sSL -o sdk.tgz "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-${{ matrix.sdk }}.tar.gz"
+          mkdir -p sdk && tar xzf sdk.tgz -C sdk --strip-components=1
+          ls sdk/bin | head -5
       - name: Build the QuickJS wasm guest
         working-directory: trials/e3-8-4/guest
         run: |
           W="$RUNNER_TEMP/sdk"
+          if command -v cygpath >/dev/null; then W="$(cygpath -m "$W")"; fi
           export CC_wasm32_wasip1="$W/bin/clang" CFLAGS_wasm32_wasip1="--sysroot=$W/share/wasi-sysroot" AR_wasm32_wasip1="$W/bin/llvm-ar"
           start=$(date +%s); cargo build --release --locked --target wasm32-wasip1; echo "guest build seconds: $(( $(date +%s) - start ))"
           ls -l target/wasm32-wasip1/release/pac_guest.wasm

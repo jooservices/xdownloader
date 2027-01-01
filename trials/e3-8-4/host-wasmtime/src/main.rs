@@ -1,7 +1,7 @@
 //! Candidate 3a: QuickJS-NG compiled to wasm32-wasip1, run under wasmtime 52.0.1 (Cranelift JIT).
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use trial_common::{Js, Limits, Report};
 use wasmtime::{Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
@@ -20,6 +20,9 @@ struct Guest {
     result: TypedFunc<(), u32>,
     drain: TypedFunc<(), ()>,
     timeout_ms: u64,
+    /// Deadline of the running call in microseconds after `origin`; the ticker thread reads it.
+    deadline_us: Arc<AtomicU64>,
+    origin: Instant,
 }
 
 fn write_out(caller: &mut Caller<'_, Host>, ptr: u32, cap: u32, text: &str) -> i32 {
@@ -96,12 +99,18 @@ fn build(limits: Limits, with_limits: bool) -> Guest {
     }
     let mut store = Store::new(&engine, Host { limits: builder.build() });
     store.limiter(|h| &mut h.limits);
-    store.set_epoch_deadline(u64::MAX / 2);
-    let stop = Arc::new(AtomicBool::new(false));
-    let (e2, s2) = (engine.clone(), stop.clone());
-    std::thread::spawn(move || {
-        while !s2.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(1));
+    // The epoch deadline is one tick. A ticker thread checks the wall clock every millisecond and
+    // increments the epoch once when the deadline of the running call has passed, so the limit is
+    // wall-clock time and does not depend on how accurate a 1 ms sleep is on the system.
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_trap();
+    let origin = Instant::now();
+    let deadline_us = Arc::new(AtomicU64::new(u64::MAX));
+    let (e2, d2) = (engine.clone(), deadline_us.clone());
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(1));
+        if origin.elapsed().as_micros() as u64 >= d2.load(Ordering::Relaxed) {
+            d2.store(u64::MAX, Ordering::Relaxed);
             e2.increment_epoch();
         }
     });
@@ -114,15 +123,26 @@ fn build(limits: Limits, with_limits: bool) -> Guest {
         drain: inst.get_typed_func(&mut store, "guest_drain").unwrap(),
         memory,
         store,
-        timeout_ms: if with_limits { limits.timeout_ms } else { u64::MAX / 4 },
+        timeout_ms: if with_limits { limits.timeout_ms } else { u64::MAX / 4_000 },
+        deadline_us,
+        origin,
+    }
+}
+
+impl Guest {
+    /// Starts the time limit of the next call of the guest.
+    fn arm(&mut self) {
+        self.deadline_us.store(u64::MAX, Ordering::Relaxed);
+        self.store.set_epoch_deadline(1);
+        self.store.epoch_deadline_trap();
+        let now = self.origin.elapsed().as_micros() as u64;
+        self.deadline_us.store(now.saturating_add(self.timeout_ms.saturating_mul(1000)), Ordering::Relaxed);
     }
 }
 
 impl Js for Guest {
     fn eval(&mut self, src: &str) -> Result<String, String> {
-        // One tick per millisecond: the deadline is the time limit of this call.
-        self.store.set_epoch_deadline(self.timeout_ms);
-        self.store.epoch_deadline_trap();
+        self.arm();
         let ptr = self.alloc.call(&mut self.store, src.len() as u32).map_err(|e| e.to_string())?;
         self.memory.write(&mut self.store, ptr as usize, src.as_bytes()).map_err(|e| e.to_string())?;
         let n = self.eval.call(&mut self.store, (ptr, src.len() as u32)).map_err(|e| format!("trap: {}", e.root_cause().to_string()))?;
@@ -135,7 +155,7 @@ impl Js for Guest {
     }
 
     fn drain(&mut self) {
-        self.store.set_epoch_deadline(self.timeout_ms);
+        self.arm();
         let _ = self.drain.call(&mut self.store, ());
     }
 }
