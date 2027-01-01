@@ -1,4 +1,5 @@
-import type { NewDownload, Probe, Queue, Root } from "@xdownloader/data";
+import type { NewDownload, Probe, Queue, Resolution, Root } from "@xdownloader/data";
+import { mediaItems } from "./video-quality-model.ts";
 
 export type Kind = "video" | "audio" | "image" | "document" | "program" | "archive" | "other";
 export type Step = "none" | "pick" | "quality" | "torrent" | "duplicate";
@@ -110,4 +111,10 @@ export function toDraft(want: Want): NewDownload {
   }
   const extras = extrasOf(more);
   return extras === undefined ? draft : { ...draft, extras };
+}
+
+// What a resolved video link needs: one quality is added as it is, any other count goes to the quality dialog (V26),
+// which also shows the "no quality found" message for none. The one place that counts, for every view that adds a video.
+export function qualityStep(resolution: Resolution): "add" | "ask" {
+  return mediaItems(resolution.items).length === 1 ? "add" : "ask";
 }

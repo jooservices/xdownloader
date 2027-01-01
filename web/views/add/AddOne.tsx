@@ -5,8 +5,9 @@ import { useAdd, useConnection, useLanes, useProbe, useQueues, useRoots, type Pr
 import { useText } from "@xdownloader/design/i18n";
 import { Dialog } from "@xdownloader/design/kit";
 import { Message } from "@xdownloader/design/Message";
-import { NO_MORE, isLink, pickQueue, pickRoot, stepOf, toDraft, type More } from "./add-model.ts";
+import { NO_MORE, isLink, pickQueue, pickRoot, stepOf, toDraft, type More, type Step } from "./add-model.ts";
 import { Found } from "./Found.tsx";
+import { useQualityStep } from "./quality-step.ts";
 import { MoreOptions } from "./MoreOptions.tsx";
 import "./AddOne.css";
 
@@ -136,6 +137,7 @@ export function AddOne(): JSX.Element {
   const ok = isLink(link);
   const probing = useProbe(ok ? link.trim() : "");
   const start = useRef<HTMLButtonElement>(null);
+  const quality = useQualityStep(link, key);
   const file = fileOf(probing);
   const canStart = ok && file !== undefined && !off && !sending;
 
@@ -146,6 +148,8 @@ export function AddOne(): JSX.Element {
   }, [canStart, pasted]);
 
   const go = (path: string) => void navigate(path === "" ? LIST : `${LIST}/add/${path}?link=${encodeURIComponent(link.trim())}`);
+
+  const next = (step: Exclude<Step, "none">) => (step === "quality" ? void quality.open() : go(step));
 
   async function send(later: boolean) {
     const root = pickRoot(roots, place.root);
@@ -170,9 +174,9 @@ export function AddOne(): JSX.Element {
       footer={<Footer can={canStart} start={start} send={(later) => void send(later)} />}
     >
       {off && <Lost />}
-      <Failed code={failed} />
+      <Failed code={failed ?? quality.failed} />
       <LinkField link={link} ok={ok} off={off} focus={pasted === ""} set={setLink} />
-      <Found probing={probing} go={go} />
+      <Found probing={probing} go={next} busy={quality.busy} />
       <Where place={place} roots={roots} queues={queues} off={off} set={(change) => setPlace((now) => ({ ...now, ...change }))} />
       <MoreOptions
         more={more}

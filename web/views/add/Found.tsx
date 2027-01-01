@@ -20,7 +20,7 @@ const SUB: Record<Probe["kind"], Key | undefined> = {
   torrent: "add.torrent",
 };
 
-function Line(p: { probe: Probe; go(step: Exclude<Step, "none">): void }) {
+function Line(p: { probe: Probe; busy: boolean; go(step: Exclude<Step, "none">): void }) {
   const t = useText();
   const language = useLanguage();
   const step = stepOf(p.probe);
@@ -37,7 +37,7 @@ function Line(p: { probe: Probe; go(step: Exclude<Step, "none">): void }) {
       </div>
       {step === "duplicate" && <Tag tone="warn">{t("add.duplicate_tag")}</Tag>}
       {step !== "none" && (
-        <Button variant={step === "duplicate" ? "default" : "filled"} size="compact-sm" onClick={() => p.go(step)}>
+        <Button variant={step === "duplicate" ? "default" : "filled"} size="compact-sm" loading={p.busy} onClick={() => p.go(step)}>
           {t(STEP_BUTTON[step])}
         </Button>
       )}
@@ -46,7 +46,7 @@ function Line(p: { probe: Probe; go(step: Exclude<Step, "none">): void }) {
 }
 
 /** What the engine says about the link: a line for the file, or the next step that its kind needs. */
-export function Found(p: { probing: Probing; go(step: Exclude<Step, "none">): void }) {
+export function Found(p: { probing: Probing; busy: boolean; go(step: Exclude<Step, "none">): void }) {
   const t = useText();
   const { probing } = p;
   if (probing.state === "idle") {
@@ -66,5 +66,5 @@ export function Found(p: { probing: Probing; go(step: Exclude<Step, "none">): vo
       </Message>
     );
   }
-  return <Line probe={probing.probe} go={p.go} />;
+  return <Line probe={probing.probe} busy={p.busy} go={p.go} />;
 }

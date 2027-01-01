@@ -32,7 +32,7 @@ export { createCategory, deleteCategory, deleteTag, readCategories, readTags, up
 export type { Category, CategoryBoard, CategoryChange, CategoryInput, ListStatus, TagBoard } from "./categories.ts";
 export { createSavedFilter, deleteSavedFilter, updateSavedFilter, useTags } from "./filters.ts";
 export type { FilterSaved, SavedFilterChange, SavedFilterInput, Tag } from "./filters.ts";
-export { readResolution, useAddResolvedFiles, useResolution } from "./resolutions.ts";
+export { readResolution, startResolution, useAddResolvedFiles, useResolution } from "./resolutions.ts";
 export type { AddFilesResult, Found, Resolution, ResolutionResult } from "./resolutions.ts";
 export { addBatch, checkLinks, createBatchGroup, probeBatch } from "./batch-add.ts";
 export type { AddBatchResult, BatchGroup, BatchOperation, BatchProbe, CheckedLink, GroupResult, LinkCheckResult } from "./batch-add.ts";
