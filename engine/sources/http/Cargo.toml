@@ -9,13 +9,15 @@ description = "HTTP and HTTPS source"
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.23"
 bytes = "1"
 futures-util = "0.3"
 http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 percent-encoding = "2"
-rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+sspi = { version = "=0.24.0", default-features = false }
 tokio = { version = "1", features = ["rt"] }
 url = "2"
 xd-core = { path = "../../core" }

@@ -19,9 +19,10 @@ impl Module for HttpModule {
         }
     }
 
-    async fn start(&self, _cx: Context) -> Result<Contributions, ModuleError> {
+    async fn start(&self, cx: Context) -> Result<Contributions, ModuleError> {
         let mut adds = Contributions::default();
-        adds.sources.push(Arc::new(HttpSource::new()));
+        adds.sources
+            .push(Arc::new(HttpSource::new().with_secrets(cx.secrets.clone())));
         Ok(adds)
     }
 }

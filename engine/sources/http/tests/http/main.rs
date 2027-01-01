@@ -3,6 +3,8 @@ mod date;
 mod front;
 mod http2;
 mod if_range;
+mod ntlm;
+mod ntlm_server;
 mod open;
 mod probe;
 mod proxy;
