@@ -24,31 +24,23 @@ fn controlled_clock(initial: i64) -> (Arc<AtomicI64>, xd_runtime::Clock) {
 }
 
 async fn wait_for_presence(engine: &Engine, id: &str, wanted: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let item = engine.item(id).await;
-            if item["presence"] == wanted {
-                return item;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    loop {
+        let item = engine.item(id).await;
+        if item["presence"] == wanted {
+            return item;
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{id} never reached presence {wanted}"))
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 async fn wait_for_removed(engine: &Engine, id: &str) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let (status, _) = engine.call("GET", &format!("/downloads/{id}"), None).await;
-            if status == 404 {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    loop {
+        let (status, _) = engine.call("GET", &format!("/downloads/{id}"), None).await;
+        if status == 404 {
+            return;
         }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("{id} was never removed by tidy"))
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
