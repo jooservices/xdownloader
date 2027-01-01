@@ -9,7 +9,7 @@ description = "Assembly of the engine: the only place that names the modules"
 
 [dependencies]
 async-trait = "0.1"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23"
 bytes = "1"
 getrandom = "0.4"

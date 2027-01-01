@@ -109,6 +109,9 @@ async fn exports_and_imports_list_every_answer_and_body_of_the_code_in_the_appro
                 "{name}: POST /imports body {kind}"
             );
         }
-        assert!(bodies.get("multipart/form-data").is_none(), "{name}");
+        assert!(
+            bodies["multipart/form-data"].is_object(),
+            "{name}: POST /imports body multipart/form-data"
+        );
     }
 }
