@@ -14,6 +14,7 @@
   "V22": { "path": "/downloads/add" },
   "V23": { "path": "/downloads/add/many?sample=1", "ready": "[role=dialog]" },
   "V24": { "path": "/downloads/add/files?id=res_sample", "ready": ".picker" },
+  "V26": { "path": "/downloads/add/quality?id=res_video_sample", "ready": "[role=dialog]" },
   "V28": { "path": "/downloads/remove?ids=dl_0,dl_1,dl_2", "ready": "[data-ready]" },
   "V30": { "path": "/queues" },
   "V35": { "path": "/categories" },

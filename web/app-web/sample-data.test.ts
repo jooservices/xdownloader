@@ -70,6 +70,19 @@ describe("design sample data", () => {
     await reader?.cancel();
   });
 
+  test("V26 has four ordered media qualities and remembers the sample selection", async () => {
+    const video = (await json(sampleResponse(request("/api/v1/resolutions/res_video_sample")))) as {
+      id: string;
+      items: { kind: string; height: number | null; audio: string[]; subtitles: string[] }[];
+    };
+    expect(video.id).toBe("res_video_sample");
+    expect(video.items.map((item) => item.height)).toEqual([2160, 1080, 720, 480]);
+    expect(video.items.every((item) => item.kind === "media" && item.audio.includes("en") && item.subtitles.includes("vi"))).toBe(true);
+    expect(await json(sampleResponse(request("/api/v1/modules/media/settings")))).toMatchObject({
+      value: { last: { height: 1080, subtitle_language: "vi", container: "mp4" } },
+    });
+  });
+
   test("answers module settings, download details and logs from the same sample rows", async () => {
     expect((await sampleResponse(request("/api/v1/modules/core/settings"))).headers.get("ETag")).toBe('"sample-1"');
     expect((await sampleResponse(request("/api/v1/modules/missing/settings"))).status).toBe(404);

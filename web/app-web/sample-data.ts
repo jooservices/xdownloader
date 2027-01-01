@@ -88,6 +88,32 @@ const sampleResolution: Resolution = {
   failure: null,
 };
 
+const videoQualities = [
+  { name: "Big Buck Bunny 2160p 60fps", height: 2160, codec: "vp9", fps: 60, size: 1_900_000_000 },
+  { name: "Big Buck Bunny 1080p 60fps", height: 1080, codec: "h264", fps: 60, size: 642_000_000 },
+  { name: "Big Buck Bunny 720p", height: 720, codec: "h264", fps: 30, size: 318_000_000 },
+  { name: "Big Buck Bunny 480p", height: 480, codec: "h264", fps: 30, size: 164_000_000 },
+] as const;
+
+const sampleVideoResolution: Resolution = {
+  id: "res_video_sample",
+  state: "done",
+  title: "Big Buck Bunny",
+  page_url: "https://media.example.test/watch/bunny",
+  items: videoQualities.map((quality) => found(quality.name, quality.size, {
+    link: `https://media.example.test/watch/bunny/${quality.height}`,
+    kind: "media",
+    height: quality.height,
+    codec: quality.codec,
+    fps: quality.fps,
+    seconds: 596,
+    author: "Blender Foundation",
+    audio: ["en", "vi"],
+    subtitles: ["vi", "en"],
+  })),
+  failure: null,
+};
+
 function random(seed: number): () => number {
   let state = seed;
   return () => ((state = (state * 16807) % 2147483647) - 1) / 2147483646;
@@ -195,6 +221,7 @@ const settings: Record<string, Record<string, unknown>> = {
   core: { connections_per_file: null, bytes_per_sec: null, speed_presets: [1_000_000, 5_000_000, null], tries: 10, longest_pause_seconds: 30, replace_slow: true, slow_file_yields: true, check_joint: true, default_root: ROOT_ID, on_existing: "ask", keep_server_date: true, partial_suffix: ".dang-tai", http2: true, http3: false, browser_like: true },
   library: { checksum: true, scan: "off", signature: true, extract: false, remove_after_days: 30 },
   torrent: { open_port: true },
+  media: { last: { height: 1080, codec: "h264", audio_only: false, audio_language: "en", subtitle_language: "vi", container: "mp4", from: null, to: null, cover: true, skip_sponsors: false, whole_playlist: false } },
 };
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
@@ -277,6 +304,7 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/tags": () => json([{ name: "Linux", count: 3 }, { name: "3D", count: 2 }, { name: "Gia đình", count: 1 }]),
   "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
   "/api/v1/resolutions/res_sample": () => json(sampleResolution),
+  "/api/v1/resolutions/res_video_sample": () => json(sampleVideoResolution),
 };
 
 /** Answers API reads locally with the sample values from the design file. */
