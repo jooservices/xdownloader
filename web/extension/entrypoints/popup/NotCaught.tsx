@@ -12,6 +12,7 @@ import {
   type CapturePolicy,
 } from "../../capture/policy.ts";
 import { call } from "../../bridge/port.ts";
+import { readCancels, readRefused, refuseSite, shouldOffer, type CancelArea } from "../../capture/cancels.ts";
 import { copyForMiss, mergeMissed, skipSitesAfterAllowing, skipSitesAfterToggle, typesAfterMiss, type MissedAction } from "./missed.ts";
 import "./popup.css";
 
@@ -22,7 +23,7 @@ type TabSummary = { id?: number | undefined; url?: string | undefined; incognito
 const POLL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 
-const WORDS: Record<Language, { title: string; heading: string; empty: string; offline: string; saveFailed: string; stale: string }> = {
+const WORDS: Record<Language, { title: string; heading: string; empty: string; offline: string; saveFailed: string; stale: string; offer: (site: string) => string; stop: string; keep: string }> = {
   vi: {
     title: "xDownloader",
     heading: "Không bắt trong 10 phút qua",
@@ -30,6 +31,9 @@ const WORDS: Record<Language, { title: string; heading: string; empty: string; o
     offline: "Không thể kết nối tới app",
     saveFailed: "Không lưu được thay đổi",
     stale: "Cài đặt đã thay đổi. Hãy thử lại.",
+    offer: (site) => `Bạn đã hủy tải hai lần trên ${site}. Không bắt link trên trang này nữa?`,
+    stop: "Đừng bắt nữa",
+    keep: "Giữ bắt",
   },
   en: {
     title: "xDownloader",
@@ -38,6 +42,9 @@ const WORDS: Record<Language, { title: string; heading: string; empty: string; o
     offline: "Could not connect to the app",
     saveFailed: "Could not save the change",
     stale: "Settings changed. Try again.",
+    offer: (site) => `You cancelled twice on ${site}. Stop capturing links on this site?`,
+    stop: "Stop capturing",
+    keep: "Keep capturing",
   },
 };
 
@@ -95,6 +102,18 @@ async function readMisses(): Promise<CaptureMiss[] | null> {
 function shownMisses(engineOff: CaptureMiss[], incoming: CaptureMiss[] | null, current: CaptureMiss[]): CaptureMiss[] {
   const engineRows = incoming ?? current.filter((row) => row.reason !== "engine_off");
   return mergeMissed(engineOff, engineRows);
+}
+
+function localArea(): CancelArea | undefined {
+  const area = globalThis.chrome?.storage?.local;
+  return area === undefined ? undefined : { get: (keys) => area.get(keys), set: (items) => area.set(items) };
+}
+
+async function readOffer(site: string, policy: CapturePolicy | null): Promise<boolean> {
+  if (site === "" || policy === null || policy.skip_sites.some((entry) => onSite(site, entry))) return false;
+  const area = localArea();
+  const [cancels, refused] = await Promise.all([readCancels(area), readRefused(area)]);
+  return shouldOffer(cancels, site, refused, Date.now());
 }
 
 function webSite(raw: string): string {
@@ -199,6 +218,7 @@ export function NotCaught(): JSX.Element {
   const [connection, setConnection] = useState<Connection>("loading");
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [offer, setOffer] = useState(false);
   useColorScheme();
 
   useEffect(() => {
@@ -213,7 +233,11 @@ export function NotCaught(): JSX.Element {
         readMisses(),
       ]);
       if (!mounted) return;
-      setSite(webSite(tab?.url ?? ""));
+      const nextSite = webSite(tab?.url ?? "");
+      const offered = await readOffer(nextSite, nextPolicy);
+      if (!mounted) return;
+      setSite(nextSite);
+      setOffer(offered);
       setIncognito(tab?.incognito === true);
       if (nextPolicy !== null) setPolicy(nextPolicy);
       setRows((current) => shownMisses(engineOff, nextRows, current));
@@ -229,15 +253,17 @@ export function NotCaught(): JSX.Element {
     };
   }, []);
 
-  async function patchPolicy(currentPolicy: CapturePolicy, fields: Partial<CapturePolicy>): Promise<void> {
+  async function patchPolicy(currentPolicy: CapturePolicy, fields: Partial<CapturePolicy>): Promise<boolean> {
     try {
       const updated = await within(call<unknown>("PATCH", "/capture-policy", fields, [["If-Match", `"${String(currentPolicy.revision)}"`]]));
       if (!isCapturePolicy(updated)) throw new Error("capture.policy.invalid");
       setPolicy(updated);
       setActionError("");
+      return true;
     } catch (error) {
       if (isEngineOffError(error)) setConnection("offline");
       setActionError(error instanceof Error && error.message === "revision.old" ? text.stale : text.saveFailed);
+      return false;
     }
   }
 
@@ -301,6 +327,18 @@ export function NotCaught(): JSX.Element {
     setPending(false);
   }
 
+  async function stopSite(currentPolicy: CapturePolicy, currentSite: string): Promise<void> {
+    setPending(true);
+    setActionError("");
+    if (await patchPolicy(currentPolicy, { skip_sites: skipSitesAfterToggle(currentPolicy, currentSite) })) setOffer(false);
+    setPending(false);
+  }
+
+  async function keepSite(currentSite: string): Promise<void> {
+    setOffer(false);
+    await refuseSite(localArea(), currentSite);
+  }
+
   const capturingSite = policy !== null && site !== "" && !policy.skip_sites.some((entry) => onSite(site, entry));
   const engineLocked = connection !== "ready" || pending;
   const alert = connection === "offline" ? text.offline : actionError;
@@ -312,6 +350,15 @@ export function NotCaught(): JSX.Element {
         <CaptureSwitch checked={capturingSite} disabled={engineLocked || site === ""} onToggle={() => void toggleSite(policy!, site)} language={lang} />
       </header>
       {alert === "" ? null : <p className="popup-alert" role="alert">{alert}</p>}
+      {!offer || policy === null ? null : (
+        <section aria-label={text.offer(site)} className="skip-offer">
+          <p>{text.offer(site)}</p>
+          <div className="skip-offer-actions">
+            <button className="missed-action missed-action-app" disabled={engineLocked} onClick={() => void stopSite(policy, site)} type="button">{text.stop}</button>
+            <button className="missed-action" onClick={() => void keepSite(site)} type="button">{text.keep}</button>
+          </div>
+        </section>
+      )}
       <section aria-labelledby="missed-title" className="missed-section">
         <h2 id="missed-title">{text.heading}</h2>
         {rows.length === 0 ? <p className="missed-empty">{text.empty}</p> : (
