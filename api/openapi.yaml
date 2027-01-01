@@ -407,7 +407,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: link.invalid, folder.not_allowed, batch.too_many, batch.line
+          description: link.invalid, folder.not_allowed, batch.too_many, batch.line, curl.invalid, curl.file_refused, curl.needs_consent
           content:
             application/problem+json:
               schema:
@@ -9017,6 +9017,9 @@ components:
       properties:
         url:
           type: string
+        curl:
+          type: string
+          description: A pasted bash or cmd cURL command. Used instead of url.
         method:
           type: string
         headers:
@@ -9064,8 +9067,6 @@ components:
           - replace
           - skip
       additionalProperties: false
-      required:
-      - url
     DownloadChange:
       type: object
       properties:

@@ -2412,7 +2412,9 @@ export interface components {
             total: number;
         };
         NewDownload: {
-            url: string;
+            url?: string;
+            /** @description A pasted bash or cmd cURL command. Used instead of url. */
+            curl?: string;
             method?: string;
             headers?: components["schemas"]["Header"][];
             body_base64?: string;
@@ -3822,7 +3824,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description link.invalid, folder.not_allowed, batch.too_many, batch.line */
+            /** @description link.invalid, folder.not_allowed, batch.too_many, batch.line, curl.invalid, curl.file_refused, curl.needs_consent */
             422: {
                 headers: {
                     [name: string]: unknown;

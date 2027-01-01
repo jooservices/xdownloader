@@ -155,6 +155,19 @@ actions = ["resume"]
 status = 404
 actions = ["close"]
 
+["curl.file_refused"]
+status = 422
+actions = ["close"]
+
+["curl.invalid"]
+status = 422
+values = ["option"]
+actions = ["close"]
+
+["curl.needs_consent"]
+status = 422
+actions = ["close"]
+
 ["disk.denied"]
 actions = ["choose_folder"]
 
