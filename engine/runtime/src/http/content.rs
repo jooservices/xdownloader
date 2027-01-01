@@ -17,7 +17,7 @@ use utoipa::IntoParams;
 use xd_api_kit::Problem;
 use xd_core::control::{Snapshot, State};
 use xd_core::files::{FileHandle, Place};
-use xd_core::resume::SavedPiece;
+use xd_core::resume::{Mark, SavedPiece};
 
 use super::wire::ProblemBody;
 use super::{App, DEFAULT_ROOT};
@@ -153,10 +153,12 @@ fn not_loaded(size: Option<u64>) -> Response {
 }
 
 /// Where the file is and what of it is on the disk. A finished file is on the disk as a whole.
-struct Stored {
-    place: Place,
-    pieces: Vec<SavedPiece>,
+pub(super) struct Stored {
+    pub(super) place: Place,
+    pub(super) pieces: Vec<SavedPiece>,
     size: Option<u64>,
+    /// The resume mark: the version and date of the file on the server.
+    pub(super) mark: Option<Mark>,
 }
 
 impl App {
@@ -166,7 +168,7 @@ impl App {
         found.ok_or_else(|| Problem::new(StatusCode::NOT_FOUND, "download.missing"))
     }
 
-    async fn stored(&self, download: &Snapshot) -> Result<Stored, Problem> {
+    pub(super) async fn stored(&self, download: &Snapshot) -> Result<Stored, Problem> {
         let done = download.state == State::Completed;
         let mut place = if done {
             final_place(download)
@@ -176,6 +178,11 @@ impl App {
         if place.root.is_empty() {
             place.root = DEFAULT_ROOT.to_owned();
         }
+        let mark = if done {
+            None
+        } else {
+            self.desk.store.mark(&download.id).await?
+        };
         let pieces = if done {
             let size = download.size.unwrap_or(download.done);
             vec![SavedPiece {
@@ -184,16 +191,13 @@ impl App {
                 done: size,
             }]
         } else {
-            self.desk
-                .store
-                .mark(&download.id)
-                .await?
-                .map_or_else(Vec::new, |mark| mark.pieces)
+            mark.as_ref().map_or_else(Vec::new, |mark| mark.pieces.clone())
         };
         Ok(Stored {
             place,
             pieces,
             size: download.size,
+            mark,
         })
     }
 }

@@ -12,6 +12,7 @@ mod lock;
 mod log;
 pub mod modules;
 mod placed;
+mod range_read;
 pub mod recover;
 mod schedule;
 pub mod settings;
@@ -496,6 +497,7 @@ pub async fn serve(
         &ids,
         files,
         resolutions,
+        app.clone(),
     )
     .await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
@@ -583,6 +585,7 @@ async fn feature_routes(
     ids: &[&str],
     files: Arc<DiskFiles>,
     resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
+    app: Arc<http::App>,
 ) -> Result<Vec<xd_api_kit::Routes>, StartError> {
     let mut routes = http::insight(
         pool,
@@ -599,6 +602,7 @@ async fn feature_routes(
     routes.extend(http::categories(files));
     routes.extend(http::tags());
     routes.extend(http::groups());
+    routes.extend(http::zip_files(app));
     Ok(routes)
 }
 
@@ -1066,7 +1070,19 @@ mod tests {
         let files = disk(&dir.path().join("downloads")).unwrap();
         let registry = RwLock::new(Registry::default());
         let resolutions = http::resolutions(&registry).await;
-        let err = feature_routes(&pool, &registry, downloads, &[], files, resolutions)
+        let store = Arc::new(store::SqliteDownloads::open(pool.clone()).await.unwrap());
+        let desk = http::Desk {
+            store,
+            hub: Arc::new(xd_api_kit::ProgressHub::new()),
+            os: Arc::new(FakeOs::default()),
+        };
+        let app = Arc::new(http::App::new(
+            Arc::new(RwLock::new(Registry::default())),
+            files.clone(),
+            dir.path(),
+            desk,
+        ));
+        let err = feature_routes(&pool, &registry, downloads, &[], files, resolutions, app)
             .await
             .err()
             .expect("newer insight schema");

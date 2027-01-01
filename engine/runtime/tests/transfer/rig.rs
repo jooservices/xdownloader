@@ -54,6 +54,22 @@ pub struct Plan {
     pub from_start: bool,
     /// Offset added to every byte so redownloads can serve distinct content.
     pub salt: u8,
+    /// The byte at a position, instead of the fake file: a file too big to keep in memory.
+    pub body: Option<Body>,
+}
+
+/// The byte of a virtual file at a position.
+pub type Body = Arc<dyn Fn(u64) -> u8 + Send + Sync>;
+
+impl Plan {
+    /// The bytes from `from` to `to` of what the server serves.
+    fn bytes(&self, from: u64, to: u64) -> Bytes {
+        let at = |position| match &self.body {
+            Some(body) => body(position),
+            None => byte_with(position, self.salt),
+        };
+        Bytes::from((from..to).map(at).collect::<Vec<u8>>())
+    }
 }
 
 #[derive(Clone)]
@@ -85,6 +101,7 @@ impl Plan {
             after: None,
             from_start: false,
             salt: 0,
+            body: None,
         }
     }
 }
@@ -193,19 +210,11 @@ impl RangedSource for FakeSource {
         let limit = plan.after.as_ref().map_or(u64::MAX, |(bytes, _)| *bytes);
         let end = range.end.min(range.start.saturating_add(limit));
         let script = self.script.clone();
-        let salt = plan.salt;
         let chunks: Vec<Result<Bytes, SourceError>> = (start..end)
             .step_by(16 * 1024)
-            .map(|from| {
-                let to = (from + 16 * 1024).min(end);
-                Ok(Bytes::from(
-                    (from..to)
-                        .map(|position| byte_with(position, salt))
-                        .collect::<Vec<u8>>(),
-                ))
-            })
+            .map(|from| Ok(plan.bytes(from, (from + 16 * 1024).min(end))))
             .collect();
-        let ending: ByteStream = match plan.after {
+        let ending: ByteStream = match plan.after.clone() {
             Some((_, Ending::Cut)) => stream::iter(chunks)
                 .chain(stream::iter([Err(SourceError::Transient {
                     retry_after_secs: None,
@@ -215,14 +224,7 @@ impl RangedSource for FakeSource {
             Some((_, Ending::Wait(mut gate))) => {
                 let tail: Vec<Result<Bytes, SourceError>> = (end..range.end)
                     .step_by(16 * 1024)
-                    .map(|from| {
-                        let to = (from + 16 * 1024).min(range.end);
-                        Ok(Bytes::from(
-                            (from..to)
-                                .map(|position| byte_with(position, salt))
-                                .collect::<Vec<u8>>(),
-                        ))
-                    })
+                    .map(|from| Ok(plan.bytes(from, (from + 16 * 1024).min(range.end))))
                     .collect();
                 stream::iter(chunks)
                     .chain(

@@ -64,15 +64,6 @@ impl Transfer {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The source for the link and the first lane that may be used.
-    async fn choose(&self, d: &Snapshot) -> Result<(Arc<dyn Source>, Arc<dyn Lane>), Failure> {
-        let registry = self.registry.read().await;
-        let source = registry.source(&d.request).map_err(unsuitable)?.clone();
-        let lanes = registry.lanes(d).await;
-        let lane = lanes.first().ok_or_else(|| Failure::new("lane.none"))?;
-        Ok((source, Arc::clone(lane)))
-    }
-
     /// The unfinished file: new when nothing usable is on the disk, else opened. Returns the file
     /// and the parts that are still to load.
     async fn open(
@@ -99,7 +90,7 @@ impl Transfer {
         mut stop: Stop,
         report: &Report,
     ) -> Result<Ended, Failure> {
-        let (source, lane) = self.choose(d).await?;
+        let (source, lane) = choose(&self.registry, d).await?;
         let How::Ranged(ranged) = source.transfer() else {
             return Err(Failure::new("source.unsupported"));
         };
@@ -133,6 +124,18 @@ impl Transfer {
         };
         job.run(&pieces, &mut stop).await
     }
+}
+
+/// The source for the link and the first lane that may be used.
+pub(crate) async fn choose(
+    registry: &RwLock<Registry>,
+    d: &Snapshot,
+) -> Result<(Arc<dyn Source>, Arc<dyn Lane>), Failure> {
+    let registry = registry.read().await;
+    let source = registry.source(&d.request).map_err(unsuitable)?.clone();
+    let lanes = registry.lanes(d).await;
+    let lane = lanes.first().ok_or_else(|| Failure::new("lane.none"))?;
+    Ok((source, Arc::clone(lane)))
 }
 
 /// Why no source can be chosen.
@@ -169,7 +172,7 @@ pub(crate) fn partial_place(d: &Snapshot) -> Place {
 #[async_trait]
 impl Work for Transfer {
     async fn probe(&self, download: &Snapshot) -> Result<Probe, Failure> {
-        let (source, lane) = self.choose(download).await?;
+        let (source, lane) = choose(&self.registry, download).await?;
         let probed = source.probe(&download.request, lane.as_ref()).await;
         probed.map_err(failure_of)
     }
