@@ -152,7 +152,6 @@ test("a text that is not a link shows its error and asks nothing", async () => {
 
 const KINDS: [string, Record<string, unknown>, string, string][] = [
   ["page", { kind: "page", name: "download.blender.org" }, "Chọn file cần tải", "pick"],
-  ["media", { kind: "media", name: "Big Buck Bunny", content_type: "video/mp4" }, "Chọn chất lượng", "quality"],
   ["torrent", { kind: "torrent", name: "debian.torrent" }, "Xem torrent", "torrent"],
   ["duplicate", { duplicate_of: "dl_9", name: "vlc.exe" }, "Chọn cách xử lý", "duplicate"],
   ["exists", { exists: true, name: "vlc.exe" }, "Chọn cách xử lý", "duplicate"],
@@ -266,4 +265,100 @@ test("AC5 with a keyboard every control gets focus in reading order and axe repo
   expect(at).toEqual([...at].sort((a, b) => a - b));
   const result = await axe.run(document.body, { rules: { "color-contrast": { enabled: false } } });
   expect(result.violations.map((v) => v.id)).toEqual([]);
+});
+
+// V22 -> V26: the qualities are the media items of a resolution, so the link is resolved before the dialog opens.
+function mediaItem(height: number) {
+  return {
+    name: `Big Buck Bunny ${height}p`, link: `https://media.example.test/watch/bunny/${height}`, kind: "media", size: height * 1000, height,
+    codec: "h264", fps: 30, version: null, platform: null, fits: true, checksum: false, language: null, seconds: 60, author: null,
+    audio: [], subtitles: [], index: null, reason: null, released_at: null, prerelease: false, memory_bytes: null,
+  };
+}
+
+function resolved(heights: number[], state = "done", failure: unknown = null) {
+  return { id: "res_v", state, title: "Big Buck Bunny", page_url: null, items: heights.map(mediaItem), failure };
+}
+
+const MEDIA = { kind: "media", name: "Big Buck Bunny", content_type: "video/mp4" };
+
+async function chooseQuality() {
+  engine.probing(() => replyJson(probe(MEDIA)));
+  const user = userEvent.setup();
+  const router = await opened();
+  await user.click(await screen.findByRole("button", { name: "Chọn chất lượng" }, { timeout: 3000 }));
+  return router;
+}
+
+test("AC1 a link with three qualities opens the quality dialog for its resolution", async () => {
+  engine.resolutions.set("res_v", resolved([1080, 720, 480]));
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  const router = await chooseQuality();
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/add/quality"));
+  expect(router.state.location.search).toBe("?id=res_v");
+  expect(engine.resolves).toEqual([{ links: [LINK] }]);
+  expect(engine.created).toHaveLength(0);
+});
+
+test("AC2 a link with one quality is added without the quality dialog", async () => {
+  engine.resolutions.set("res_v", resolved([720]));
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  const router = await chooseQuality();
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+  expect(engine.created).toHaveLength(1);
+  expect(engine.created[0]?.body).toMatchObject({ url: "https://media.example.test/watch/bunny/720", media: { height: 720, container: "mp4" } });
+});
+
+test("a link with no quality still opens the quality dialog, which says so", async () => {
+  engine.resolutions.set("res_v", resolved([]));
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  const router = await chooseQuality();
+  await waitFor(() => expect(router.state.location.search).toBe("?id=res_v"));
+});
+
+test("a resolution that fails shows its code and stays in the dialog", async () => {
+  engine.resolutions.set("res_v", resolved([], "failed", { code: "extractor.denied", values: {} }));
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  const router = await chooseQuality();
+  expect(await screen.findByText("Không thêm được. Mã lỗi: extractor.denied")).toBeTruthy();
+  expect(router.state.location.pathname).toBe("/downloads/add");
+});
+
+test("a resolution that cannot start shows its code", async () => {
+  engine.resolving(() => replyProblem(422, "link.invalid"));
+  await chooseQuality();
+  expect(await screen.findByText("Không thêm được. Mã lỗi: link.invalid")).toBeTruthy();
+});
+
+test("a single quality that cannot be added shows the code of the add", async () => {
+  engine.resolutions.set("res_v", resolved([720]));
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  engine.creating(() => replyProblem(409, "download.conflict"));
+  await chooseQuality();
+  expect(await screen.findByText("Không thêm được. Mã lỗi: download.conflict")).toBeTruthy();
+});
+
+test("a resolution still running is read again until the engine has finished it", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  engine.resolutions.set("res_v", resolved([], "running"));
+  const { resolveLink } = await import("../views/add/quality-step.ts");
+  const result = resolveLink(LINK);
+  await vi.advanceTimersByTimeAsync(10);
+  engine.resolutions.set("res_v", resolved([1080, 720]));
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(await result).toMatchObject({ state: "done" });
+});
+
+test("a resolution that disappears while it is read fails with the code of the engine", async () => {
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  const { resolveLink } = await import("../views/add/quality-step.ts");
+  expect(await resolveLink(LINK)).toEqual({ state: "failed", code: "test.404" });
+});
+
+test("a failed resolution without a reason gets a general code", async () => {
+  engine.resolving(() => replyJson(resolved([], "running"), 202));
+  engine.resolutions.set("res_v", resolved([], "failed"));
+  const { resolveLink } = await import("../views/add/quality-step.ts");
+  expect(await resolveLink(LINK)).toEqual({ state: "failed", code: "resolution.failed" });
 });

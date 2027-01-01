@@ -50,6 +50,16 @@ export function useResolution(id: string): ResolutionResult {
   return current.id === id ? current.result : { state: "loading" };
 }
 
+/** Asks the engine to look at one link; the answer is only its id, the reading goes on with readResolution. */
+export async function startResolution(url: string): Promise<AddFilesResult> {
+  try {
+    const reply = await api.POST("/resolutions", { body: { links: [url] }, fetch: viaGlobal });
+    return reply.data === undefined ? { state: "failed", code: "answer.empty" } : { state: "accepted", id: reply.data.id };
+  } catch (error) {
+    return { state: "failed", code: codeOf(error) };
+  }
+}
+
 async function addResolvedFiles(links: NewDownload[]): Promise<AddFilesResult> {
   try {
     const reply = await api.POST("/operations", { body: { action: "add", links }, fetch: viaGlobal });

@@ -112,6 +112,7 @@ export function startEngine() {
   const operations: Body[] = [];
   const groups: Body[] = [];
   const linkChecks: Body[] = [];
+  const resolves: Body[] = [];
   const resolutions = new Map<string, unknown>();
   const reversals: string[] = [];
   // The log of a download, page by page; a download without one answers 404.
@@ -124,6 +125,7 @@ export function startEngine() {
   let onCreate: (body: Body) => Reply = (body) => replyJson(download("new", 1, { name: String(body.url) }), 201);
   let onOperate: (body: Body) => Reply = (body) => replyJson(operation(body), 202);
   let onGroup: (body: Body) => Reply = (body) => replyJson({ id: "gr_1", name: String(body.name), desired_state: "running", done: 0, size: null, files: 0, failed: 0 }, 201);
+  let onResolve: (body: Body) => Reply = () => problem(404);
   let onCheckLinks: (body: Body) => Reply = (body) => replyJson(((body.links as string[] | undefined) ?? []).map((link) => ({ link, alive: null, size: null, code: null })));
   let onReverse: (id: string) => Reply = (id) => replyJson(operation({ ids: [id] }), 202);
   let onList: ((url: URL) => Response) | undefined;
@@ -252,6 +254,10 @@ export function startEngine() {
       groups.push(body);
       return onGroup(body);
     }
+    if (url.pathname === "/api/v1/resolutions") {
+      resolves.push(body);
+      return onResolve(body);
+    }
     if (url.pathname === "/api/v1/link-checks") {
       linkChecks.push(body);
       return onCheckLinks(body);
@@ -335,6 +341,7 @@ export function startEngine() {
     operations,
     groups,
     linkChecks,
+    resolves,
     resolutions,
     reversals,
     logs,
@@ -344,6 +351,7 @@ export function startEngine() {
     },
     operating: (fn: (body: Body) => Reply) => void (onOperate = fn),
     grouping: (fn: (body: Body) => Reply) => void (onGroup = fn),
+    resolving: (fn: (body: Body) => Reply) => void (onResolve = fn),
     checking: (fn: (body: Body) => Reply) => void (onCheckLinks = fn),
     reversing: (fn: (id: string) => Reply) => void (onReverse = fn),
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { NO_MORE, isLink, kindOf, pickQueue, pickRoot, sizeText, stepOf, toDraft } from "../views/add/add-model.ts";
+import { NO_MORE, isLink, kindOf, pickQueue, pickRoot, qualityStep, sizeText, stepOf, toDraft } from "../views/add/add-model.ts";
 import { probe } from "../data/testkit.ts";
 
 const make = (extra: Record<string, unknown> = {}) => probe(extra) as never;
@@ -81,4 +81,14 @@ test("the draft carries the draft id, the state, the plan, the folder and only t
   expect(named.target).toEqual({ root: "r1", folder: "", name: "mine.iso" });
   expect(toDraft({ ...base, more: { ...NO_MORE, name: "file.iso" } }).target?.name).toBeNull();
   expect(toDraft({ ...base, more: { ...NO_MORE, inOrder: true } }).extras).toMatchObject({ lane: null, checksum: null });
+});
+
+test("qualityStep adds one quality as it is and asks for any other count", () => {
+  const item = (kind: "media" | "file", height: number) => ({ kind, height, link: "l", name: "n" }) as never;
+  const of = (items: unknown[]) => ({ id: "r", state: "done", title: null, page_url: null, items, failure: null }) as never;
+  expect(qualityStep(of([item("media", 720)]))).toBe("add");
+  expect(qualityStep(of([item("media", 720), item("file", 0)]))).toBe("add");
+  expect(qualityStep(of([item("media", 720), item("media", 1080), item("media", 480)]))).toBe("ask");
+  expect(qualityStep(of([item("file", 0)]))).toBe("ask");
+  expect(qualityStep(of([]))).toBe("ask");
 });

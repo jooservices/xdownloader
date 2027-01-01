@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { readResolution, useAddResolvedFiles, useResolution, type Resolution } from "./resolutions.ts";
+import { readResolution, startResolution, useAddResolvedFiles, useResolution, type Resolution } from "./resolutions.ts";
 import { replyJson, replyProblem } from "./testkit.ts";
 
 const sample: Resolution = { id: "res_1", state: "done", title: "download.blender.org", page_url: null, items: [], failure: null };
@@ -87,4 +87,22 @@ test("addResolvedFiles reports problem, network loss, and empty answers", async 
   expect(await submit([])).toEqual({ state: "failed", code: "engine.unreachable" });
   answer = () => new Response(null, { status: 204 });
   expect(await submit([])).toEqual({ state: "failed", code: "answer.empty" });
+});
+
+test("startResolution posts the one link and returns the id of the running resolution", async () => {
+  answer = async (request) => {
+    requests.at(-1)!.body = await request.json();
+    return replyJson({ ...sample, state: "running" }, 202);
+  };
+  expect(await startResolution("https://media.example.test/watch/bunny")).toEqual({ state: "accepted", id: "res_1" });
+  expect(requests).toEqual([{ method: "POST", path: "/api/v1/resolutions", body: { links: ["https://media.example.test/watch/bunny"] } }]);
+});
+
+test("startResolution reports problem, network loss, and empty answers", async () => {
+  answer = () => replyProblem(422, "link.invalid");
+  expect(await startResolution("x")).toEqual({ state: "failed", code: "link.invalid" });
+  answer = () => { throw new TypeError("offline"); };
+  expect(await startResolution("x")).toEqual({ state: "failed", code: "engine.unreachable" });
+  answer = () => new Response(null, { status: 204 });
+  expect(await startResolution("x")).toEqual({ state: "failed", code: "answer.empty" });
 });
