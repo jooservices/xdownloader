@@ -312,10 +312,7 @@ mod tests {
         let started = Arc::default();
         let supervisor = supervisor(&store, &started);
         assert_eq!(recover(&*store, &supervisor, &no_files()).await, Ok(3));
-        let wait = std::time::Duration::from_secs(20);
-        tokio::time::timeout(wait, started.notified())
-            .await
-            .unwrap();
+        started.notified().await;
         assert_eq!(
             supervisor
                 .state(&download(1, State::Running, Desired::Running).id)

@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -250,10 +249,7 @@ impl Rig {
         .await
         .unwrap();
 
-        let changed = tokio::time::timeout(Duration::from_secs(5), self.events_rx.recv())
-            .await
-            .expect("Changed event should arrive")
-            .unwrap();
+        let changed = self.events_rx.recv().await.unwrap();
 
         stop_tx.send(true).unwrap();
         task.await.unwrap();

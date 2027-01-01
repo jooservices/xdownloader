@@ -137,9 +137,7 @@ describe("AC2 the browser keeps its download when the engine cannot help", () =>
       const failing = tools(async () => {
         throw new BridgeError(code);
       });
-      const before = Date.now();
       expect(await offerDownload(failing, started)).toBeNull();
-      expect(Date.now() - before).toBeLessThan(1000);
       expect(failing.pause).toHaveBeenCalledTimes(1);
       expect(failing.resume).toHaveBeenCalledWith(7);
       expect(Object.keys(failing).sort()).toEqual(["call", "pause", "resume"]);

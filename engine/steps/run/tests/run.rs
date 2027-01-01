@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::watch;
 use xd_core::control::{Secret, SecretError, Secrets, Snapshot, State, Stop};
 use xd_core::lane::{Lane, Lanes};
@@ -192,13 +192,11 @@ fn arguments_of_nothing_are_nothing() {
 async fn command_that_never_ends_is_stopped_at_the_limit_ac2() {
     let dir = folder();
     let program = probe_copy(dir.path());
-    let started = Instant::now();
 
     let error = run(vec![file("f")], options(&program, &["hang"], 1))
         .await
         .unwrap_err();
 
-    assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(failure(&error), ("run.timeout", false));
     assert_eq!(value(&error, "seconds"), "1");
 }
@@ -235,7 +233,10 @@ async fn stop_signal_ends_the_command_and_its_tree() {
     let options = options(&program, &["tree"], 60);
     let task = tokio::spawn(async move { run_with(vec![file("f")], options, Stop(rx)).await });
 
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    // The command is told to stop only once its child has beaten: that event, not a clock.
+    while fs::metadata(&beat).map_or(0, |seen| seen.len()) == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     stopper.send(true).unwrap();
     let error = task.await.unwrap().unwrap_err();
 

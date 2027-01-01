@@ -7,7 +7,7 @@ use std::process::{Child, Command as StdCommand, Stdio};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -20,7 +20,6 @@ use xd_test_kit::FakeServer;
 /// The file of the tests: its name on the server and its size.
 pub const PATH: &str = "/a.bin";
 pub const SIZE: u64 = 200_000_000;
-const LIMIT: Duration = Duration::from_secs(180);
 static BUILD_PROGRAM: Mutex<()> = Mutex::new(());
 
 /// What a run of the command line said.
@@ -207,17 +206,25 @@ impl World {
             .expect("the download is listed")
     }
 
-    /// Waits until the download has this state.
+    /// Waits until the download has this state; no clock decides, but a download that ended in
+    /// another final state can never get there, so that ends the wait.
     pub async fn wait_for(&self, id: &str, state: &str) -> Value {
-        let started = Instant::now();
-        while started.elapsed() < LIMIT {
+        loop {
             let item = self.item(id).await;
             if item["state"] == state {
                 return item;
             }
+            let ended = matches!(item["state"].as_str(), Some("completed" | "failed"));
+            assert!(!ended, "the download did not become {state}: {item}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("the download did not become {state}");
+    }
+
+    /// Waits until at least `bytes` of the download are done.
+    pub async fn wait_done_at_least(&self, id: &str, bytes: u64) {
+        while self.item(id).await["done"].as_u64().unwrap_or_default() < bytes {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// The SHA-256 of the file that was saved.
@@ -347,9 +354,7 @@ impl Valve {
 
     /// Waits until the valve holds data back.
     pub async fn closed(&self) {
-        let started = Instant::now();
         while self.passed() < self.limit.load(Ordering::SeqCst) {
-            assert!(started.elapsed() < LIMIT, "the valve was never reached");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }

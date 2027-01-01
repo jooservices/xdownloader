@@ -53,16 +53,7 @@ fn run(words: &[&str], keep: &Path, mode: &str) -> Output {
 
 fn fake(words: &[&str], mode: &str) -> (Output, TempDir) {
     let keep = TempDir::new().expect("a folder");
-    let mut all = vec![
-        "--engine",
-        FAKE,
-        "--size",
-        SMALL,
-        "--longest",
-        "100",
-        "--wait",
-        "20",
-    ];
+    let mut all = vec!["--engine", FAKE, "--size", SMALL, "--longest", "100"];
     all.extend_from_slice(words);
     (run(&all, keep.path(), mode), keep)
 }

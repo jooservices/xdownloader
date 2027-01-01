@@ -127,7 +127,6 @@ where
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::Duration;
 
     use serde_json::json;
     use tokio::io::AsyncReadExt;
@@ -172,9 +171,8 @@ mod tests {
         out.send(ToBrowser::fail(3, "a.b")).unwrap();
         let (closed, other) = tokio::io::duplex(1);
         drop(other);
-        tokio::time::timeout(Duration::from_secs(5), write_all(closed, inbox))
-            .await
-            .unwrap();
+        // A closed browser ends the writer by itself: no clock is needed to prove it.
+        write_all(closed, inbox).await;
     }
 
     #[tokio::test]

@@ -151,10 +151,14 @@ function listed(body: unknown): { name: string | null; state: "completed"; categ
 }
 
 async function waitForCalls(calls: unknown[], count: number): Promise<void> {
-  const until = Date.now() + 2000;
-  while (calls.length < count && Date.now() < until) {
+  while (calls.length < count) {
     await new Promise<void>((resolve) => setTimeout(resolve, 5));
   }
+}
+
+/** Lets the events that are already on their way run: for a call that must NOT happen. */
+async function settle(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
 }
 
 function listen(server: Server): Promise<void> {
@@ -433,7 +437,7 @@ describe("page files and one-time links", () => {
     }), fake.browser, undefined, ALLOW_ALL);
     fake.emit({ id: 28241, state: { current: "interrupted" } });
     fake.emit({ id: 28241, state: { current: "complete" } });
-    await waitForCalls(host.calls, 1);
+    await settle();
     expect(host.calls).toHaveLength(0);
     expect(fake.listeners.size).toBe(0);
   });

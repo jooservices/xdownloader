@@ -157,10 +157,7 @@ async fn ended_before_the_state_was_stored(script: &Arc<Script>) -> (TempDir, St
     store.execute_batch(refuse).unwrap();
     let id = engine.add(LINK).await;
     let file = engine.folder().join("a.bin");
-    for _ in 0..1000 {
-        if file.exists() {
-            break;
-        }
+    while !file.exists() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let dir = engine.end().await;

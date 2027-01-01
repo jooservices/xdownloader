@@ -84,7 +84,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 async fn wait_resolution_done(engine: &Engine, id: &str) -> Value {
-    for _ in 0..500 {
+    loop {
         let (status, body) = engine
             .call("GET", &format!("/resolutions/{id}"), None)
             .await;
@@ -94,21 +94,16 @@ async fn wait_resolution_done(engine: &Engine, id: &str) -> Value {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("resolution {id} did not finish");
 }
 
 async fn wait_verified(engine: &Engine, id: &str, wanted: &str) -> Value {
-    for _ in 0..500 {
+    loop {
         let item = engine.item(id).await;
         if item["verified"] == wanted {
             return item;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!(
-        "download {id} did not become verified={wanted}: {}",
-        engine.item(id).await
-    );
 }
 
 #[tokio::test]

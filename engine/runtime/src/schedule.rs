@@ -99,9 +99,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!task.is_finished());
         stop.send(true).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), task)
-            .await
-            .expect("the task ends")
-            .unwrap();
+        task.await.unwrap();
     }
 }

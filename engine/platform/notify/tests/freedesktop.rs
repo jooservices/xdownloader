@@ -24,7 +24,6 @@ mod linux {
 
     const PATH: &str = "/org/freedesktop/Notifications";
     const INTERFACE: &str = "org.freedesktop.Notifications";
-    const WAIT: Duration = Duration::from_secs(20);
     const ID: u32 = 7;
 
     /// What the service does with the next message.
@@ -137,7 +136,7 @@ mod linux {
     /// Says the same signal again and again until the program lets go: it may not be listening yet when the first comes.
     fn pump(connection: Connection, then: Then) {
         std::thread::spawn(move || {
-            for _ in 0..400 {
+            loop {
                 let sent = match then {
                     Then::Close => block_on(connection.emit_signal(
                         None::<()>,
@@ -203,7 +202,7 @@ mod linux {
     }
 
     fn next(events: &Receiver<Event>) -> Event {
-        events.recv_timeout(WAIT).expect("the service said nothing")
+        events.recv().expect("the service said nothing")
     }
 
     fn was_shown(events: &Receiver<Event>) -> Shown {

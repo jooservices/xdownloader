@@ -264,8 +264,28 @@ async fn a_gate_that_says_no_refuses_the_capture_once() {
     let one = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
     assert_eq!(code(&one), (403, "capture.refused"));
     assert_eq!(one.1["values"]["reason"], "gate.denied");
-    let two = call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
-    assert_eq!(code(&two), (403, "capture.refused"));
+    assert_eq!(world.fake.count(), 0);
+    assert_eq!(rows(&world).await, 1);
+}
+
+// The repeat is asked on a controlled clock: the window of the key is 3 s of the click's own time,
+// not of the machine, so a busy machine cannot let it run out between the two asks.
+#[tokio::test]
+async fn the_same_key_after_a_refusal_is_refused_again_without_asking_the_gate() {
+    let world = world().await;
+    *world.fake.refuse.lock().unwrap() = Some(ControlError::Denied {
+        code: "gate.denied".into(),
+    });
+    let ask = |at: i64| {
+        let (pool, downloads) = (world.pool.clone(), world.api.downloads.clone());
+        let body = serde_json::from_value::<CaptureInput>(input("https://a.test/f.zip"))
+            .unwrap()
+            .into_new("local")
+            .unwrap();
+        async move { offer(&pool, downloads.as_ref(), "k", body, at).await }
+    };
+    assert!(ask(10_000).await.is_err());
+    assert!(ask(10_500).await.is_err());
     assert_eq!(world.fake.count(), 0);
     assert_eq!(rows(&world).await, 1);
 }

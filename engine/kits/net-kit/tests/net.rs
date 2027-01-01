@@ -181,7 +181,8 @@ fn redirect_limit_returns_the_stable_failure_code() {
     assert_eq!(failure.code, "source.redirects");
 }
 
-#[tokio::test]
+// The clock is controlled: the one second is the stagger of the library, not the speed of the machine.
+#[tokio::test(start_paused = true)]
 async fn starts_the_next_address_while_the_first_is_silent() {
     let lane = TestLane::new([answers("example.test", &["192.0.2.1", "127.0.0.1"])])
         .with_silent(ip("192.0.2.1"));

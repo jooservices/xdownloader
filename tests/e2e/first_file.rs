@@ -34,7 +34,7 @@ async fn pause_and_resume_request_only_missing_bytes() {
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    world.wait_done_at_least(&id, 64 * MIB).await;
     assert_eq!(world.xdl(&["pause", &id]).await.code, 0);
     let paused = world.wait_for(&id, "paused").await;
     let done = paused["done"].as_u64().unwrap();
@@ -77,7 +77,7 @@ async fn a_killed_engine_goes_on_from_its_mark() {
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    world.wait_done_at_least(&id, 64 * MIB).await;
     world.kill_engine().await;
     valve.open();
     world.start_engine().await;

@@ -90,7 +90,7 @@ async fn resolved(engine: &Engine, body: &Value) -> Value {
     let (status, started) = engine.call("POST", "/resolutions", Some(body)).await;
     assert_eq!(status, 202, "{started}");
     let id = started["id"].as_str().unwrap().to_owned();
-    for _ in 0..500 {
+    loop {
         let (status, now) = engine
             .call("GET", &format!("/resolutions/{id}"), None)
             .await;
@@ -100,7 +100,6 @@ async fn resolved(engine: &Engine, body: &Value) -> Value {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("resolution {id} did not finish");
 }
 
 #[tokio::test]

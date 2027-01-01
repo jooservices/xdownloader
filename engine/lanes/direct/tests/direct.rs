@@ -139,7 +139,9 @@ async fn lookup_returns_every_answer_of_the_system_and_connect_opens_one_connect
 
 // AC3
 
-#[tokio::test]
+// The paused clock jumps to the lane's own limit when the connect stays silent, so the ten seconds
+// are measured on the controlled clock, not on the machine.
+#[tokio::test(start_paused = true)]
 async fn a_silent_address_is_unreachable_within_ten_seconds() {
     let started = tokio::time::Instant::now();
     let to = Endpoint {
