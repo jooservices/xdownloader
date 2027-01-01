@@ -749,6 +749,7 @@ actions = ["open_settings"]
 actions = ["open_settings"]
 
 ["secrets.denied"]
+status = 503
 actions = ["close"]
 
 ["secrets.locked"]
