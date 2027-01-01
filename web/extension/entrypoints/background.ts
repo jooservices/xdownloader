@@ -14,6 +14,7 @@ import { answerEngineOrigin } from "../capture/relay.ts";
 import { NOTICE_COMMAND, menus, registerMenus, runMenu, type MenuTools } from "../capture/menus.ts";
 import { answerRescan, type RescanTools } from "../capture/rescan.ts";
 import { QUIET_MS, SCROLL_LIMIT, pageHtml, scrollToEnd } from "../capture/scroll.ts";
+import { createTabMedia, watchTabResponses } from "../media/tabs.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
 
@@ -137,17 +138,40 @@ const formTools: FormTools = {
   keyHeld: (key) => policyStore.isKeyHeld(key),
 };
 
+const tabMedia = createTabMedia();
+let watchingTabMedia = false;
+
+async function startTabMediaWatch(): Promise<void> {
+  if (watchingTabMedia) return;
+  const webRequest = globalThis.chrome?.webRequest;
+  if (webRequest === undefined) return;
+  const granted = await chrome.permissions.contains({ permissions: ["webRequest"], origins: ["<all_urls>"] }).catch(() => false);
+  if (!granted || watchingTabMedia) return;
+  watchingTabMedia = true;
+  watchTabResponses(webRequest as unknown as Parameters<typeof watchTabResponses>[0], tabMedia);
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabMedia.clear(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url !== undefined) tabMedia.clear(tabId);
+});
+
 chrome.permissions.onAdded.addListener((added) => {
   const webRequestAdded = added.permissions?.includes("webRequest") || added.permissions?.includes("webRequestBlocking");
   const hostAdded = added.origins?.some((origin) => origin === "<all_urls>" || origin.startsWith("http://") || origin.startsWith("https://"));
   if (webRequestAdded || hostAdded) {
     void watchInline(inlineTools).catch(() => undefined);
     void watchForms(formTools).catch(() => undefined);
+    void startTabMediaWatch().catch(() => undefined);
   }
 });
 
 void watchInline(inlineTools).catch(() => undefined);
 void watchForms(formTools).catch(() => undefined);
+void startTabMediaWatch().catch(() => undefined);
 
 const PAGE_MARKERS = ["challenges.cloudflare.com", "hcaptcha.com", "google.com/recaptcha"];
 
@@ -206,6 +230,7 @@ const rescanTools: RescanTools = {
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   if (answerEngineOrigin(message, () => bridge.engineOrigin(), respond)) return;
+  if (tabMedia.answerMessage(message, sender.tab?.id, respond)) return;
   // The answer of a rescan comes later, so the channel stays open.
   if (answerRescan(message, sender.url, bridge.engineOrigin(), rescanTools, respond)) return true;
   const row = message as { type?: unknown; downloadId?: unknown };

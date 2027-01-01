@@ -2,6 +2,8 @@ import { languageOf, schemeOf } from "../capture/notice.ts";
 import { RESCAN_COMMAND } from "../capture/rescan.ts";
 import { answerMenuMessage } from "../capture/menus.ts";
 import { askEngineOrigin, relayRescan, relayVerify } from "../capture/relay.ts";
+import { hookDrm } from "../media/index.ts";
+import { MEDIA_DRM_EVENT, answerTabMediaQuery } from "../media/tabs.ts";
 import { startCaught, type NoticeEnv } from "./caught.content.tsx";
 
 function pageEnv(): NoticeEnv {
@@ -42,10 +44,21 @@ function rescanRelay(): void {
   });
 }
 
-// The background asks for the links of the selection and the HTML of the page, and shows notices.
+// The background and popup ask for links, HTML, images or media of the page, and show notices.
 chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+  const mediaAnswer = answerTabMediaQuery(message, document);
+  if (mediaAnswer !== undefined) {
+    respond(mediaAnswer);
+    return;
+  }
   answerMenuMessage(message, document, respond);
 });
+
+if (typeof navigator.requestMediaKeySystemAccess === "function") {
+  hookDrm(navigator as unknown as Parameters<typeof hookDrm>[0], () => {
+    void chrome.runtime.sendMessage({ type: MEDIA_DRM_EVENT }).catch(() => undefined);
+  });
+}
 
 relay();
 rescanRelay();

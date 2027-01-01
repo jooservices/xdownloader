@@ -152,6 +152,14 @@ describe('check-views.mjs', () => {
     assert.ok(lines.includes('check-views: ok, 1 view in 1 size'));
   });
 
+  it('AC1: V66, the media popup of the extension, opens with its sample data and has no fault at any of the sizes', LONG, async () => {
+    const run = await runCli(['V66'], root);
+    assert.equal(run.code, 0, run.output);
+    assert.match(run.output, /^V66: no picture V66-desktop\.png, not compared$/m);
+    assert.match(run.output, /^check-views: ok, 1 view in 6 sizes$/m);
+    assert.doesNotMatch(run.output, /axe/);
+  });
+
   it('AC1: V69, the popup of the extension, opens with its sample data and has no fault at any of the sizes', LONG, async () => {
     const run = await runCli(['V69'], root);
     assert.equal(run.code, 0, run.output);

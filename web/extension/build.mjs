@@ -72,6 +72,8 @@ await buildBundle(previewDir, resolve(here, "entrypoints/caught-preview.tsx"), "
 await writeFile(resolve(previewDir, "index.html"), previewPage("V68", "caught-preview", false));
 await buildBundle(previewDir, resolve(here, "entrypoints/popup-preview.tsx"), "popup-preview.js", false);
 await writeFile(resolve(previewDir, "popup.html"), previewPage("V69", "popup-preview", true));
+await buildBundle(previewDir, resolve(here, "entrypoints/popup-media-preview.tsx"), "popup-media-preview.js", false);
+await writeFile(resolve(previewDir, "popup-media.html"), previewPage("V66", "popup-media-preview", true));
 
 function previewPage(title, name, popup) {
   return `<!doctype html>
