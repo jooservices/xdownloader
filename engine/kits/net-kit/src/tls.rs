@@ -53,8 +53,11 @@ pub fn insecure_tls_value() -> Value {
 /// Builds a one-off `rustls::ClientConfig` that skips certificate chain and hostname checks while
 /// keeping TLS handshake signature verification intact.
 pub(crate) fn insecure_config(protocols: &[&[u8]]) -> Arc<ClientConfig> {
-    let verifier = Arc::new(SkipCertVerification::new());
-    let mut config = ClientConfig::builder()
+    let builder = ClientConfig::builder();
+    let verifier = Arc::new(SkipCertVerification::new(
+        builder.crypto_provider().signature_verification_algorithms,
+    ));
+    let mut config = builder
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
@@ -68,10 +71,8 @@ struct SkipCertVerification {
 }
 
 impl SkipCertVerification {
-    fn new() -> Self {
-        Self {
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        }
+    fn new(algorithms: WebPkiSupportedAlgorithms) -> Self {
+        Self { algorithms }
     }
 }
 

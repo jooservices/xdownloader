@@ -25,13 +25,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsConnector;
 use xd_core::{
     control::Failure,
-    lane::{Endpoint, Lane},
+    lane::{Endpoint, Lane, Stream},
     source::{Purpose, SourceError},
 };
 
 use crate::{
     connect, is_localhost, is_private, private_address,
     proxy::{Proxy, ResolvedKind, ResolvedProxy, resolve},
+    session::Session,
     tls::{InsecureTls, insecure_config},
     tunnel::{http_connect, socks4_connect, socks5_connect},
 };
@@ -106,6 +107,25 @@ impl Client {
         last.map_err(Failed::into_source)
     }
 
+    /// Opens one HTTP/1.1 connection for the address of `request` and sends nothing. Lane,
+    /// purpose, proxy and TLS are the ones of [`Client::send`]; HTTP/2 is never offered.
+    ///
+    /// # Errors
+    /// The same as [`Client::send`] before a request goes out.
+    pub async fn session(
+        &self,
+        lane: &dyn Lane,
+        request: &Request<Bytes>,
+    ) -> Result<Session, SourceError> {
+        let target = Target::of(request)?;
+        let proxy = resolve_for(request, &target)?;
+        let conn = self
+            .connect_to(lane, proxy.as_ref(), &target, request, false)
+            .await
+            .map_err(Failed::into_source)?;
+        Session::open(conn.io, conn.proxied).await
+    }
+
     async fn attempt(
         &self,
         lane: &dyn Lane,
@@ -114,36 +134,44 @@ impl Client {
         request: &Request<Bytes>,
         offer_h2: bool,
     ) -> Result<Response<Incoming>, Failed> {
-        match proxy {
-            Some(resolved) => {
-                self.attempt_proxied(lane, resolved, target, request, offer_h2)
-                    .await
-            }
-            None => self.attempt_direct(lane, target, request, offer_h2).await,
-        }
+        let conn = self
+            .connect_to(lane, proxy, target, request, offer_h2)
+            .await?;
+        exchange(conn, request).await
     }
 
-    async fn attempt_direct(
+    /// A connection to the address, through the proxy when there is one, with TLS when the
+    /// address is `https`. Nothing is sent over it.
+    async fn connect_to(
         &self,
         lane: &dyn Lane,
+        proxy: Option<&ResolvedProxy>,
         target: &Target,
         request: &Request<Bytes>,
         offer_h2: bool,
-    ) -> Result<Response<Incoming>, Failed> {
-        let stream = connect(lane, &target.endpoint, target.purpose)
-            .await
-            .map_err(|failure| Failed::Source(connect_error(failure)))?;
-        self.finish_stream(stream, target, request, offer_h2).await
+    ) -> Result<Conn, Failed> {
+        match proxy {
+            Some(resolved) => {
+                self.connect_proxied(lane, resolved, target, request, offer_h2)
+                    .await
+            }
+            None => {
+                let stream = connect(lane, &target.endpoint, target.purpose)
+                    .await
+                    .map_err(|failure| Failed::Source(connect_error(failure)))?;
+                self.finish_stream(stream, target, request, offer_h2).await
+            }
+        }
     }
 
-    async fn attempt_proxied(
+    async fn connect_proxied(
         &self,
         lane: &dyn Lane,
         proxy: &ResolvedProxy,
         target: &Target,
         request: &Request<Bytes>,
         offer_h2: bool,
-    ) -> Result<Response<Incoming>, Failed> {
+    ) -> Result<Conn, Failed> {
         let stream = connect(lane, &proxy.endpoint, Purpose::User)
             .await
             .map_err(|failure| Failed::Source(proxy_connect_error(failure)))?;
@@ -183,20 +211,16 @@ impl Client {
         target: &Target,
         request: &Request<Bytes>,
         offer_h2: bool,
-    ) -> Result<Response<Incoming>, Failed>
+    ) -> Result<Conn, Failed>
     where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        S: Stream + 'static,
     {
         if !target.secure {
-            let response = over_http1(stream, http1_proxy_request(request))
-                .await
-                .map_err(broken)?;
-            if response.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
-                return Err(Failed::Source(SourceError::Permanent(Failure::new(
-                    "proxy.sign_in",
-                ))));
-            }
-            return Ok(response);
+            return Ok(Conn {
+                io: Box::new(stream),
+                h2: false,
+                proxied: true,
+            });
         }
         let tunnel = http_connect(stream, &target.endpoint)
             .await
@@ -210,12 +234,16 @@ impl Client {
         target: &Target,
         request: &Request<Bytes>,
         offer_h2: bool,
-    ) -> Result<Response<Incoming>, Failed>
+    ) -> Result<Conn, Failed>
     where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        S: Stream + 'static,
     {
         if !target.secure {
-            return exchange(stream, false, request).await;
+            return Ok(Conn {
+                io: Box::new(stream),
+                h2: false,
+                proxied: false,
+            });
         }
         let config = self.tls_for(request, offer_h2);
         let tls = TlsConnector::from(config)
@@ -223,7 +251,11 @@ impl Client {
             .await
             .map_err(|error| Failed::Source(tls_error(error)))?;
         let h2 = matches!(tls.get_ref().1.alpn_protocol(), Some(b"h2"));
-        exchange(tls, h2, request).await
+        Ok(Conn {
+            io: Box::new(tls),
+            h2,
+            proxied: false,
+        })
     }
 
     fn tls_for(&self, request: &Request<Bytes>, offer_h2: bool) -> Arc<ClientConfig> {
@@ -328,21 +360,40 @@ impl Failed {
     }
 }
 
-async fn exchange<S>(
-    io: S,
+/// A connection that is ready for a request.
+struct Conn {
+    io: Box<dyn Stream>,
     h2: bool,
-    request: &Request<Bytes>,
-) -> Result<Response<Incoming>, Failed>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    if h2 {
-        over_http2(io, http2_request(request))
+    /// Plain HTTP through an HTTP proxy: the request has the absolute form.
+    proxied: bool,
+}
+
+async fn exchange(conn: Conn, request: &Request<Bytes>) -> Result<Response<Incoming>, Failed> {
+    if conn.proxied {
+        let response = over_http1(conn.io, http1_proxy_request(request, CLOSE))
+            .await
+            .map_err(broken)?;
+        return proxy_checked(response).map_err(Failed::Source);
+    }
+    if conn.h2 {
+        over_http2(conn.io, http2_request(request))
             .await
             .map_err(|_| Failed::Http2)
     } else {
-        over_http1(io, http1_request(request)).await.map_err(broken)
+        over_http1(conn.io, http1_request(request, CLOSE))
+            .await
+            .map_err(broken)
     }
+}
+
+/// The proxy asked for a sign-in, which this client does not give.
+pub(crate) fn proxy_checked(
+    response: Response<Incoming>,
+) -> Result<Response<Incoming>, SourceError> {
+    if response.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        return Err(SourceError::Permanent(Failure::new("proxy.sign_in")));
+    }
+    Ok(response)
 }
 
 async fn over_http1<S>(
@@ -374,10 +425,18 @@ where
     sender.send_request(request).await
 }
 
-/// HTTP/1.1 wants the path only, the site in `Host`, and one request for the connection.
-fn http1_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
+/// The value of `Connection` of a request that is the only one of its connection.
+pub(crate) const CLOSE: &str = "close";
+/// The value of `Connection` of a request of a session.
+pub(crate) const KEEP_ALIVE: &str = "keep-alive";
+
+/// HTTP/1.1 wants the path only and the site in `Host`.
+pub(crate) fn http1_request(
+    request: &Request<Bytes>,
+    connection: &'static str,
+) -> Request<Full<Bytes>> {
     let uri = request.uri();
-    let headers = http1_headers(request);
+    let headers = http1_headers(request, connection);
     let path = uri
         .path_and_query()
         .cloned()
@@ -386,8 +445,11 @@ fn http1_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
 }
 
 /// Plain HTTP over an HTTP proxy uses absolute-form URI (`http://host[:port]/path[?query]`).
-fn http1_proxy_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
-    let headers = http1_headers(request);
+pub(crate) fn http1_proxy_request(
+    request: &Request<Bytes>,
+    connection: &'static str,
+) -> Request<Full<Bytes>> {
+    let headers = http1_headers(request, connection);
     let uri = request.uri();
     let absolute = if uri.path_and_query().is_some() {
         uri.clone()
@@ -399,7 +461,7 @@ fn http1_proxy_request(request: &Request<Bytes>) -> Request<Full<Bytes>> {
     rebuilt(request, absolute, headers)
 }
 
-fn http1_headers(request: &Request<Bytes>) -> HeaderMap {
+fn http1_headers(request: &Request<Bytes>, connection: &'static str) -> HeaderMap {
     let uri = request.uri();
     let mut headers = request.headers().clone();
     headers.remove(HOST);
@@ -408,7 +470,7 @@ fn http1_headers(request: &Request<Bytes>) -> HeaderMap {
             .and_then(|site| HeaderValue::from_str(site.as_str()).ok())
             .map(|site| (HOST, site)),
     );
-    headers.insert(CONNECTION, HeaderValue::from_static("close"));
+    headers.insert(CONNECTION, HeaderValue::from_static(connection));
     headers
 }
 

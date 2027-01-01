@@ -365,3 +365,27 @@ async fn pac_proxy_in_client_fails_closed() {
     let err = Client::system().send(&TcpLane, req).await.unwrap_err();
     assert_eq!(perm_code(err), "proxy.refused");
 }
+
+#[tokio::test]
+async fn a_session_over_an_http_proxy_sends_the_absolute_form_and_maps_407_ac1() {
+    let server = FakeServer::start(1).await;
+    server.file("/f.bin", 64);
+    let (proxy_port, seen) = spawn_http_proxy(None).await;
+    let link = format!("{}/f.bin", server.url);
+    let req = user_get(&link, fixed(ProxyKind::Http, proxy_port, vec![]));
+    let mut session = Client::system().session(&TcpLane, &req).await.unwrap();
+    let resp = session.send(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), 64);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [format!("GET {link} HTTP/1.1")]
+    );
+
+    let (port_407, _) = spawn_http_proxy(Some(407)).await;
+    let req = user_get(&link, fixed(ProxyKind::Http, port_407, vec![]));
+    let mut session = Client::system().session(&TcpLane, &req).await.unwrap();
+    let error = session.send(req).await.unwrap_err();
+    assert_eq!(perm_code(error), "proxy.sign_in");
+}
