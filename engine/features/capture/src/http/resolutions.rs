@@ -6,7 +6,9 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::Path;
-use axum::http::header::{CONTENT_TYPE, LOCATION};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
@@ -17,7 +19,9 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use xd_api_kit::{Guarded, Problem, Role, Routes};
 use xd_core::source::{Purpose, Request};
 
-use crate::app::resolve::{MAX_HTML_BYTES, Resolution, Resolutions, with_html};
+use crate::app::resolve::{
+    MAX_HTML_BYTES, PreviewError, Resolution, Resolutions, failure_of, with_html,
+};
 use crate::domain::input::Header;
 use crate::domain::link::well_formed;
 
@@ -49,6 +53,30 @@ fn invalid() -> Problem {
 
 fn missing() -> Problem {
     Problem::new(StatusCode::NOT_FOUND, "resolution.missing")
+}
+
+fn entry_missing() -> Problem {
+    Problem::new(StatusCode::NOT_FOUND, "resolution.entry_missing")
+}
+
+fn not_image() -> Problem {
+    Problem::new(StatusCode::CONFLICT, "resolution.not_image")
+}
+
+fn preview_too_large() -> Problem {
+    Problem::new(StatusCode::PAYLOAD_TOO_LARGE, "preview.too_large")
+}
+
+fn preview_problem(error: PreviewError) -> Problem {
+    match error {
+        PreviewError::MissingResolution => missing(),
+        PreviewError::MissingEntry => entry_missing(),
+        PreviewError::NotImage => not_image(),
+        PreviewError::TooLarge => preview_too_large(),
+        PreviewError::Upstream(source) => {
+            Problem::from_failure(StatusCode::BAD_GATEWAY, failure_of(source))
+        }
+    }
 }
 
 fn too_large() -> Problem {
@@ -151,11 +179,51 @@ pub async fn get(
     resolutions.get(&id).map(Json).ok_or_else(missing)
 }
 
-/// The routes of this part: a member starts a resolution, a viewer reads it.
+/// Fetches a resolved image entry over the engine's lane, proxy and header rules and serves it
+/// same-origin, up to 5 MB.
+#[utoipa::path(
+    get,
+    path = "/resolutions/{id}/entries/{n}/preview",
+    params(("id" = String, Path), ("n" = usize, Path)),
+    responses(
+        (status = 200, description = "Done", content_type = "application/octet-stream", body = String),
+        (status = 404, description = "resolution.missing or resolution.entry_missing", body = Problem),
+        (status = 409, description = "resolution.not_image", body = Problem),
+        (status = 413, description = "preview.too_large", body = Problem),
+        (status = 502, description = "source.unreachable", body = Problem),
+    )
+)]
+pub async fn preview(
+    Extension(resolutions): Extension<Arc<Resolutions>>,
+    Path((id, raw_index)): Path<(String, String)>,
+) -> Result<Response, Problem> {
+    let index = raw_index.parse::<usize>().map_err(|_| entry_missing())?;
+    let image = resolutions
+        .preview(&id, index)
+        .await
+        .map_err(preview_problem)?;
+    let content_type = HeaderValue::from_str(&image.content_type).map_err(|_| not_image())?;
+    let mut response = (StatusCode::OK, image.body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, content_type);
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
+    Ok(response)
+}
+
+/// The routes of this part: a member starts a resolution, a viewer reads it and its previews.
 pub fn routes(resolutions: Arc<Resolutions>) -> Guarded {
     let router = OpenApiRouter::new()
         .routes(routes!(post))
         .routes(routes!(get))
+        .routes(routes!(preview))
         .layer(Extension(resolutions))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(map_response(coded_limit));
@@ -167,6 +235,10 @@ pub fn routes(resolutions: Arc<Resolutions>) -> Guarded {
         needs: BTreeMap::from([
             ((Method::POST, "/resolutions"), Role::Member),
             ((Method::GET, "/resolutions/{id}"), Role::Viewer),
+            (
+                (Method::GET, "/resolutions/{id}/entries/{n}/preview"),
+                Role::Viewer,
+            ),
         ]),
     }
 }

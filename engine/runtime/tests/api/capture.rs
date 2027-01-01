@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use xd_api_kit::{Actor, Role, Via, assemble, compare, document};
 use xd_runtime::http::capture;
 
-use crate::common::{Answer, answer, request, rig};
+use crate::common::{Answer, answer, answer_raw, request, rig};
 
 fn approved_spec() -> Value {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.yaml");
@@ -61,6 +61,7 @@ async fn mounted_capture_routes_match_openapi_yaml() {
         "/api/v1/capture-policy",
         "/api/v1/resolutions",
         "/api/v1/resolutions/{id}",
+        "/api/v1/resolutions/{id}/entries/{n}/preview",
         "/api/v1/link-checks",
     ] {
         assert!(paths.contains_key(path), "{path}");
@@ -162,6 +163,18 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
     )
     .await;
     missing_res.problem(404, "resolution.missing");
+
+    let missing_preview = send_as(
+        &router,
+        Method::GET,
+        "/api/v1/resolutions/res_none/entries/0/preview",
+        None,
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    missing_preview.problem(404, "resolution.missing");
 
     let check_body = Bytes::from(json!({ "links": ["http://127.0.0.1:17999/a.bin"] }).to_string());
     let refused_check = send_as(
@@ -368,6 +381,98 @@ async fn html_needs_exactly_one_page_link() {
     .await;
     let values = two.problem(422, "link.invalid");
     assert_eq!(values["field"], "links");
+}
+
+#[tokio::test]
+async fn mounted_resolution_preview_serves_images_and_refuses_files_ac1() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let png: &'static [u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 1024];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let is_head = buf[..n].starts_with(b"HEAD ");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                if !is_head {
+                    let _ = stream.write_all(png).await;
+                }
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let rig = rig().await;
+    let empty_registry = tokio::sync::RwLock::new(xd_core::module::Registry::default());
+    let (router, _) = assemble(
+        capture(&rig.state.pool, &empty_registry).await.unwrap(),
+        rig.state.clone(),
+    );
+    let page = format!("http://127.0.0.1:{port}/gallery");
+    let html = r#"<html><body><img src="/thumb.png"><a href="/files/a.zip">a</a></body></html>"#;
+    let started = post_html(&router, json!({ "links": [page], "html": html })).await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.body);
+    let id = started.body["id"].as_str().unwrap().to_owned();
+    read_done(&router, &id).await;
+
+    let mut image_req = request(
+        Method::GET,
+        &format!("/api/v1/resolutions/{id}/entries/0/preview"),
+        &[],
+        None,
+    );
+    image_req.extensions_mut().insert(Actor {
+        user: "alice".into(),
+        role: Role::Viewer,
+        via: Via::Web,
+    });
+    let image = answer_raw(&router, image_req).await;
+    assert_eq!(image.status, StatusCode::OK);
+    assert_eq!(image.header("content-type"), "image/png");
+    assert_eq!(image.bytes(), png);
+
+    let mut non_image = request(
+        Method::GET,
+        &format!("/api/v1/resolutions/{id}/entries/1/preview"),
+        &[],
+        None,
+    );
+    non_image.extensions_mut().insert(Actor {
+        user: "alice".into(),
+        role: Role::Viewer,
+        via: Via::Web,
+    });
+    answer_raw(&router, non_image)
+        .await
+        .problem(409, "resolution.not_image");
+
+    let mut missing = request(
+        Method::GET,
+        &format!("/api/v1/resolutions/{id}/entries/9/preview"),
+        &[],
+        None,
+    );
+    missing.extensions_mut().insert(Actor {
+        user: "alice".into(),
+        role: Role::Viewer,
+        via: Via::Web,
+    });
+    answer_raw(&router, missing)
+        .await
+        .problem(404, "resolution.entry_missing");
+
+    server_task.abort();
 }
 
 #[tokio::test]
