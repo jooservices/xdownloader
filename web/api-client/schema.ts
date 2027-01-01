@@ -8294,6 +8294,24 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description disk.failed, disk.denied, disk.folder_missing */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description disk.full */
+            507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     postImports: {
@@ -8306,6 +8324,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ListFile"];
+                "text/csv": string;
+                "text/plain": string;
             };
         };
         responses: {

@@ -75,3 +75,40 @@ async fn every_operation_is_in_the_approved_file_with_the_same_input_output_and_
     assert_eq!(methods("/api/v1/imports"), ["post"]);
     assert_eq!(methods("/api/v1/imports/{id}/applications"), ["post"]);
 }
+
+/// The answers and bodies of `/exports` and `/imports` that the code gives, each in both files.
+#[tokio::test]
+async fn exports_and_imports_list_every_answer_and_body_of_the_code_in_the_approved_file() {
+    let rig = rig().await;
+    let code = serde_json::to_value(document(vec![routes(rig.app.clone())])).unwrap();
+    let file = approved();
+    let errors = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/errors.toml"),
+    )
+    .expect("the codes");
+    for (name, root, path) in [
+        ("code", &code, "/api/v1/"),
+        ("api/openapi.yaml", &file, "/"),
+    ] {
+        let export = &root["paths"][format!("{path}exports")]["post"]["responses"];
+        for (status, word) in [("507", "disk.full"), ("500", "disk.failed")] {
+            let text = export[status]["description"].as_str().unwrap_or_default();
+            assert!(text.contains(word), "{name}: POST /exports {status} {text}");
+            assert!(
+                export[status]["content"]["application/problem+json"].is_object(),
+                "{name}: POST /exports {status} is a problem"
+            );
+            for each in text.split(", ") {
+                assert!(errors.contains(&format!("[\"{each}\"]")), "{each}");
+            }
+        }
+        let bodies = &root["paths"][format!("{path}imports")]["post"]["requestBody"]["content"];
+        for kind in ["application/json", "text/csv", "text/plain"] {
+            assert!(
+                bodies[kind].is_object(),
+                "{name}: POST /imports body {kind}"
+            );
+        }
+        assert!(bodies.get("multipart/form-data").is_none(), "{name}");
+    }
+}

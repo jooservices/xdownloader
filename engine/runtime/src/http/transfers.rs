@@ -252,6 +252,18 @@ fn file_name(format: Format) -> String {
     request_body = ExportBody,
     responses(
         (status = 201, description = "Created", body = Exported),
+        (
+            status = 500,
+            description = "disk.failed, disk.denied, disk.folder_missing",
+            content_type = "application/problem+json",
+            body = ProblemBody,
+        ),
+        (
+            status = 507,
+            description = "disk.full",
+            content_type = "application/problem+json",
+            body = ProblemBody,
+        ),
     ),
 )]
 pub(super) async fn export(
@@ -314,7 +326,11 @@ fn flags(known: &mut HashSet<String>, items: &[New]) -> Vec<bool> {
 #[utoipa::path(
     post,
     path = "/imports",
-    request_body = ListFileBody,
+    request_body(content(
+        (ListFileBody = "application/json"),
+        (String = "text/csv"),
+        (String = "text/plain"),
+    )),
     responses(
         (status = 201, description = "Created", body = ImportPreview),
         (status = 422, description = "import.newer, import.invalid", body = ProblemBody),
