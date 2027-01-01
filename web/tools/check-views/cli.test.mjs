@@ -127,7 +127,7 @@ describe('run', () => {
 
   it('checks every view of the table when none is named', async () => {
     const { job } = await start([]);
-    assert.deepEqual(job.views.map((view) => view.code), ['V02', 'V08', 'V10', 'V13', 'V14', 'V15', 'V16', 'V17', 'V18', 'V19', 'V20', 'V21', 'V22', 'V23', 'V24', 'V28', 'V30', 'V35', 'V39', 'V47', 'V48', 'V49']);
+    assert.deepEqual(job.views.map((view) => view.code), ['V02', 'V08', 'V10', 'V13', 'V14', 'V15', 'V16', 'V17', 'V18', 'V19', 'V20', 'V21', 'V22', 'V23', 'V24', 'V26', 'V28', 'V30', 'V35', 'V39', 'V47', 'V48', 'V49']);
   });
 
   it('takes a table of views of its own', async () => {
