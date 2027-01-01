@@ -1,19 +1,20 @@
-import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test, chromium, type BrowserContext } from "@playwright/test";
+import { expect, test as base, chromium, type BrowserContext } from "@playwright/test";
 
 import { readyWorker } from "./worker.ts";
 
 const extensionPath = resolve("dist/chrome-mv3");
-const t0 = Date.now();
-const trace = (line: string): void => {
-  console.log(`XDWL549 +${String(Date.now() - t0)}ms ${line}`);
-};
 
-async function withExtension(run: (context: BrowserContext, extensionHost: string, port: number) => Promise<void>): Promise<void> {
+interface Extension {
+  context: BrowserContext;
+  extensionHost: string;
+  port: number;
+}
+
+async function withExtension(run: (extension: Extension) => Promise<void>): Promise<void> {
   const profilePath = await mkdtemp(join(tmpdir(), "xdownloader-extension-"));
   const server = createServer((request, response) => {
     if (request.url === "/") {
@@ -38,43 +39,10 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
     context = await chromium.launchPersistentContext(profilePath, {
       channel: "chromium",
       headless: true,
-      args: [
-        `--disable-extensions-except=${extensionPath}`,
-        `--load-extension=${extensionPath}`,
-        "--enable-logging=stderr",
-        
-      ],
+      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
-    trace("launched");
-    context.on("console", (message) => {
-      if (message.text().includes("XDWL549")) trace(`console ${message.text()}`);
-    });
-    context.on("serviceworker", () => {
-      trace("playwright serviceworker event");
-    });
-    const first = context.pages()[0] ?? (await context.waitForEvent("page"));
-    const cdp = await context.newCDPSession(first);
-    cdp.on("ServiceWorker.workerVersionUpdated", (event) => {
-      trace(`version ${JSON.stringify(event.versions.map((v) => [v.runningStatus, v.status]))}`);
-    });
-    await cdp.send("ServiceWorker.enable");
-    trace("watching the worker versions");
-    const watchdog = setInterval(() => {
-      trace(`waiting: serviceWorkers=${String(context?.serviceWorkers().length)}`);
-      if (process.platform !== "win32") return;
-      const script =
-        "$p = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 6 | ForEach-Object { $_.Name + ':' + $_.PercentProcessorTime + '%' }; " +
-        "$c = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Where-Object { $_.Name -eq '_Total' }).PercentProcessorTime; " +
-        "$d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' }; " +
-        "'cpu=' + $c + '% disk=' + $d.PercentDiskTime + '% queue=' + $d.CurrentDiskQueueLength + ' top=' + ($p -join ' ')";
-      execFile("powershell", ["-NoProfile", "-Command", script], (_error, stdout) => {
-        trace(`load ${stdout.trim()}`);
-      });
-    }, 4000);
     const worker = await readyWorker(context);
-    clearInterval(watchdog);
-    trace("worker ready");
-    await run(context, new URL(worker.url()).host, address.port);
+    await run({ context, extensionHost: new URL(worker.url()).host, port: address.port });
   } finally {
     await context?.close();
     await new Promise<void>((resolveClose, rejectClose) => {
@@ -84,45 +52,50 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
   }
 }
 
+// The browser launch and the wait for the worker are set-up of the rig, not behaviour under test. On a Windows runner with a busy disk
+// they can take 20 s, so they run in a fixture without a time limit and do not use the 30 s of the test.
+const test = base.extend<{ extension: Extension }>({
+  extension: [
+    async ({}, use) => {
+      await withExtension(use);
+    },
+    { timeout: 0 },
+  ],
+});
+
 async function clickZip(context: BrowserContext, port: number): Promise<void> {
   const page = await context.newPage();
   await page.goto(`http://127.0.0.1:${String(port)}`);
   const download = page.waitForEvent("download");
-  trace("click");
   await page.getByRole("link", { name: "ZIP" }).click();
   await download;
-  trace("download event");
 }
 
-test("AC1 integration: one click on a ZIP is seen once", async () => {
-  await withExtension(async (context, extensionHost, port) => {
-    await clickZip(context, port);
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
-    trace("popup open");
-    await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
-    trace("popup ok");
-  });
+test("AC1 integration: one click on a ZIP is seen once", async ({ extension: { context, extensionHost, port } }) => {
+  await clickZip(context, port);
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
+  await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
 });
 
-test("AC2 integration: a browser without proxy catches a ZIP and explains the missing feature", async () => {
-  await withExtension(async (context, extensionHost, port) => {
-    await clickZip(context, port);
-    const options = await context.newPage();
-    await options.goto(`chrome-extension://${extensionHost}/options/index.html`);
-    await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
-  });
+test("AC2 integration: a browser without proxy catches a ZIP and explains the missing feature", async ({
+  extension: { context, extensionHost, port },
+}) => {
+  await clickZip(context, port);
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${extensionHost}/options/index.html`);
+  await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
 });
 
-test("XDWL-258 AC2 integration: without engine and host the browser downloads the file and opens nothing", async () => {
-  await withExtension(async (context, _extensionHost, port) => {
-    const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${String(port)}`);
-    const pages = context.pages().length;
-    const download = page.waitForEvent("download");
-    await page.getByRole("link", { name: "ZIP" }).click();
-    const file = await download;
-    expect(await file.failure()).toBeNull();
-    expect(context.pages()).toHaveLength(pages);
-  });
+test("XDWL-258 AC2 integration: without engine and host the browser downloads the file and opens nothing", async ({
+  extension: { context, port },
+}) => {
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${String(port)}`);
+  const pages = context.pages().length;
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "ZIP" }).click();
+  const file = await download;
+  expect(await file.failure()).toBeNull();
+  expect(context.pages()).toHaveLength(pages);
 });
