@@ -74,7 +74,10 @@ impl PartFiles {
         let mut at = range.start;
         while at < range.end {
             let len = u32::try_from((range.end - at).min(CHUNK)).unwrap_or(u32::MAX);
-            let part = disk.read_at(at, len).await.map_err(SourceError::Permanent)?;
+            let part = disk
+                .read_at(at, len)
+                .await
+                .map_err(SourceError::Permanent)?;
             if part.is_empty() {
                 return Err(SourceError::Permanent(Failure::new("file.missing")));
             }
@@ -130,7 +133,11 @@ mod tests {
             Fit::Generic
         }
 
-        async fn probe(&self, _req: &Request, _lane: &dyn Lane) -> Result<xd_core::source::Probe, SourceError> {
+        async fn probe(
+            &self,
+            _req: &Request,
+            _lane: &dyn Lane,
+        ) -> Result<xd_core::source::Probe, SourceError> {
             Ok(Probe {
                 items: vec![],
                 resumable: true,

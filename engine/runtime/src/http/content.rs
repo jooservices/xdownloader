@@ -191,7 +191,8 @@ impl App {
                 done: size,
             }]
         } else {
-            mark.as_ref().map_or_else(Vec::new, |mark| mark.pieces.clone())
+            mark.as_ref()
+                .map_or_else(Vec::new, |mark| mark.pieces.clone())
         };
         Ok(Stored {
             place,

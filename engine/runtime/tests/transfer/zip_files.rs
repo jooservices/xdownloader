@@ -103,7 +103,10 @@ async fn a_zip_at_one_percent_lists_its_files_and_costs_under_a_megabyte_ac1() {
     assert_eq!(status, 200, "{list}");
     assert_eq!(names(&list), NAMES);
     let first = &list[0];
-    let (size, done) = (first["size"].as_u64().unwrap(), first["done"].as_u64().unwrap());
+    let (size, done) = (
+        first["size"].as_u64().unwrap(),
+        first["done"].as_u64().unwrap(),
+    );
     assert!(size > 900_000_000, "{first}");
     assert!(done > 0 && done < size / 10, "{first}");
     assert_eq!(first["selected"], true);
@@ -161,7 +164,12 @@ async fn a_finished_zip_is_listed_from_the_disk_and_a_damaged_one_is_refused() {
             assert_eq!(list["code"], "zip.damaged");
         } else {
             assert_eq!(names(&list), NAMES);
-            assert!(list.as_array().unwrap().iter().all(|e| e["done"] == e["size"]));
+            assert!(
+                list.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|e| e["done"] == e["size"])
+            );
         }
         assert_eq!(script.ranges().len(), 1, "nothing is asked from the server");
         engine.end().await;
@@ -191,11 +199,20 @@ async fn a_download_that_has_not_been_probed_is_zip_not_a_zip_and_an_unknown_one
     let id = item["id"].as_str().unwrap();
 
     let (status, problem) = files(&engine, id).await;
-    assert_eq!((status, problem["code"].as_str()), (422, Some("zip.not_a_zip")));
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (422, Some("zip.not_a_zip"))
+    );
     let (status, problem) = files(&engine, "dl_none").await;
-    assert_eq!((status, problem["code"].as_str()), (404, Some("download.missing")));
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (404, Some("download.missing"))
+    );
     let (status, problem) = choose(&engine, "dl_none", &["a"], true).await;
-    assert_eq!((status, problem["code"].as_str()), (404, Some("download.missing")));
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (404, Some("download.missing"))
+    );
     engine.end().await;
 }
 
@@ -205,7 +222,12 @@ async fn files_are_chosen_and_the_choice_is_kept() {
 
     let (status, list) = choose(&engine, &id, &["big/two.bin", "readme.txt"], false).await;
     assert_eq!(status, 200, "{list}");
-    let selected: Vec<_> = list.as_array().unwrap().iter().map(|e| e["selected"].clone()).collect();
+    let selected: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["selected"].clone())
+        .collect();
     assert_eq!(selected, [json!(true), json!(false), json!(false)]);
     assert_eq!(files(&engine, &id).await.1, list);
 
@@ -219,17 +241,22 @@ async fn files_are_chosen_and_the_choice_is_kept() {
 #[tokio::test]
 async fn a_choice_that_leaves_nothing_or_names_no_file_is_files_none() {
     let (engine, id) = paused_zip(false).await;
-    let cases: [(&[&str], bool); 3] = [
-        (&NAMES, false),
-        (&["missing.txt"], true),
-        (&[], true),
-    ];
+    let cases: [(&[&str], bool); 3] = [(&NAMES, false), (&["missing.txt"], true), (&[], true)];
     for (paths, selected) in cases {
         let (status, problem) = choose(&engine, &id, paths, selected).await;
-        assert_eq!((status, problem["code"].as_str()), (422, Some("files.none")), "{paths:?}");
+        assert_eq!(
+            (status, problem["code"].as_str()),
+            (422, Some("files.none")),
+            "{paths:?}"
+        );
     }
     let (_, list) = files(&engine, &id).await;
-    assert!(list.as_array().unwrap().iter().all(|e| e["selected"] == true));
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["selected"] == true)
+    );
     engine.end().await;
 }
 
@@ -242,7 +269,10 @@ async fn the_choice_of_a_finished_download_is_files_fixed() {
 
     let (status, problem) = choose(&engine, &id, &["readme.txt"], false).await;
 
-    assert_eq!((status, problem["code"].as_str()), (409, Some("files.fixed")));
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (409, Some("files.fixed"))
+    );
     engine.end().await;
 }
 
@@ -255,6 +285,9 @@ async fn a_body_that_is_not_a_choice_is_refused() {
         .call("PATCH", &format!("/downloads/{id}/files"), Some(&body))
         .await;
 
-    assert_eq!((status, problem["code"].as_str()), (422, Some("link.invalid")));
+    assert_eq!(
+        (status, problem["code"].as_str()),
+        (422, Some("link.invalid"))
+    );
     engine.end().await;
 }

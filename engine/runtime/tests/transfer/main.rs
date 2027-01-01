@@ -12,5 +12,5 @@ mod queues;
 mod resolutions_and_checksum;
 mod rig;
 mod tags;
-mod zip_files;
 mod wiring;
+mod zip_files;

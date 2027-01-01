@@ -25,9 +25,9 @@ use xd_core::resume::{Mark, SavedPiece};
 use xd_core::source::Item;
 use xd_feature_library::domain::zip_index::{ZipEntry, entries};
 
+use super::App;
 use super::support::parse;
 use super::wire::ProblemBody;
-use super::App;
 use crate::range_read::{PartFiles, Remote};
 use crate::transfer::choose as choose_source;
 
@@ -128,7 +128,10 @@ fn item_of(download: &Snapshot, mark: Option<&Mark>) -> Item {
 
 impl App {
     /// The reader of the bytes of the download: the disk first, the server for the rest.
-    async fn part_files(&self, download: &Snapshot) -> Result<(PartFiles, Vec<SavedPiece>), Problem> {
+    async fn part_files(
+        &self,
+        download: &Snapshot,
+    ) -> Result<(PartFiles, Vec<SavedPiece>), Problem> {
         let stored = self.stored(download).await?;
         let item = item_of(download, stored.mark.as_ref());
         let chosen = choose_source(&self.registry, download).await;
@@ -194,7 +197,10 @@ async fn save_off(api: &ApiState, id: &str, off: BTreeSet<String>) -> Result<(),
     let id = id.to_owned();
     api.pool
         .write(move |tx| {
-            tx.execute("DELETE FROM core_choice WHERE download_id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM core_choice WHERE download_id = ?1",
+                params![id],
+            )?;
             for path in &off {
                 tx.execute(
                     "INSERT INTO core_choice(download_id, path) VALUES (?1, ?2)",
@@ -260,7 +266,12 @@ pub(super) async fn choose(
     let choice: Choice = parse(&body)?;
     let all = app.zip_entries(&download).await?;
     let known: BTreeSet<&str> = all.iter().map(|entry| entry.name.as_str()).collect();
-    if choice.paths.is_empty() || !choice.paths.iter().all(|path| known.contains(path.as_str())) {
+    if choice.paths.is_empty()
+        || !choice
+            .paths
+            .iter()
+            .all(|path| known.contains(path.as_str()))
+    {
         return Err(none());
     }
     let mut off = turned_off(&api, &id).await?;
