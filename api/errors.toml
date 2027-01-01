@@ -850,6 +850,9 @@ actions = ["start_over"]
 ["source.crashed"]
 actions = ["resume"]
 
+["source.credential"]
+actions = ["open_settings"]
+
 ["source.human_check"]
 actions = ["open_page"]
 

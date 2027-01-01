@@ -724,6 +724,8 @@
   "error.source.changed.text": "Tệp trên máy chủ khác với phần đã tải nên không ghép được. Tải lại từ đầu.",
   "error.source.crashed.title": "Nguồn dữ liệu bị dừng",
   "error.source.crashed.text": "Phần lấy dữ liệu dừng bất ngờ. Tiếp tục để thử lại.",
+  "error.source.credential.title": "Thông tin đăng nhập không dùng được",
+  "error.source.credential.text": "Thông tin đăng nhập đã lưu không có dạng tên:mật khẩu hoặc MIỀN\\tên:mật khẩu. Kiểm tra trong thiết lập.",
   "error.source.human_check.title": "Trang yêu cầu xác nhận là người",
   "error.source.human_check.text": "Trang web đang hỏi bạn có phải người thật không. Mở trang để xác nhận rồi tải lại.",
   "error.source.interrupted.title": "Kết nối bị ngắt",
