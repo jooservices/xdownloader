@@ -2,6 +2,7 @@
 //! with HTTP/2 when the server offers it.
 mod fetch;
 mod header;
+mod kerberos;
 mod name;
 mod ntlm;
 mod open;

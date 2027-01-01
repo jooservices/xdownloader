@@ -142,7 +142,7 @@ fn bad_response() -> SourceError {
     SourceError::Permanent(Failure::new("source.bad_response"))
 }
 
-/// Which (origin, secret) pairs a server has refused. Only hashes are kept, with a key that
+/// Which (sign-in, origin, secret, realm, KDC) a server or a KDC has refused. Only hashes are kept, with a key that
 /// exists only in this process, so nothing of a password can be read from it.
 pub(crate) struct Refused {
     state: RandomState,
@@ -157,18 +157,25 @@ impl Refused {
         }
     }
 
-    fn key(&self, origin: &str, secret: &Secret) -> u64 {
-        self.state.hash_one((origin, &secret.0))
+    /// `scheme` is the sign-in (`NTLM`, `Negotiate`); `realm` and `kdc` are empty for NTLM.
+    pub(crate) fn key(
+        &self,
+        scheme: &str,
+        origin: &str,
+        secret: &Secret,
+        (realm, kdc): (&str, &str),
+    ) -> u64 {
+        self.state.hash_one((scheme, origin, &secret.0, realm, kdc))
     }
 
-    fn has(&self, key: u64) -> bool {
+    pub(crate) fn has(&self, key: u64) -> bool {
         self.seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains(&key)
     }
 
-    fn add(&self, key: u64) {
+    pub(crate) fn add(&self, key: u64) {
         self.seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -178,29 +185,33 @@ impl Refused {
 
 /// Whether the server offers the scheme `NTLM` (alone, or in a list of challenges).
 pub(crate) fn offers_ntlm(headers: &HeaderMap) -> bool {
+    offers(headers, "NTLM")
+}
+
+/// Whether the server offers `scheme` (alone, or in a list of challenges).
+pub(crate) fn offers(headers: &HeaderMap, scheme: &str) -> bool {
+    challenges(headers).any(|challenge| token_after(challenge, scheme).is_some())
+}
+
+fn challenges(headers: &HeaderMap) -> impl Iterator<Item = &str> {
     headers
         .get_all(WWW_AUTHENTICATE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
-        .any(|challenge| scheme_of(challenge).is_some())
 }
 
-/// The token after `NTLM `, or an empty text for `NTLM` alone. `None` for any other scheme.
-fn scheme_of(challenge: &str) -> Option<&str> {
+/// The token after `scheme `, or an empty text for the scheme alone. `None` for any other scheme.
+fn token_after<'a>(challenge: &'a str, scheme: &str) -> Option<&'a str> {
     let challenge = challenge.trim();
-    let (scheme, token) = challenge.split_once(' ').unwrap_or((challenge, ""));
-    scheme.eq_ignore_ascii_case("NTLM").then(|| token.trim())
+    let (name, token) = challenge.split_once(' ').unwrap_or((challenge, ""));
+    name.eq_ignore_ascii_case(scheme).then(|| token.trim())
 }
 
-/// The challenge message of the server: `NTLM <token>`.
-fn challenge_of(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get_all(WWW_AUTHENTICATE)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(scheme_of)
+/// The message of the server: `<scheme> <token>`; the token.
+pub(crate) fn challenge_of(headers: &HeaderMap, scheme: &str) -> Option<String> {
+    challenges(headers)
+        .filter_map(|challenge| token_after(challenge, scheme))
         .find(|token| !token.is_empty())
         .map(str::to_owned)
 }
@@ -217,7 +228,7 @@ impl HttpSource {
         let store = self.secrets.as_ref().ok_or(SourceError::AuthRequired)?;
         let secret = store.open(reference).await.map_err(secret_failure)?;
         let origin = plan.url.origin().ascii_serialization();
-        let key = self.refused.key(&origin, &secret);
+        let key = self.refused.key("NTLM", &origin, &secret, ("", ""));
         if self.refused.has(key) {
             return Err(SourceError::AuthRequired);
         }
@@ -228,7 +239,7 @@ impl HttpSource {
         if first.status() != StatusCode::UNAUTHORIZED {
             return Ok(first);
         }
-        let challenge = challenge_of(first.headers());
+        let challenge = challenge_of(first.headers(), "NTLM");
         read_to_end(first).await?;
         let challenge = challenge.ok_or(SourceError::AuthRequired)?;
         let answer = signed(&mut session, plan, &handshake.authenticate(&challenge)?).await?;
@@ -246,10 +257,19 @@ async fn signed(
     plan: &Plan<'_>,
     token: &str,
 ) -> Result<Response<Incoming>, SourceError> {
+    session.send(authorized(plan, "NTLM", token)?).await
+}
+
+/// The request of `plan` with `Authorization: <scheme> <token>`, for this one request.
+pub(crate) fn authorized(
+    plan: &Plan<'_>,
+    scheme: &str,
+    token: &str,
+) -> Result<HttpRequest<Bytes>, SourceError> {
     let mut request: HttpRequest<Bytes> = build_request(plan);
-    let value = HeaderValue::from_str(&format!("NTLM {token}")).map_err(|_| bad_response())?;
+    let value = HeaderValue::from_str(&format!("{scheme} {token}")).map_err(|_| bad_response())?;
     request.headers_mut().insert(AUTHORIZATION, value);
-    session.send(request).await
+    Ok(request)
 }
 
 /// The connection takes the next request only when the body of this answer is gone.
@@ -262,7 +282,7 @@ async fn read_to_end(response: Response<Incoming>) -> Result<(), SourceError> {
         .map_err(|_| interrupted())
 }
 
-fn secret_failure(error: SecretError) -> SourceError {
+pub(crate) fn secret_failure(error: SecretError) -> SourceError {
     let code = match error {
         SecretError::Locked => "secrets.locked",
         SecretError::Missing => "secrets.missing",
@@ -341,29 +361,35 @@ mod tests {
             headers.append(WWW_AUTHENTICATE, HeaderValue::from_static(value));
         }
         assert!(!offers_ntlm(&headers));
-        assert_eq!(challenge_of(&headers), None);
+        assert_eq!(challenge_of(&headers, "NTLM"), None);
         headers.append(
             WWW_AUTHENTICATE,
             HeaderValue::from_static("Negotiate, nTlM"),
         );
         assert!(offers_ntlm(&headers));
-        assert_eq!(challenge_of(&headers), None);
+        assert_eq!(challenge_of(&headers, "NTLM"), None);
         headers.append(
             WWW_AUTHENTICATE,
             HeaderValue::from_static("NTLM  TlRMTVNTUA== "),
         );
-        assert_eq!(challenge_of(&headers).as_deref(), Some("TlRMTVNTUA=="));
+        assert_eq!(
+            challenge_of(&headers, "NTLM").as_deref(),
+            Some("TlRMTVNTUA==")
+        );
     }
 
     #[test]
     fn a_refusal_is_kept_for_the_same_origin_and_secret_only() {
         let refused = Refused::new();
         let (secret, other) = (Secret("a:b".to_owned()), Secret("a:c".to_owned()));
-        let key = refused.key("http://h:1", &secret);
+        let none = ("", "");
+        let key = refused.key("NTLM", "http://h:1", &secret, none);
         assert!(!refused.has(key));
         refused.add(key);
-        assert!(refused.has(refused.key("http://h:1", &secret)));
-        assert!(!refused.has(refused.key("http://h:2", &secret)));
-        assert!(!refused.has(refused.key("http://h:1", &other)));
+        assert!(refused.has(refused.key("NTLM", "http://h:1", &secret, none)));
+        assert!(!refused.has(refused.key("NTLM", "http://h:2", &secret, none)));
+        assert!(!refused.has(refused.key("NTLM", "http://h:1", &other, none)));
+        assert!(!refused.has(refused.key("Negotiate", "http://h:1", &secret, none)));
+        assert!(!refused.has(refused.key("NTLM", "http://h:1", &secret, ("R", "k:88"))));
     }
 }

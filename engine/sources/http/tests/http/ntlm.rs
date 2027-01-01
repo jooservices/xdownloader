@@ -37,6 +37,11 @@ impl Vault {
         })
     }
 
+    /// The references the store was asked for.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
     pub fn set(&self, text: &str) {
         *self.text.lock().unwrap() = Ok(text.to_owned());
     }
@@ -72,7 +77,7 @@ fn with_credential(link: &str) -> Request {
     }
 }
 
-fn code(error: SourceError) -> String {
+pub fn code(error: SourceError) -> String {
     match error {
         SourceError::AuthRequired => "source.sign_in".to_owned(),
         SourceError::Permanent(failure) => failure.code,

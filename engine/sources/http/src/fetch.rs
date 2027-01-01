@@ -1,5 +1,9 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
-use crate::{HttpSource, ntlm::offers_ntlm};
+use crate::{
+    HttpSource,
+    kerberos::{offers_negotiate, settings},
+    ntlm::offers_ntlm,
+};
 use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
@@ -98,8 +102,10 @@ impl HttpSource {
 }
 
 impl HttpSource {
-    /// `401 NTLM` for a request with a credential, at the origin of the link, is answered with the
-    /// sign-in of a new connection; every other answer goes on as it is.
+    /// `401` with `Negotiate` or `NTLM` for a request with a credential, at the origin of the link,
+    /// is answered with a sign-in: Kerberos when the server offers `Negotiate` and the request has
+    /// its settings, else NTLM of a new connection. This is the one place that decides; every other
+    /// answer goes on as it is.
     async fn signed_in(
         &self,
         req: &Request,
@@ -110,13 +116,19 @@ impl HttpSource {
         let Some(reference) = req.credential.as_deref() else {
             return Ok(response);
         };
-        let asked = response.status() == StatusCode::UNAUTHORIZED
-            && offers_ntlm(response.headers())
-            && is_home(req, plan.url);
-        if !asked {
+        if response.status() != StatusCode::UNAUTHORIZED || !is_home(req, plan.url) {
             return Ok(response);
         }
-        self.sign_in_ntlm(reference, plan, lane).await
+        let headers = response.headers();
+        if offers_negotiate(headers)
+            && let Some(found) = settings(&req.options)?
+        {
+            return self.sign_in_kerberos(reference, &found, plan, lane).await;
+        }
+        if offers_ntlm(headers) {
+            return self.sign_in_ntlm(reference, plan, lane).await;
+        }
+        Ok(response)
     }
 }
 
@@ -228,4 +240,42 @@ fn retry_after(headers: &HeaderMap) -> Option<u64> {
 /// The server answered something that cannot be right, for example `206` without a range.
 pub(crate) fn bad_response() -> SourceError {
     SourceError::Permanent(Failure::new("source.bad_response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ntlm::authorized;
+
+    #[test]
+    fn a_signed_request_holds_the_header_but_the_plan_and_the_request_never_do_ac3() {
+        let url = Url::parse("http://web.xdl.test/krb/secret.bin").unwrap();
+        let (method, body) = (Method::GET, Bytes::new());
+        let headers = vec![("X-Own".to_owned(), "1".to_owned())];
+        let plan = Plan {
+            url: &url,
+            method: &method,
+            headers: &headers,
+            body: &body,
+            range: "bytes=0-0",
+            if_range: None,
+            purpose: Purpose::User,
+            proxy: None,
+            insecure_tls: false,
+        };
+        let signed = authorized(&plan, "Negotiate", "dG9rZW4=").unwrap();
+        assert_eq!(signed.headers()["authorization"], "Negotiate dG9rZW4=");
+        assert!(
+            build_request(&plan)
+                .headers()
+                .get("authorization")
+                .is_none()
+        );
+        assert!(
+            headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("authorization"))
+        );
+        assert!(authorized(&plan, "Negotiate", "bad\ntoken").is_err());
+    }
 }
