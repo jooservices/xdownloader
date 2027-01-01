@@ -24,6 +24,10 @@ pub use app::remove::{Removed, TrashedFile, remove_files, restore};
 pub use app::tidy::{
     Presence, Record as TidyRecord, TIDY_EVERY, Tidy, expired, presence, presence_of,
 };
+pub use app::transfer::{
+    ListFile, ListItem, Reading, Row, VERSION, duplicate_flags, inspect, read, write_csv,
+    write_json,
+};
 pub use domain::category::{Categories, CategoryRow, Clock, choose};
 pub use domain::filter::{Clause, fold, parse};
 pub use domain::recent_folders::{SETTINGS_SCHEMA, remember, remembered};
