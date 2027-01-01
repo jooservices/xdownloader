@@ -1,0 +1,1 @@
+{"version":1,"sequence":42,"issued":"2027-01-02T00:00:00Z","expires":"2027-04-02T00:00:00Z","sites":[{"id":"example","match":"https://example.com/*","extract":{"links":"a[href$='.zip']"}},{"id":"example2","match":"https://example.org/*","extract":{"links":"a.download"}}]}
