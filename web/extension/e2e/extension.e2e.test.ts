@@ -48,18 +48,18 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
     context.on("console", (message) => {
       if (message.text().includes("XDWL549")) trace(`console ${message.text()}`);
     });
-    const ctx = context;
+    context.on("serviceworker", () => {
+      trace("playwright serviceworker event");
+    });
+    const first = context.pages()[0] ?? (await context.waitForEvent("page"));
+    const cdp = await context.newCDPSession(first);
+    cdp.on("ServiceWorker.workerVersionUpdated", (event) => {
+      trace(`version ${JSON.stringify(event.versions.map((v) => [v.runningStatus, v.status]))}`);
+    });
+    await cdp.send("ServiceWorker.enable");
+    trace("watching the worker versions");
     const watchdog = setInterval(() => {
-      void (async () => {
-        trace(`waiting: serviceWorkers=${String(ctx.serviceWorkers().length)} pages=${ctx.pages().map((p) => p.url()).join(",")}`);
-        try {
-          const probe = ctx.pages().find((p) => p.url() === "chrome://extensions") ?? (await ctx.newPage());
-          if (probe.url() !== "chrome://extensions") await probe.goto("chrome://extensions");
-          trace(`extensions ${await probe.evaluate(async () => JSON.stringify((await chrome.developerPrivate.getExtensionsInfo({})).map((e) => ({ s: e.state, v: e.views.map((v) => v.type) }))))}`);
-        } catch (error) {
-          trace(`probe failed ${String(error)}`);
-        }
-      })();
+      trace(`waiting: serviceWorkers=${String(context?.serviceWorkers().length)}`);
     }, 4000);
     const worker = await readyWorker(context);
     clearInterval(watchdog);
