@@ -28,9 +28,14 @@ use xd_feature_capture::app::challenge::{Challenges, Looker, Never};
 use xd_feature_capture::app::fallback::watch as watch_fallback;
 use xd_feature_capture::domain::challenge::{EVENT as HUMAN_CHECK_EVENT, HUMAN_CHECK};
 use xd_feature_capture::domain::fallback::{
-    REFUSED, RETURN_EVENT, Try, after, full_headers, plain_headers,
+    REFUSED, RETURN_EVENT, Try, after, full_headers, plain_headers, return_event,
 };
+use xd_net_kit::BROWSER_LIKE_OPTION;
 use xd_store_kit::{Pool, stored_events};
+
+/// What the fake work sends for the browser-like way: the real source sends the Chrome profile.
+const CHROME_AGENT: &str =
+    "User-Agent: Mozilla/5.0 (X11; Linux x86_64) Chrome/142.0.0.0 Safari/537.36\r\n";
 
 // ---------- Pure unit tests of domain::fallback ----------
 
@@ -320,7 +325,10 @@ fn format_wire_request(d: &Snapshot, host: &str, path: &str) -> Vec<u8> {
     for (k, v) in &d.request.headers {
         raw.push_str(&format!("{k}: {v}\r\n"));
     }
-    if !has_ua {
+    let like_a_browser = d.request.options.get(BROWSER_LIKE_OPTION) == Some(&json!(true));
+    if like_a_browser && !has_ua {
+        raw.push_str(CHROME_AGENT);
+    } else if !has_ua {
         raw.push_str("User-Agent: xdownloader/0.1.0\r\n");
     }
     let payload = d.request.body.as_deref().unwrap_or_default();
@@ -654,7 +662,7 @@ fn capture_body(link: &str, name: &str, page: &str, headers: Value) -> Value {
 // ---------- Integration tests (AC1, AC2, non-403) ----------
 
 #[tokio::test]
-async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1() {
+async fn test_refused_tries_plain_full_headers_and_browser_like_then_returns_to_browser_ac2() {
     let server = TestServer::start(Arc::new(|_| (403, Vec::new()))).await;
     let harness = Harness::start().await;
     let mut rx = harness.api.events.0.subscribe();
@@ -700,16 +708,19 @@ async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1(
 
     assert_eq!(returned.0, 1);
     assert_eq!(returned.1, capture_id);
-    assert_eq!(returned.2, json!({ "link": link }));
+    assert_eq!(
+        returned.2,
+        json!({ "link": link, "tried": ["full_headers", "browser_like"] })
+    );
 
-    // Ensure no third engine request happens (BrowserLike is off).
+    // Ensure no fourth engine request happens.
     tokio::time::sleep(Duration::from_millis(80)).await;
 
     let seen = server.seen();
     assert_eq!(
         seen.len(),
-        2,
-        "expected exactly 2 engine requests: {seen:?}"
+        3,
+        "expected exactly 3 engine requests: {seen:?}"
     );
 
     // 1st request: plain — only session headers (Cookie, Authorization), no Referer or browser UA/Accept/Origin/Sec-*.
@@ -734,6 +745,10 @@ async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1(
         seen[1].header("referer"),
         Some("https://site.test/download-page")
     );
+
+    // 3rd request: the browser-like connection, with the headers of the full try.
+    assert_eq!(seen[2].header("cookie"), Some("sid=abc"));
+    assert_eq!(seen[2].header("user-agent"), Some("BrowserAgent/99.0"));
 
     // Capture ends refused with reason source.refused.
     let (get_status, got) = harness
@@ -760,7 +775,7 @@ async fn test_refused_tries_plain_then_full_headers_then_returns_to_browser_ac1(
     assert_eq!(again_status, 403);
     assert_eq!(again["code"], "capture.refused");
     assert_eq!(again["values"]["reason"], REFUSED);
-    assert_eq!(server.seen().len(), 2);
+    assert_eq!(server.seen().len(), 3);
 
     harness.stop().await;
 }
@@ -839,6 +854,93 @@ async fn test_referer_accepted_on_second_try_downloads_file_without_browser_retu
     );
 
     harness.stop().await;
+}
+
+#[tokio::test]
+async fn test_browser_like_connection_downloads_what_the_plain_tries_could_not_ac1() {
+    let payload: Vec<u8> = (0_u32..1000).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let server = TestServer::start(Arc::new(move |req| {
+        let agent = req.header("user-agent").unwrap_or_default();
+        if agent.contains("Chrome") && !agent.contains("xdownloader") {
+            (200, payload.clone())
+        } else {
+            (403, Vec::new())
+        }
+    }))
+    .await;
+    let harness = Harness::start().await;
+    let mut rx = harness.api.events.0.subscribe();
+    let body = capture_body(
+        &server.url("/secret.zip"),
+        "secret.zip",
+        "https://site.test/p",
+        json!([]),
+    );
+
+    let (status, created) = harness
+        .call(Method::POST, "/captures", Some("k-like"), Some(&body))
+        .await;
+    assert_eq!(status, 201, "{created}");
+
+    async {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Completed { .. }) => return,
+                Ok(Event::Module { name, .. }) if name == RETURN_EVENT => {
+                    panic!("capture.return must not be published when the third way succeeds");
+                }
+                _ => {}
+            }
+        }
+    }
+    .await;
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen[0].header("referer"), None);
+    assert_eq!(seen[1].header("referer"), Some("https://site.test/p"));
+    assert!(seen[2].header("user-agent").unwrap().contains("Chrome"));
+    let saved = std::fs::read(harness.dir.path().join("secret.zip")).unwrap();
+    assert_eq!(saved, expected);
+    let outbox = stored_events(&harness.pool).await.unwrap();
+    assert!(
+        !outbox
+            .iter()
+            .any(|e| matches!(&e.event, Event::Module { name, .. } if name == RETURN_EVENT))
+    );
+    harness.stop().await;
+}
+
+#[test]
+fn test_return_event_names_the_ways_tried_before_the_browser_ac2() {
+    let event = return_event(
+        "cap_1",
+        "https://a.test/f",
+        &[Try::FullHeaders, Try::BrowserLike],
+    );
+    let Event::Module {
+        name,
+        version,
+        subject,
+        data,
+    } = event
+    else {
+        panic!("a module event");
+    };
+    assert_eq!(
+        (name.as_str(), version, subject.as_str()),
+        (RETURN_EVENT, 1, "cap_1")
+    );
+    assert_eq!(
+        data,
+        json!({ "link": "https://a.test/f", "tried": ["full_headers", "browser_like"] })
+    );
+    let with_browser = return_event("c", "l", &[Try::FullHeaders, Try::Browser]);
+    let Event::Module { data, .. } = with_browser else {
+        panic!("a module event");
+    };
+    assert_eq!(data["tried"], json!(["full_headers"]));
 }
 
 #[tokio::test]
@@ -1635,6 +1737,18 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
     world
         .fake
         .set("dl_2", State::Failed, 0, Some(Failure::new(REFUSED)));
+    let _ = look(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &Never,
+        &cap_id,
+    )
+    .await
+    .unwrap();
+    world
+        .fake
+        .set("dl_3", State::Failed, 0, Some(Failure::new(REFUSED)));
     let (a, b) = tokio::join!(
         look(
             &world.pool,
@@ -1688,27 +1802,27 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
         Stop(stop_rx),
         Arc::new(Never),
     ));
-    // Wait for startup reconcile to finish while dl_3 is still queued.
+    // Wait for startup reconcile to finish while dl_4 is still queued.
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(
         read_capture_row(&world.pool, &lag_id).await,
-        Some(("waiting".into(), Some("dl_3".into())))
+        Some(("waiting".into(), Some("dl_4".into())))
     );
 
-    // Now fail dl_3 and overflow the capacity-1 channel without sending Event::Failed for dl_3.
+    // Now fail dl_4 and overflow the capacity-1 channel without sending Event::Failed for dl_4.
     world
         .fake
-        .set("dl_3", State::Failed, 0, Some(Failure::new(REFUSED)));
+        .set("dl_4", State::Failed, 0, Some(Failure::new(REFUSED)));
     for rev in 1..=4 {
         let _ = tx.send(Event::Removed {
             id: format!("dl_noise_{rev}"),
         });
     }
 
-    // Wait via Pool::read (never GET /captures/{id}) until the lag handler advances dl_3 -> dl_4.
+    // Wait via Pool::read (never GET /captures/{id}) until the lag handler advances dl_4 -> dl_5.
     loop {
         if read_capture_row(&world.pool, &lag_id).await
-            == Some(("waiting".into(), Some("dl_4".into())))
+            == Some(("waiting".into(), Some("dl_5".into())))
         {
             break;
         }
@@ -1716,7 +1830,7 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
     }
     assert_eq!(
         read_capture_row(&world.pool, &lag_id).await,
-        Some(("waiting".into(), Some("dl_4".into())))
+        Some(("waiting".into(), Some("dl_5".into())))
     );
 
     // Direct reconciliation afterwards is idempotent.
@@ -1730,7 +1844,7 @@ async fn test_watcher_handles_unrelated_race_lag_recovery_and_stop() {
     .unwrap();
     assert_eq!(
         read_capture_row(&world.pool, &lag_id).await,
-        Some(("waiting".into(), Some("dl_4".into())))
+        Some(("waiting".into(), Some("dl_5".into())))
     );
 
     drop(stop_tx);
@@ -1773,7 +1887,7 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     assert_eq!(status, 201);
     let id = created["id"].as_str().unwrap().to_owned();
 
-    // Plain attempt fails 403 -> retries with full headers (dl_2) -> also fails 403 -> refused.
+    // Plain attempt fails 403 -> full headers (dl_2) -> browser-like (dl_3) -> also fails 403 -> refused.
     world
         .fake
         .set("dl_1", State::Failed, 0, Some(Failure::new(REFUSED)));
@@ -1789,6 +1903,18 @@ async fn test_repeated_key_follows_controlled_clock_window_ac1() {
     world
         .fake
         .set("dl_2", State::Failed, 0, Some(Failure::new(REFUSED)));
+    let _ = look(
+        &world.pool,
+        world.api.downloads.as_ref(),
+        &world.api.events,
+        &Never,
+        &id,
+    )
+    .await
+    .unwrap();
+    world
+        .fake
+        .set("dl_3", State::Failed, 0, Some(Failure::new(REFUSED)));
     let refused = look(
         &world.pool,
         world.api.downloads.as_ref(),

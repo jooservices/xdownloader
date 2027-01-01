@@ -14,7 +14,7 @@ pub const RETURN_EVENT: &str = "capture.return";
 pub enum Try {
     /// Retry with every header the browser sent, plus `Referer` from the page when missing.
     FullHeaders,
-    /// Retry with a browser-like connection (wired by XDWL-156).
+    /// Retry with a connection that sends the handshake of a browser (best effort).
     BrowserLike,
     /// Give the download back to the browser.
     Browser,
@@ -102,13 +102,19 @@ pub fn full_request(mut request: Request, browser_headers: &[(String, String)]) 
     request
 }
 
-/// Builds the `capture.return` module event for `capture_id` and `link`.
+/// Builds the `capture.return` module event for `capture_id` and `link`. `tried` holds the ways
+/// of the engine that were refused, in order; the browser itself is not one of them.
 #[must_use]
-pub fn return_event(capture_id: &str, link: &str) -> Event {
+pub fn return_event(capture_id: &str, link: &str, tried: &[Try]) -> Event {
+    let tried: Vec<&str> = tried
+        .iter()
+        .filter(|way| **way != Try::Browser)
+        .map(|way| way.name())
+        .collect();
     Event::Module {
         name: RETURN_EVENT.to_owned(),
         version: 1,
         subject: capture_id.to_owned(),
-        data: json!({ "link": link }),
+        data: json!({ "link": link, "tried": tried }),
     }
 }
