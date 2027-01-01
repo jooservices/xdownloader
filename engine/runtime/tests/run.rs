@@ -13,6 +13,7 @@ use xd_runtime::{EngineFile, Options, StartError, acquire, run};
 
 fn options(home: &Path, port: u16) -> Options {
     Options {
+        rule_keys: Vec::new(),
         home: home.to_path_buf(),
         port,
         open_browser: false,
@@ -23,6 +24,7 @@ fn options(home: &Path, port: u16) -> Options {
 
 fn local(home: &Path) -> Options {
     Options {
+        rule_keys: Vec::new(),
         home: home.to_path_buf(),
         port: 0,
         open_browser: false,

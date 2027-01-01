@@ -18,6 +18,7 @@ const LIST: &str = "/api/v1/downloads";
 /// The engine opens the Web UI, so it makes a start code.
 fn browsing(dir: &tempfile::TempDir) -> Options {
     Options {
+        rule_keys: Vec::new(),
         home: dir.path().to_path_buf(),
         port: 0,
         open_browser: true,

@@ -71,6 +71,8 @@ pub struct Options {
     pub web_dir: Option<PathBuf>,
     /// An address named by the owner instead of `127.0.0.1` and the next free port.
     pub listen: Option<http::Listen>,
+    /// The public keys (minisign) that may sign the site rules, as the text of a `.pub` file or its second line.
+    pub rule_keys: Vec<String>,
 }
 
 /// Why the engine did not start.
@@ -501,8 +503,7 @@ async fn serve_inner(
     }
     let _lock = acquire(&options.home)?;
     EngineFile::remove(&options.home);
-    let log = Arc::new(Log::open(&options.home.join("logs")).map_err(StartError::Key)?);
-    let key = http::write_key(&options.home).map_err(StartError::Key)?;
+    let (log, key) = open_log_and_key(&options.home)?;
     let Some(pool) =
         damaged::store(&options.home, options.port, options.listen, &log, &stop).await?
     else {
@@ -548,7 +549,8 @@ async fn serve_inner(
         log.clone(),
     )
     .await?;
-    let (challenges, resolutions) = http::capture_shared(&registry).await;
+    let (challenges, resolutions, book, rules) =
+        capture_parts(&pool, &registry, &options.rule_keys, &clock, &log, &stop).await;
     let tidy = Arc::new(xd_feature_library::Tidy::new(
         pool.clone(),
         files.clone(),
@@ -578,20 +580,17 @@ async fn serve_inner(
     )
     .await;
     let modules = http::Modules::new(registry.clone(), manifests, settings).switching(switch);
-    let folder = damaged::folder(&options.home);
-    let backups = Arc::new(http::Backups::ready(
-        pool.clone(),
-        options.home.join("engine.db"),
-        folder.clone(),
-    ));
-    let daily = daily::Daily {
-        pool: pool.clone(),
-        folder,
-        log: log.clone(),
-        clock: Arc::new(daily::system_clock),
-    };
-    let features =
-        feature_routes(&pool, &registry, &cx, &ids, files, resolutions, app.clone()).await?;
+    let (backups, daily) = backups_and_daily(&pool, &options.home, &log);
+    let features = feature_routes(
+        &pool,
+        &registry,
+        &cx,
+        &ids,
+        files,
+        (resolutions, book.clone()),
+        app.clone(),
+    )
+    .await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let after = tokio::spawn(runner.listen(stop.clone()));
     // Subscribe and reconcile waiting captures before starting the scheduler so no early failure
@@ -603,11 +602,12 @@ async fn serve_inner(
         stop.clone(),
         challenges,
     ));
-    let clipboard = tokio::spawn(xd_feature_capture::app::clipboard::watch(
+    let clipboard = tokio::spawn(xd_feature_capture::app::clipboard::watch_with(
         pool.clone(),
         clipboard,
         events.clone(),
         stop.clone(),
+        book,
     ));
     let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);
@@ -644,11 +644,104 @@ async fn serve_inner(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = tokio::join!(copies, feed, starts, fallbacks, clipboard, after);
+    let _ = tokio::join!(copies, feed, starts, fallbacks, clipboard, rules, after);
     wind_down(&supervisor, &registry, &ids).await;
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
+}
+
+/// The copies of the database: the routes that make and restore them, and the daily copy.
+fn backups_and_daily(
+    pool: &xd_store_kit::Pool,
+    home: &Path,
+    log: &Arc<Log>,
+) -> (Arc<http::Backups>, daily::Daily) {
+    let folder = damaged::folder(home);
+    let backups = Arc::new(http::Backups::ready(
+        pool.clone(),
+        home.join("engine.db"),
+        folder.clone(),
+    ));
+    let daily = daily::Daily {
+        pool: pool.clone(),
+        folder,
+        log: log.clone(),
+        clock: Arc::new(daily::system_clock),
+    };
+    (backups, daily)
+}
+
+/// Opens the log of the engine and writes the key of the local API.
+fn open_log_and_key(home: &Path) -> Result<(Arc<Log>, http::LocalKey), StartError> {
+    let log = Log::open(&home.join("logs")).map_err(StartError::Key)?;
+    let key = http::write_key(home).map_err(StartError::Key)?;
+    Ok((Arc::new(log), key))
+}
+
+/// What the engine shares between the parts of capture: the looker of human checks, the page resolutions, the
+/// book of signed site rules and the task of its daily check.
+async fn capture_parts(
+    pool: &xd_store_kit::Pool,
+    registry: &RwLock<Registry>,
+    keys: &[String],
+    clock: &Clock,
+    log: &Arc<Log>,
+    stop: &Stop,
+) -> (
+    Arc<dyn xd_feature_capture::app::challenge::Challenges>,
+    Arc<xd_feature_capture::app::resolve::Resolutions>,
+    Arc<xd_feature_capture::app::rules::RuleBook>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (challenges, resolutions) = http::capture_shared(registry).await;
+    let (book, task) = site_rules(pool, registry, keys, clock, log, stop).await;
+    (challenges, resolutions, book, task)
+}
+
+/// The signed site rules: the book that the decisions read and the task of the daily check. When the store
+/// cannot give the rules, the book is empty and nothing is checked; the same store error stops the start
+/// where the routes are made.
+async fn site_rules(
+    pool: &xd_store_kit::Pool,
+    registry: &RwLock<Registry>,
+    keys: &[String],
+    clock: &Clock,
+    log: &Arc<Log>,
+    stop: &Stop,
+) -> (
+    Arc<xd_feature_capture::app::rules::RuleBook>,
+    tokio::task::JoinHandle<()>,
+) {
+    match http::capture_rules(pool, registry, keys, clock.clone()).await {
+        Ok((book, updater)) => {
+            let log = log.clone();
+            let run = updater.run(stop.clone(), move |outcome| note_rules(&log, outcome));
+            (book, tokio::spawn(run))
+        }
+        Err(error) => {
+            log.write("warn", "site rules unavailable", &[("code", error.code())]);
+            let empty = Arc::new(xd_feature_capture::app::rules::RuleBook::empty());
+            (empty, tokio::spawn(async {}))
+        }
+    }
+}
+
+/// Writes the result of one check of the site rules to the log: the code or the sequence, never the file.
+fn note_rules(log: &Log, outcome: &xd_feature_capture::app::rules::Outcome) {
+    use xd_feature_capture::app::rules::Outcome;
+    match outcome {
+        Outcome::Idle => {}
+        Outcome::Current => log.write("info", "site rules current", &[]),
+        Outcome::Loaded { sequence } => {
+            log.write(
+                "info",
+                "site rules loaded",
+                &[("sequence", &sequence.to_string())],
+            );
+        }
+        Outcome::Refused { code } => log.write("warn", "site rules refused", &[("code", code)]),
+    }
 }
 
 /// What runs of the downloads ends first, with what it stores, and then the modules stop.
@@ -691,7 +784,10 @@ async fn feature_routes(
     cx: &Context,
     ids: &[&str],
     files: Arc<DiskFiles>,
-    resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
+    capture: (
+        Arc<xd_feature_capture::app::resolve::Resolutions>,
+        Arc<xd_feature_capture::app::rules::RuleBook>,
+    ),
     app: Arc<http::App>,
 ) -> Result<Vec<xd_api_kit::Routes>, StartError> {
     let mut routes = http::insight(
@@ -702,7 +798,7 @@ async fn feature_routes(
     .await
     .map_err(StartError::Store)?;
     routes.extend(
-        http::capture_with(pool, registry, resolutions)
+        http::capture_ruled(pool, registry, capture.0, capture.1)
             .await
             .map_err(StartError::Store)?,
     );
@@ -921,6 +1017,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = watch::channel(false);
         let options = Options {
+            rule_keys: Vec::new(),
             home: dir.path().to_path_buf(),
             port: 0,
             open_browser: false,
@@ -999,6 +1096,7 @@ mod tests {
             let os = Arc::new(FakeOs::default());
             let (stop, rx) = watch::channel(false);
             let options = Options {
+                rule_keys: Vec::new(),
                 home: dir.path().to_path_buf(),
                 port: 0,
                 open_browser,
@@ -1219,10 +1317,21 @@ mod tests {
             dir.path(),
             desk,
         ));
-        let err = feature_routes(&pool, &registry, &cx, &[], files, resolutions, app)
-            .await
-            .err()
-            .expect("newer insight schema");
+        let err = feature_routes(
+            &pool,
+            &registry,
+            &cx,
+            &[],
+            files,
+            (
+                resolutions,
+                Arc::new(xd_feature_capture::app::rules::RuleBook::empty()),
+            ),
+            app,
+        )
+        .await
+        .err()
+        .expect("newer insight schema");
         assert!(matches!(err, StartError::Store(StoreError::Newer { .. })));
 
         let home = tempfile::tempdir().unwrap();
@@ -1242,6 +1351,7 @@ mod tests {
         drop(db);
         let (_stop, rx) = watch::channel(false);
         let options = Options {
+            rule_keys: Vec::new(),
             home: home.path().to_path_buf(),
             port: 0,
             open_browser: false,
