@@ -1,0 +1,15 @@
+[package]
+name = "wreq-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway trial of XDWL-152. Own empty workspace: never a member of the product workspace.
+[workspace]
+
+[dependencies]
+wreq = { version = "=0.16.5", features = ["stream"] }
+wreq-util = "=0.2.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+futures-util = "0.3"

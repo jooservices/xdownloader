@@ -1,0 +1,14 @@
+[package]
+name = "plain-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway trial of XDWL-152: a plain rustls client through reqwest (what the product would use without a browser-like library).
+[workspace]
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+futures-util = "0.3"
