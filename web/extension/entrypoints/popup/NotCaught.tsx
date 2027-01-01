@@ -232,7 +232,6 @@ export function NotCaught(): JSX.Element {
         readPolicy(),
         readMisses(),
       ]);
-      if (!mounted) return;
       const nextSite = webSite(tab?.url ?? "");
       const offered = await readOffer(nextSite, nextPolicy);
       if (!mounted) return;
