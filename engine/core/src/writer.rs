@@ -15,7 +15,7 @@ pub struct Chunk {
 /// Takes chunks in any order and keeps what was written since the last sync.
 pub struct Writer {
     file: Box<dyn FileHandle>,
-    attempt: u32,
+    attempt: u64,
     pieces: Vec<SavedPiece>,
     /// Sorted ranges that were written but not yet synced; they never touch each other.
     pending: Vec<Range<u64>>,
@@ -27,16 +27,20 @@ impl Writer {
     pub fn new(file: Box<dyn FileHandle>, attempt: u32, pieces: Vec<SavedPiece>) -> Self {
         Self {
             file,
-            attempt,
+            attempt: u64::from(attempt),
             pieces,
             pending: Vec::new(),
             synced: Vec::new(),
         }
     }
+    /// Moves to a newer attempt so chunks still queued by ended workers are dropped.
+    pub fn advance_attempt(&mut self) {
+        self.attempt = self.attempt.saturating_add(1);
+    }
     /// Writes the chunk where it belongs. A chunk of an old attempt, or without data, is dropped without an error.
     /// A failure of the disk, for example `disk.full`, comes back as it is and changes no piece.
     pub async fn write(&mut self, chunk: Chunk) -> Result<(), Failure> {
-        if chunk.attempt < self.attempt || chunk.data.is_empty() {
+        if u64::from(chunk.attempt) < self.attempt || chunk.data.is_empty() {
             return Ok(());
         }
         let end = chunk.offset.saturating_add(chunk.data.len() as u64);
