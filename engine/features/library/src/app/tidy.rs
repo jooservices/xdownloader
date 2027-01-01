@@ -98,8 +98,9 @@ pub fn expired(records: &[Record], days: u16, now: i64) -> Vec<String> {
         .collect()
 }
 
-/// The stored presence of a download and the time it was first seen finished. A download that was
-/// never checked is `Here` without a time.
+/// The stored presence of a download and its `library_presence` fallback finish time (used for
+/// downloads completed before completion times were recorded on the download row). A download that
+/// was never checked is `Here` without a time.
 ///
 /// # Errors
 /// The error of the store.
@@ -168,13 +169,36 @@ impl Tidy {
     /// Looks at the file of every finished download, stores what it finds and tells `Changed` for
     /// each one that is not what it was. Returns the records, so the caller can ask [`expired`].
     ///
+    /// Uses `library_presence.finished_at` (or `now` on the first check) as the finish time; prefer
+    /// [`Self::check_with`] when completion times from the download store are available.
+    ///
     /// # Errors
     /// The error of the store.
     pub async fn check(&self, items: &[Snapshot], now: i64) -> Result<Vec<Record>, StoreError> {
+        self.check_with(items, &HashMap::new(), now).await
+    }
+
+    /// Like [`Self::check`], using each download's recorded completion time from `finished_at`
+    /// when present. For downloads completed before completion times were recorded (absent from
+    /// `finished_at`), falls back to the stored `library_presence.finished_at` value, or `now` on
+    /// the first check.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub async fn check_with(
+        &self,
+        items: &[Snapshot],
+        finished_at: &HashMap<String, i64>,
+        now: i64,
+    ) -> Result<Vec<Record>, StoreError> {
         let known = self.known(items).await?;
         let mut found = Vec::with_capacity(items.len());
         for item in items {
-            let finished = known.get(&item.id).map_or(now, |(_, at)| *at);
+            let finished = finished_at
+                .get(&item.id)
+                .copied()
+                .or_else(|| known.get(&item.id).map(|(_, at)| *at))
+                .unwrap_or(now);
             let record = self.record_of(item, finished);
             let seen = self.look(&record).await;
             found.push((record, seen, item.revision));
@@ -186,7 +210,8 @@ impl Tidy {
                     let before = known.get(&record.id).map(|(was, _)| *was);
                     tx.execute(
                         "INSERT INTO library_presence(download_id, presence, finished_at) \
-                         VALUES (?1, ?2, ?3) ON CONFLICT(download_id) DO UPDATE SET presence = ?2",
+                         VALUES (?1, ?2, ?3) ON CONFLICT(download_id) DO UPDATE \
+                         SET presence = ?2, finished_at = ?3",
                         params![record.id, seen.as_str(), record.finished_at],
                     )?;
                     if before.unwrap_or(Presence::Here) != *seen {

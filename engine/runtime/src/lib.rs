@@ -52,6 +52,9 @@ pub use settings::Settings;
 /// The last port that is tried.
 pub const LAST_PORT: u16 = 17489;
 
+/// Source of Unix time in milliseconds, injectable for deterministic tests.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
 /// How the engine starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -277,12 +280,13 @@ struct Core {
     supervisor: Arc<Supervisor>,
 }
 
-/// The modules that run, the settings store that records a folder when a download is added, and
-/// the disk the engine may write to.
+/// The modules that run, the settings store that records a folder when a download is added, the
+/// disk the engine may write to, and the clock used for completion times.
 struct Prepared {
     modules: Vec<Arc<dyn Module>>,
     settings: Arc<Settings>,
     files: Arc<DiskFiles>,
+    clock: Clock,
 }
 
 /// The core: the store, the disk, the supervisor of the downloads and the modules. Downloads that
@@ -299,6 +303,7 @@ async fn core(
         modules: all,
         settings,
         files,
+        clock,
     } = prepared;
     let opened = store::SqliteDownloads::open(pool.clone()).await;
     let store = Arc::new(opened.map_err(StartError::Store)?);
@@ -314,7 +319,7 @@ async fn core(
         hub.clone(),
     ));
     let commands = Arc::new(
-        commands::Commands::new(store.clone(), work, events.clone())
+        commands::Commands::with_clock(store.clone(), work, events.clone(), clock)
             .with_settings(settings)
             .with_placement(registry.clone(), files.clone()),
     );
@@ -409,10 +414,33 @@ pub async fn serve(
 /// Why it could not start; see [`StartError`].
 pub async fn serve_with_clipboard(
     options: Options,
+    stop: Stop,
+    all: Vec<Arc<dyn Module>>,
+    computer: Computer,
+    clipboard: Arc<dyn Clipboard>,
+) -> Result<(), StartError> {
+    serve_with_clock(
+        options,
+        stop,
+        all,
+        computer,
+        clipboard,
+        Arc::new(commands::now_ms),
+    )
+    .await
+}
+
+/// [`serve`] with a caller-provided clipboard adapter and clock (used by tests for deterministic time).
+///
+/// # Errors
+/// Why it could not start; see [`StartError`].
+pub async fn serve_with_clock(
+    options: Options,
     mut stop: Stop,
     mut all: Vec<Arc<dyn Module>>,
     computer: Computer,
     clipboard: Arc<dyn Clipboard>,
+    clock: Clock,
 ) -> Result<(), StartError> {
     let Computer { os, folder } = computer;
     if let Some(dir) = options.web_dir.as_ref().filter(|dir| !http::complete(dir)) {
@@ -458,6 +486,7 @@ pub async fn serve_with_clipboard(
             modules: wired,
             settings: settings.clone(),
             files: files.clone(),
+            clock: clock.clone(),
         },
         pool.clone(),
         &events,
@@ -472,15 +501,18 @@ pub async fn serve_with_clipboard(
         files.clone(),
         library_settings.clone(),
     ));
-    tidy::kick(&tidy, &cx.downloads);
-    let app = download_app(
-        &registry,
-        cx.files,
-        &folder,
-        desk,
-        supervisor.clone(),
-        resolutions.clone(),
-        tidy,
+    tidy::kick(&tidy, &cx.downloads, &desk.store, clock());
+    let app = Arc::new(
+        download_app(
+            &registry,
+            cx.files,
+            &folder,
+            desk,
+            supervisor.clone(),
+            resolutions.clone(),
+            tidy,
+        )
+        .with_clock(clock),
     );
     let runner = checksum::after_runner(
         pool.clone(),
@@ -600,12 +632,11 @@ fn download_app(
     supervisor: Arc<xd_core::supervisor::Supervisor>,
     resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
     tidy: Arc<xd_feature_library::Tidy>,
-) -> Arc<http::App> {
-    let app = http::App::new(registry.clone(), files, folder, desk)
+) -> http::App {
+    http::App::new(registry.clone(), files, folder, desk)
         .with_supervisor(supervisor)
         .with_resolutions(resolutions)
-        .with_tidy(tidy);
-    Arc::new(app)
+        .with_tidy(tidy)
 }
 
 /// Prepares the feature tables and returns the guarded routes of the mounted features.

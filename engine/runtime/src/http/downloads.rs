@@ -20,12 +20,17 @@ use super::support::{keyed, parse};
 use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
 use super::{App, DEFAULT_ROOT, PREFIX};
 
-/// The wire view of a download, including its library text and post-download step result.
+/// The wire view of a download, including its library text, post-download step result, presence,
+/// and completion time (`core_download.finished_at`, falling back to `library_presence.finished_at`
+/// for downloads completed before completion times were recorded).
 async fn render(api: &ApiState, snapshot: &Snapshot) -> Result<Download, Problem> {
     let text = text_of(&api.pool, &snapshot.id).await?;
     let step = result_of(&api.pool, &snapshot.id).await?;
-    let seen = presence_of(&api.pool, &snapshot.id).await?;
-    Ok(download(snapshot, text, step, seen))
+    let (presence, fallback) = presence_of(&api.pool, &snapshot.id).await?;
+    let finished = crate::store::finished_at(&api.pool, &snapshot.id)
+        .await?
+        .or(fallback);
+    Ok(download(snapshot, text, step, (presence, finished)))
 }
 
 async fn shown(

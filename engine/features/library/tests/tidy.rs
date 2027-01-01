@@ -282,3 +282,55 @@ async fn the_days_come_from_the_setting_and_a_wrong_value_means_never() {
         .unwrap();
     assert_eq!(rig.tidy.days(), 0);
 }
+
+#[tokio::test]
+async fn check_with_uses_recorded_completion_time_and_falls_back_to_library_presence() {
+    use std::collections::HashMap;
+
+    let rig = rig().await;
+    put(&rig, "recorded.bin");
+    put(&rig, "legacy.bin");
+    put(&rig, "unseen.bin");
+    let recorded = download("dl_recorded", "recorded.bin", "downloads");
+    let legacy = download("dl_legacy", "legacy.bin", "downloads");
+    let unseen = download("dl_unseen", "unseen.bin", "downloads");
+
+    // Seed legacy and stale library_presence rows to mimic pre-change records.
+    rig.tidy
+        .check(&[recorded.clone(), legacy.clone()], 500)
+        .await
+        .unwrap();
+    assert_eq!(
+        presence_of(&rig.pool, "dl_recorded").await.unwrap().1,
+        Some(500)
+    );
+    assert_eq!(
+        presence_of(&rig.pool, "dl_legacy").await.unwrap().1,
+        Some(500)
+    );
+
+    let times = HashMap::from([("dl_recorded".to_owned(), 100)]);
+    let items = [recorded, legacy, unseen];
+    let records = rig.tidy.check_with(&items, &times, 900).await.unwrap();
+    assert_eq!(records[0].finished_at, 100, "recorded completion time wins");
+    assert_eq!(
+        records[1].finished_at, 500,
+        "legacy row keeps library_presence fallback"
+    );
+    assert_eq!(
+        records[2].finished_at, 900,
+        "unseen legacy download falls back to first check time"
+    );
+    assert_eq!(
+        presence_of(&rig.pool, "dl_recorded").await.unwrap().1,
+        Some(100)
+    );
+    assert_eq!(
+        presence_of(&rig.pool, "dl_legacy").await.unwrap().1,
+        Some(500)
+    );
+    assert_eq!(
+        presence_of(&rig.pool, "dl_unseen").await.unwrap().1,
+        Some(900)
+    );
+}

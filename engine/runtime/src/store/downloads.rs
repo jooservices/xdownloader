@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, params};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use xd_core::admission::Limits;
 use xd_core::control::{Event, Failure, Page, Query, Snapshot, State, Target};
 use xd_core::resume::Mark;
@@ -17,7 +17,7 @@ use xd_test_kit::store_suite::{DownloadStore, StoreError};
 use super::page::{Key, build, place_key, token};
 use super::row::{COLUMNS, Raw, mark_of, mark_text, request_text, state_of};
 
-const MIGRATIONS: [Migration; 5] = [
+const MIGRATIONS: [Migration; 6] = [
     Migration {
         module: "core",
         version: 1,
@@ -42,6 +42,11 @@ const MIGRATIONS: [Migration; 5] = [
         module: "core",
         version: 5,
         sql: include_str!("choice.sql"),
+    },
+    Migration {
+        module: "core",
+        version: 6,
+        sql: include_str!("finished_at.sql"),
     },
 ];
 
@@ -137,15 +142,16 @@ impl SqliteDownloads {
     where
         F: FnOnce(&Tx<'_>, Option<State>) -> Result<(), Error> + Send + 'static,
     {
-        self.put_inner(s, mark, events, false, move |tx, before, _| {
+        self.put_inner(s, mark, events, false, None, move |tx, before, _| {
             after(tx, before)
         })
         .await
     }
 
-    /// Like [`Self::put_with`], preserving an existing row's `group_id`, `stop_queue_after` and
-    /// monotonic `revision` when saving supervisor transitions (the supervisor never mutates
-    /// `group` or `stop_queue_after` after creation).
+    /// Like [`Self::put_with`], preserving an existing row's `group_id`, `stop_queue_after`,
+    /// `finished_at` and monotonic `revision` when saving supervisor transitions (the supervisor
+    /// never mutates `group` or `stop_queue_after` after creation). When transitioning into
+    /// [`State::Completed`], records `completed_at` as `core_download.finished_at`.
     ///
     /// # Errors
     /// The same as [`Self::put`]: then nothing was written.
@@ -154,12 +160,14 @@ impl SqliteDownloads {
         s: &Snapshot,
         mark: Option<&Mark>,
         events: &[Event],
+        completed_at: Option<i64>,
         after: F,
     ) -> Result<(), Error>
     where
         F: FnOnce(&Tx<'_>, Option<State>, &Snapshot) -> Result<(), Error> + Send + 'static,
     {
-        self.put_inner(s, mark, events, true, after).await
+        self.put_inner(s, mark, events, true, completed_at, after)
+            .await
     }
 
     async fn put_inner<F>(
@@ -168,6 +176,7 @@ impl SqliteDownloads {
         mark: Option<&Mark>,
         events: &[Event],
         keep_patched: bool,
+        completed_at: Option<i64>,
         after: F,
     ) -> Result<(), Error>
     where
@@ -186,16 +195,20 @@ impl SqliteDownloads {
                     .as_ref()
                     .map(|row| state_of(&row.state))
                     .transpose()?;
+                let existing_finished = existing.as_ref().and_then(|row| row.finished_at);
                 if keep_patched && let Some(row) = existing {
                     apply_preserved(&mut snapshot, &mut events, row);
                 }
+                let finished_at =
+                    resolve_finished_at(existing_finished, previous, snapshot.state, completed_at);
                 let row = Raw::of(&snapshot);
                 tx.execute(
                     &format!(
-                        "INSERT OR REPLACE INTO core_download({COLUMNS}, normal_link) VALUES ({})",
+                        "INSERT OR REPLACE INTO core_download({COLUMNS}, normal_link, finished_at) \
+                         VALUES ({})",
                         marks()
                     ),
-                    row.values(normal_link),
+                    row.values(normal_link, finished_at),
                 )?;
                 tx.execute(
                     "INSERT OR REPLACE INTO library_search(download_id, folded) VALUES (?1, ?2)",
@@ -515,6 +528,32 @@ impl SqliteDownloads {
         text.as_deref().map(mark_of).transpose()
     }
 
+    /// Recorded completion times (`core_download.finished_at`) for the given download ids.
+    /// Downloads without a recorded completion time are omitted.
+    ///
+    /// # Errors
+    /// The error of the store.
+    pub async fn finished_times(&self, ids: &[String]) -> Result<HashMap<String, i64>, Error> {
+        let ids = ids.to_vec();
+        self.0
+            .read(move |db| {
+                let mut statement =
+                    db.prepare("SELECT finished_at FROM core_download WHERE id = ?1")?;
+                let mut found = HashMap::new();
+                for id in ids {
+                    let at: Option<i64> = statement
+                        .query_row(params![id], |row| row.get(0))
+                        .optional()?
+                        .flatten();
+                    if let Some(at) = at {
+                        found.insert(id, at);
+                    }
+                }
+                Ok(found)
+            })
+            .await
+    }
+
     /// Id of the newest stored download whose normalised link matches `link`.
     ///
     /// # Errors
@@ -594,8 +633,43 @@ async fn rebuild_search(pool: &Pool) -> Result<(), Error> {
     .await
 }
 
+/// Recorded completion time (`core_download.finished_at`) of one download, if present.
+///
+/// # Errors
+/// The error of the store.
+pub async fn finished_at(pool: &Pool, id: &str) -> Result<Option<i64>, Error> {
+    let id = id.to_owned();
+    pool.read(move |db| {
+        let at: Option<i64> = db
+            .query_row(
+                "SELECT finished_at FROM core_download WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(at)
+    })
+    .await
+}
+
 fn marks() -> String {
-    vec!["?"; 21].join(", ")
+    vec!["?"; 22].join(", ")
+}
+
+fn resolve_finished_at(
+    existing: Option<i64>,
+    previous: Option<State>,
+    state: State,
+    completed_at: Option<i64>,
+) -> Option<i64> {
+    if existing.is_some() {
+        return existing;
+    }
+    if state == State::Completed && previous != Some(State::Completed) {
+        return completed_at;
+    }
+    None
 }
 
 struct Existing {
@@ -603,24 +677,29 @@ struct Existing {
     group: Option<String>,
     revision: u64,
     stop_queue_after: Option<bool>,
+    finished_at: Option<i64>,
 }
 
 fn read_existing(tx: &Tx<'_>, id: &str) -> Result<Option<Existing>, Error> {
-    let row: Option<(String, Option<String>, i64, Option<bool>)> = tx
-        .query_row(
-            "SELECT state, group_id, revision, \
-             json_extract(request_json, '$.options.downloads.extras.stop_queue_after') \
-             FROM core_download WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    Ok(row.map(|(state, group, rev, stop_queue_after)| Existing {
-        state,
-        group,
-        revision: u64::try_from(rev).unwrap_or(0),
-        stop_queue_after,
-    }))
+    tx.query_row(
+        "SELECT state, group_id, revision, \
+         json_extract(request_json, '$.options.downloads.extras.stop_queue_after'), \
+         finished_at \
+         FROM core_download WHERE id = ?1",
+        params![id],
+        |r| {
+            let rev: i64 = r.get(2)?;
+            Ok(Existing {
+                state: r.get(0)?,
+                group: r.get(1)?,
+                revision: u64::try_from(rev).unwrap_or(0),
+                stop_queue_after: r.get(3)?,
+                finished_at: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Error::from)
 }
 
 fn apply_preserved(snapshot: &mut Snapshot, events: &mut [Event], existing: Existing) {
@@ -760,5 +839,29 @@ mod tests {
         for (kit, suite) in all {
             assert_eq!(outward(kit), suite);
         }
+    }
+
+    #[test]
+    fn resolve_finished_at_records_on_transition_and_preserves_existing() {
+        assert_eq!(
+            resolve_finished_at(Some(10), Some(State::Completed), State::Completed, Some(99)),
+            Some(10)
+        );
+        assert_eq!(
+            resolve_finished_at(None, Some(State::Running), State::Completed, Some(20)),
+            Some(20)
+        );
+        assert_eq!(
+            resolve_finished_at(None, Some(State::Completed), State::Completed, Some(20)),
+            None
+        );
+        assert_eq!(
+            resolve_finished_at(None, Some(State::Running), State::Completed, None),
+            None
+        );
+        assert_eq!(
+            resolve_finished_at(None, Some(State::Queued), State::Running, Some(20)),
+            None
+        );
     }
 }

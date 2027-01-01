@@ -4,5 +4,5 @@ mod page;
 mod row;
 
 pub(crate) use downloads::failure_of;
-pub use downloads::{SqliteDownloads, Turns};
+pub use downloads::{SqliteDownloads, Turns, finished_at};
 pub(crate) use page::{MAIN, UNPLACED};

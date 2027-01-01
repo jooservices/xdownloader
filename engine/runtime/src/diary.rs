@@ -13,14 +13,21 @@ use xd_store_kit::{StoreError, Tx, append};
 use crate::http::stop_queue_after_of;
 use crate::store::{SqliteDownloads, failure_of};
 
-/// Wraps the download store so every persisted state transition is recorded in `insight_log`.
+/// Wraps the download store so every persisted state transition is recorded in `insight_log`
+/// and transitions to [`State::Completed`] record their completion time in `core_download`.
 pub(crate) struct Diary {
     store: Arc<SqliteDownloads>,
+    clock: crate::Clock,
 }
 
 impl Diary {
+    #[cfg(test)]
     pub(crate) fn new(store: Arc<SqliteDownloads>) -> Self {
-        Self { store }
+        Self::with_clock(store, Arc::new(crate::commands::now_ms))
+    }
+
+    pub(crate) fn with_clock(store: Arc<SqliteDownloads>, clock: crate::Clock) -> Self {
+        Self { store, clock }
     }
 }
 
@@ -108,11 +115,18 @@ impl Keep for Diary {
         let id = download.id.clone();
         let state = download.state;
         let failure = download.failure.clone();
+        let now = (self.clock)();
         self.store
-            .put_from_supervisor(download, mark, events, move |tx, before, saved| {
-                record_change(tx, &id, before, state, failure.as_ref())?;
-                pause_queue_if_marked(tx, before, saved)
-            })
+            .put_from_supervisor(
+                download,
+                mark,
+                events,
+                Some(now),
+                move |tx, before, saved| {
+                    record_change(tx, &id, before, state, failure.as_ref())?;
+                    pause_queue_if_marked(tx, before, saved)
+                },
+            )
             .await
             .map_err(failure_of)
     }
@@ -435,5 +449,66 @@ mod tests {
         diary.save(&orphan, None, &[]).await.unwrap();
         orphan.state = State::Completed;
         diary.save(&orphan, None, &[]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn diary_records_completion_time_once_and_preserves_it_on_later_saves() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pool = xd_store_kit::open(&dir.path().join("xd.db")).await.unwrap();
+        let store = Arc::new(SqliteDownloads::open(pool.clone()).await.unwrap());
+        xd_insight::prepare(&pool).await.unwrap();
+
+        let clock_ms = Arc::new(AtomicI64::new(100));
+        let reader = clock_ms.clone();
+        let diary = Diary::with_clock(
+            store.clone(),
+            Arc::new(move || reader.load(Ordering::SeqCst)),
+        );
+
+        let id = "dl_done";
+        diary
+            .save(&snapshot(id, State::Queued, None), None, &[])
+            .await
+            .unwrap();
+        assert_eq!(crate::store::finished_at(&pool, id).await.unwrap(), None);
+
+        clock_ms.store(200, Ordering::SeqCst);
+        diary
+            .save(&snapshot(id, State::Running, None), None, &[])
+            .await
+            .unwrap();
+        assert_eq!(crate::store::finished_at(&pool, id).await.unwrap(), None);
+
+        clock_ms.store(300, Ordering::SeqCst);
+        diary
+            .save(&snapshot(id, State::Completed, None), None, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::store::finished_at(&pool, id).await.unwrap(),
+            Some(300)
+        );
+
+        // Saving the already-completed download later does not overwrite finished_at.
+        clock_ms.store(900, Ordering::SeqCst);
+        diary
+            .save(&snapshot(id, State::Completed, None), None, &[])
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::store::finished_at(&pool, id).await.unwrap(),
+            Some(300)
+        );
+        // Non-supervisor put also preserves the recorded completion time.
+        store
+            .put(&snapshot(id, State::Completed, None), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::store::finished_at(&pool, id).await.unwrap(),
+            Some(300)
+        );
     }
 }
