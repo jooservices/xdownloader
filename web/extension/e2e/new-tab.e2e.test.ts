@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, chromium, type BrowserContext, type Download, type Page } from "@playwright/test";
 
+import { readyWorker } from "./worker.ts";
+
 const extensionPath = resolve("dist/chrome-mv3");
 const BLOCK_POPUPS = 2;
 
@@ -77,7 +79,7 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
     };
     context.pages().forEach(watch);
     context.on("page", watch);
-    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    const worker = await readyWorker(context);
     await run({
       context,
       extensionHost: new URL(worker.url()).host,
