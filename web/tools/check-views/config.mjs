@@ -30,7 +30,7 @@ export function buildConfig(job) {
     servers.push(server(job.extension, job.extension.baseUrl));
   }
   if (servers.length > 0) {
-    config.webServer = servers.length === 1 ? servers[0] : servers;
+    config.webServer = servers;
   }
   return config;
 }
