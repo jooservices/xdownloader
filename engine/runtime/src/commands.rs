@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 use xd_core::control::{
-    ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Query, Snapshot,
-    State, Target,
+    ControlError, Desired, Downloads, Event, Events, Failure, New, Page, Patch, Plan, Query,
+    Snapshot, State, Target,
 };
 use xd_core::files::{Files, OnExisting, Removal};
 use xd_core::module::Registry;
@@ -268,7 +268,17 @@ fn validate_patch(now: &Snapshot, patch: &Patch) -> Result<RequestPatch, Control
         None => RequestPatch::default(),
         Some(request) => request_patch(&now.request, request).ok_or_else(not_ready)?,
     };
-    if patch.plan.is_some() || (patch.target.is_some() && now.state != State::Completed) {
+    if patch
+        .plan
+        .as_ref()
+        .is_some_and(|plan| !only_connections_changed(&now.plan, plan))
+        || (patch.plan.is_some()
+            && (patch.request.is_some()
+                || patch.group.is_some()
+                || patch.target.is_some()
+                || patch.urgent.is_some()))
+        || (patch.target.is_some() && now.state != State::Completed)
+    {
         return Err(not_ready());
     }
     if patch.urgent == Some(true) && now.state == State::Completed {
@@ -278,6 +288,12 @@ fn validate_patch(now: &Snapshot, patch: &Patch) -> Result<RequestPatch, Control
         check_headers_state(now.state)?;
     }
     Ok(changes)
+}
+
+fn only_connections_changed(current: &Plan, requested: &Plan) -> bool {
+    current.bytes_per_sec == requested.bytes_per_sec
+        && current.queue == requested.queue
+        && current.priority == requested.priority
 }
 
 fn denied(code: &str) -> ControlError {
@@ -364,9 +380,10 @@ impl Downloads for Commands {
         Ok(())
     }
 
-    /// `group`, `urgent`, `Extras.stop_queue_after`, `headers` (for held or paused downloads) and
-    /// `target` (for a completed download, which moves its file) are wired. The other choices cannot be changed while the supervisor holds the download, so
-    /// a change of them is refused with `engine.not_ready` and nothing is done.
+    /// The connection count, `group`, `urgent`, `Extras.stop_queue_after`, `headers` (for held or
+    /// paused downloads) and `target` (for a completed download, which moves its file) are wired.
+    /// Other plan choices cannot be changed while the supervisor holds the download, so a change
+    /// of them is refused with `engine.not_ready` and nothing is done.
     async fn patch(
         &self,
         id: &str,
@@ -375,6 +392,9 @@ impl Downloads for Commands {
     ) -> Result<(), ControlError> {
         let now = self.current(id, if_revision).await?;
         let changes = validate_patch(&now, &patch)?;
+        if let Some(plan) = patch.plan {
+            return self.supervisor.resize(id, plan.connections).await;
+        }
         let mut revision = now.revision;
         if let Some(target) = &patch.target {
             revision = self.apply_target(&now, target).await?;
@@ -495,6 +515,35 @@ mod tests {
         assert_eq!(a.len(), 29, "{a}");
         assert!(a[3..].bytes().all(|c| c.is_ascii_alphanumeric()));
         assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn patch_changes_only_the_connection_count_on_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let (commands, _) = commands(dir.path()).await;
+        let id = commands
+            .add(new("https://h/a.bin", Desired::Paused))
+            .await
+            .unwrap();
+        let before = commands.get(&id).await.unwrap();
+        let plan = Plan {
+            connections: Some(4),
+            ..before.plan.clone()
+        };
+
+        commands
+            .patch(
+                &id,
+                Patch {
+                    plan: Some(plan),
+                    ..Patch::default()
+                },
+                Some(before.revision),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(commands.get(&id).await.unwrap().plan.connections, Some(4));
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ pub enum Next {
 }
 
 /// A worker identifier used by the planner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkerId(pub u32);
 
 /// The part of an existing worker's range that a free worker may duplicate.

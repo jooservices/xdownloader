@@ -9,7 +9,7 @@ use crate::{
 };
 use hyper::{
     HeaderMap, StatusCode,
-    header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE},
+    header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE},
 };
 use xd_core::{
     lane::Lane,
@@ -49,7 +49,7 @@ fn size_and_resume(
     }
     check_status(status, headers)?;
     if status != StatusCode::PARTIAL_CONTENT {
-        return Ok((content_length(headers), accepts_ranges(headers)));
+        return Ok((content_length(headers), false));
     }
     let range = text(headers, CONTENT_RANGE.as_str())
         .and_then(|value| content_range(&value))
@@ -68,11 +68,6 @@ fn unsatisfied_size(status: StatusCode, headers: &HeaderMap) -> Option<u64> {
         .strip_prefix("bytes */")?
         .parse()
         .ok()
-}
-
-fn accepts_ranges(headers: &HeaderMap) -> bool {
-    text(headers, ACCEPT_RANGES.as_str())
-        .is_some_and(|value| value.to_ascii_lowercase().contains("bytes"))
 }
 
 pub(crate) fn content_length(headers: &HeaderMap) -> Option<u64> {

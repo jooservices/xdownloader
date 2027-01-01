@@ -298,6 +298,7 @@ async fn core(
     secrets: Arc<dyn Secrets>,
     os: Arc<dyn Os>,
     hub: Arc<xd_api_kit::ProgressHub>,
+    log: Arc<Log>,
 ) -> Result<Core, StartError> {
     let Prepared {
         modules: all,
@@ -313,11 +314,9 @@ async fn core(
     // the registry is made empty first and filled when the modules have started.
     let registry = Arc::new(RwLock::new(Registry::default()));
     let disk: Arc<dyn Files> = files.clone();
-    let work = Arc::new(transfer::Transfer::new(
-        registry.clone(),
-        disk.clone(),
-        hub.clone(),
-    ));
+    let work = Arc::new(
+        transfer::Transfer::new(registry.clone(), disk.clone(), hub.clone()).with_log(log),
+    );
     let commands = Arc::new(
         commands::Commands::with_clock(store.clone(), work, events.clone(), clock)
             .with_settings(settings)
@@ -493,6 +492,7 @@ pub async fn serve_with_clock(
         secrets.clone(),
         os.clone(),
         hub.clone(),
+        log.clone(),
     )
     .await?;
     let (challenges, resolutions) = http::capture_shared(&registry).await;

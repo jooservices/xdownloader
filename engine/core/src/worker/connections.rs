@@ -66,6 +66,7 @@ pub struct Worker {
     attempt: u32,
     attempts: AttemptClock,
     request: Request,
+    range_size: u64,
 }
 
 impl Worker {
@@ -76,12 +77,19 @@ impl Worker {
             attempt,
             attempts: AttemptClock::new(attempt),
             request: Request::default(),
+            range_size: MAX_CHUNK_BYTES as u64,
         }
     }
 
     /// Sets the request sent to the ranged source for each assigned range.
     pub fn with_request(mut self, request: Request) -> Self {
         self.request = request;
+        self
+    }
+
+    /// Sets the largest range request this worker opens at one time.
+    pub fn with_range_size(mut self, range_size: u64) -> Self {
+        self.range_size = range_size.max(1);
         self
     }
 
@@ -92,6 +100,7 @@ impl Worker {
             attempt: attempts.current(),
             attempts,
             request: Request::default(),
+            range_size: MAX_CHUNK_BYTES as u64,
         }
     }
 
@@ -117,14 +126,21 @@ impl Worker {
             if range.start >= range.end {
                 continue;
             }
-            let mut opened = ranged
-                .open(&self.request, &item, range.clone(), lane.as_ref())
-                .await?;
-            if opened.start != range.start {
-                return Err(SourceError::Permanent(Failure::new("source.no_ranges")));
-            }
-            if !read_range(&mut opened.stream, range, &self.attempts, &out, &stop).await? {
-                return Ok(());
+            let mut at = range.start;
+            while at < range.end {
+                let end = at.saturating_add(self.range_size).min(range.end);
+                let current = at..end;
+                let mut opened = ranged
+                    .open(&self.request, &item, current.clone(), lane.as_ref())
+                    .await?;
+                if opened.start != current.start {
+                    return Err(SourceError::Permanent(Failure::new("source.no_ranges")));
+                }
+                read_range(&mut opened.stream, current.clone(), &self.attempts, &out).await?;
+                at = end;
+                if is_stopped(&stop) {
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -143,33 +159,22 @@ async fn read_range(
     range: Range<u64>,
     attempts: &AttemptClock,
     out: &mpsc::Sender<Chunk>,
-    stop: &Stop,
-) -> Result<bool, SourceError> {
+) -> Result<(), SourceError> {
     let mut at = range.start;
     while at < range.end {
         let Some(data) = next(stream).await else {
-            return if is_stopped(stop) {
-                Ok(false)
-            } else {
-                Err(SourceError::Transient {
-                    retry_after_secs: None,
-                })
-            };
+            return Err(SourceError::Transient {
+                retry_after_secs: None,
+            });
         };
         let data = data?;
         let room = usize::try_from(range.end - at).unwrap_or(usize::MAX);
         let data = data.slice(..data.len().min(room));
         let count = data.len() as u64;
-        let written = send_chunks(at, data, attempts, out).await?;
-        if !written {
-            return Ok(false);
-        }
+        send_chunks(at, data, attempts, out).await?;
         at += count;
-        if is_stopped(stop) {
-            return Ok(false);
-        }
     }
-    Ok(true)
+    Ok(())
 }
 
 async fn send_chunks(
@@ -177,7 +182,7 @@ async fn send_chunks(
     data: Bytes,
     attempts: &AttemptClock,
     out: &mpsc::Sender<Chunk>,
-) -> Result<bool, SourceError> {
+) -> Result<(), SourceError> {
     for start in (0..data.len()).step_by(MAX_CHUNK_BYTES) {
         let end = (start + MAX_CHUNK_BYTES).min(data.len());
         if out
@@ -189,10 +194,12 @@ async fn send_chunks(
             .await
             .is_err()
         {
-            return Ok(false);
+            return Err(SourceError::Transient {
+                retry_after_secs: None,
+            });
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 async fn next(stream: &mut ByteStream) -> Option<Result<Bytes, SourceError>> {
@@ -257,7 +264,7 @@ mod tests {
 
     struct TestSource {
         requested: Arc<Mutex<Vec<Range<u64>>>>,
-        start: u64,
+        ignore_range: bool,
         bytes: Bytes,
         stop_on_open: Option<watch::Sender<bool>>,
     }
@@ -295,13 +302,13 @@ mod tests {
             range: Range<u64>,
             _: &dyn Lane,
         ) -> Result<Opened, SourceError> {
-            self.requested.lock().unwrap().push(range);
+            self.requested.lock().unwrap().push(range.clone());
             if let Some(stop) = &self.stop_on_open {
                 stop.send_replace(true);
             }
             Ok(Opened {
                 stream: Box::pin(Once(Some(self.bytes.clone()))),
-                start: self.start,
+                start: if self.ignore_range { 0 } else { range.start },
                 size: Some(self.bytes.len() as u64),
                 validator: None,
             })
@@ -320,12 +327,12 @@ mod tests {
         }
     }
 
-    fn source(start: u64, bytes: Bytes) -> (Arc<dyn Source>, RequestLog) {
+    fn source(bytes: Bytes) -> (Arc<dyn Source>, RequestLog) {
         let requested = Arc::new(Mutex::new(Vec::new()));
         (
             Arc::new(TestSource {
                 requested: requested.clone(),
-                start,
+                ignore_range: false,
                 bytes,
                 stop_on_open: None,
             }),
@@ -347,7 +354,7 @@ mod tests {
         assert_eq!(MAX_CONNECTIONS_PER_FILE, 32);
         let count = MAX_CHUNK_BYTES * 2 + 19;
         let data = Bytes::from(vec![7; count]);
-        let (source, requests) = source(0, data.clone());
+        let (source, requests) = source(data.clone());
         let (jobs_tx, jobs_rx) = mpsc::channel(2);
         jobs_tx.send(0..count as u64).await.unwrap();
         drop(jobs_tx);
@@ -384,15 +391,26 @@ mod tests {
         );
         assert_eq!(chunk_data(&chunks), data);
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].start, 0);
-        assert_eq!(requests[0].end, count as u64);
+        assert_eq!(
+            requests.as_slice(),
+            [
+                0..MAX_CHUNK_BYTES as u64,
+                MAX_CHUNK_BYTES as u64..(MAX_CHUNK_BYTES * 2) as u64,
+                (MAX_CHUNK_BYTES * 2) as u64..count as u64,
+            ]
+        );
     }
 
     /// AC2: a server that ignores a nonzero range is rejected after one request.
     #[tokio::test]
     async fn ac2_a_server_that_ignores_a_nonzero_range_is_rejected_after_one_request() {
-        let (source, requests) = source(0, Bytes::from_static(b"whole response"));
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let source: Arc<dyn Source> = Arc::new(TestSource {
+            requested: requested.clone(),
+            ignore_range: true,
+            bytes: Bytes::from_static(b"whole response"),
+            stop_on_open: None,
+        });
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
         jobs_tx.send(100..114).await.unwrap();
         drop(jobs_tx);
@@ -408,7 +426,7 @@ mod tests {
             result,
             Err(SourceError::Permanent(Failure { code, .. })) if code == "source.no_ranges"
         ));
-        let requests = requests.lock().unwrap();
+        let requests = requested.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].start, 100);
         assert_eq!(requests[0].end, 114);
@@ -422,7 +440,7 @@ mod tests {
         let (stop_sender, stop_receiver) = watch::channel(false);
         let source: Arc<dyn Source> = Arc::new(TestSource {
             requested: requested.clone(),
-            start: 0,
+            ignore_range: false,
             bytes: Bytes::from(vec![5; count]),
             stop_on_open: Some(stop_sender.clone()),
         });
@@ -451,7 +469,7 @@ mod tests {
         while let Some(chunk) = out_rx.recv().await {
             chunks.push(chunk);
         }
-        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks.len(), 1);
         assert!(
             chunks
                 .iter()
@@ -459,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             chunks.iter().map(|chunk| chunk.offset).collect::<Vec<_>>(),
-            [0, MAX_CHUNK_BYTES as u64, (MAX_CHUNK_BYTES * 2) as u64]
+            [0]
         );
         assert_eq!(requested.lock().unwrap().len(), 1);
         drop(stop_sender);
@@ -469,8 +487,8 @@ mod tests {
     #[tokio::test]
     async fn ac1_live_workers_use_the_new_attempt_after_the_writer_advances() {
         let length = MAX_CHUNK_BYTES;
-        let (first_source, _) = source(0, Bytes::from(vec![3; length]));
-        let (second_source, _) = source(0, Bytes::from(vec![4; length]));
+        let (first_source, _) = source(Bytes::from(vec![3; length]));
+        let (second_source, _) = source(Bytes::from(vec![4; length]));
         let (first_jobs_tx, first_jobs_rx) = mpsc::channel(1);
         first_jobs_tx.send(0..length as u64).await.unwrap();
         let (second_jobs_tx, second_jobs_rx) = mpsc::channel(1);

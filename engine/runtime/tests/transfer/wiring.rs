@@ -4,11 +4,35 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use xd_test_kit::FakeServer;
+use xd_test_kit::{Act, FakeServer};
 
 use crate::rig::{Ending, Engine, Plan, Script, Setup, content, content_with};
 
 const LINK: &str = "fake://host/a.bin";
+
+#[tokio::test]
+async fn ac2_ignore_range_uses_one_transfer_request_disables_resume_and_logs_no_ranges() {
+    const SIZE: u64 = 1_000_000;
+    let server = FakeServer::start(1).await;
+    server.file("/a.bin", SIZE);
+    server.script("/a.bin", vec![Act::IgnoreRange]);
+    let url = format!("{}/a.bin", server.url);
+    let script = Script::new(Plan::file(SIZE));
+    let engine = Engine::with(&script, Setup::RealHttp).await;
+
+    let id = engine.add(&url).await;
+    let done = engine.until(&id, "completed").await;
+
+    assert_eq!(done["resumable"], false);
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2, "one probe plus one transfer request");
+    assert_eq!(requests[0].range, Some(0..1));
+    assert_eq!(requests[1].range, Some(0..SIZE));
+    drop(requests);
+    let log = std::fs::read_to_string(engine.dir.path().join("home/logs/engine.log")).unwrap();
+    assert!(log.contains("source.no_ranges"), "{log}");
+    engine.end().await;
+}
 
 #[tokio::test]
 async fn paused_download_stays_paused_and_sends_no_request_ac1() {

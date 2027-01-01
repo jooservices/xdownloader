@@ -76,6 +76,11 @@ pub struct Report {
     connection_updates: watch::Receiver<Option<u16>>,
 }
 impl Report {
+    /// The attempt number of this download's current run.
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
     /// Sends a signal of this attempt.
     pub async fn signal(&self, signal: Signal) {
         self.inner

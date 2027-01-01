@@ -1,7 +1,6 @@
-//! The transfer side of the core: probes a link with the source that fits, loads the parts of the
-//! file one after the other, writes them through the files of the platform, and says what is safe.
-//! The planner with several connections comes with XDWL-133 and XDWL-138; until then one worker
-//! loads each download.
+//! The transfer side of the core: probes a link with the source that fits, loads planned ranges
+//! through a configurable worker pool, writes them through the files of the platform, and says what
+//! is safe.
 mod layout;
 mod meter;
 mod piece;
@@ -10,7 +9,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as Lock, PoisonError};
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::time::Instant;
 use xd_api_kit::ProgressHub;
 use xd_core::control::{Failure, Snapshot, Stop};
 use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
@@ -20,17 +20,25 @@ use xd_core::resume::{Mark, SavedPiece, Validator};
 use xd_core::source::{Probe, Source, Transfer as How};
 use xd_core::supervisor::{Report, Work};
 use xd_core::transition::Signal;
+use xd_core::worker::{ConnectionPool, PoolConfig, PoolEnd};
 use xd_core::writer::Writer;
 
 use layout::{Layout, decide, split};
-use piece::{Ended, Job, failure_of};
+use meter::Meter;
+use piece::failure_of;
 
 /// The end of the name of a file that is not complete.
 const PARTIAL: &str = ".dang-tai";
 
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Done,
+    Stopped,
+}
+
 /// A file that is being written, and what the mark needs to know about it.
 struct Live {
-    writer: Writer,
+    writer: Arc<Mutex<Writer>>,
     size: u64,
     validator: Option<Validator>,
     modified: Option<i64>,
@@ -43,6 +51,7 @@ pub(crate) struct Transfer {
     registry: Arc<RwLock<Registry>>,
     files: Arc<dyn Files>,
     hub: Arc<ProgressHub>,
+    log: Option<Arc<crate::Log>>,
     live: Lock<HashMap<String, Shared>>,
 }
 
@@ -56,8 +65,14 @@ impl Transfer {
             registry,
             files,
             hub,
+            log: None,
             live: Lock::default(),
         }
+    }
+
+    pub(crate) fn with_log(mut self, log: Arc<crate::Log>) -> Self {
+        self.log = Some(log);
+        self
     }
 
     fn lives(&self) -> std::sync::MutexGuard<'_, HashMap<String, Shared>> {
@@ -87,13 +102,13 @@ impl Transfer {
         &self,
         d: &Snapshot,
         (probe, mark): (Probe, Option<Mark>),
-        mut stop: Stop,
+        stop: Stop,
         report: &Report,
     ) -> Result<Ended, Failure> {
         let (source, lane) = choose(&self.registry, d).await?;
-        let How::Ranged(ranged) = source.transfer() else {
+        if !matches!(source.transfer(), How::Ranged(_)) {
             return Err(Failure::new("source.unsupported"));
-        };
+        }
         let resumable = probe.resumable;
         let item = probe
             .items
@@ -103,26 +118,58 @@ impl Transfer {
         let size = item
             .size
             .ok_or_else(|| Failure::new("source.size_unknown"))?;
+        if size > 0
+            && !resumable
+            && let Some(log) = &self.log
+        {
+            log.write("warn", "source.no_ranges", &[]);
+        }
         let layout = decide(mark.as_ref(), &item, size, resumable)?;
         let (handle, pieces) = self.open(&partial_place(d), size, layout).await?;
+        let writer = Arc::new(Mutex::new(Writer::new(
+            handle,
+            report.attempt(),
+            pieces.clone(),
+        )));
         let live = Arc::new(Mutex::new(Live {
-            writer: Writer::new(handle, 0, pieces.clone()),
+            writer: writer.clone(),
             size,
             validator: item.validator.clone(),
             modified: item.modified,
         }));
         self.lives().insert(d.id.clone(), live.clone());
-        let job = Job {
-            id: &d.id,
-            source: ranged,
-            lane: lane.as_ref(),
-            request: &d.request,
-            item: &item,
-            live: &live,
-            report,
-            hub: &self.hub,
-        };
-        job.run(&pieces, &mut stop).await
+        let initial_done = pieces.iter().map(|piece| piece.done).sum();
+        let (mut meter, first) = Meter::start(&d.id, Some(size), initial_done, Instant::now());
+        self.hub.put(first);
+        let (progress, mut progress_rx) = mpsc::channel(128);
+        let hub = Arc::clone(&self.hub);
+        let meter_task = tokio::spawn(async move {
+            while let Some(bytes) = progress_rx.recv().await {
+                if let Some(update) = meter.note(bytes, Instant::now()) {
+                    hub.put(update);
+                }
+            }
+        });
+        let result = ConnectionPool::new(PoolConfig::default())
+            .run(
+                source,
+                d.request.clone(),
+                item,
+                lane,
+                writer,
+                pieces,
+                resumable,
+                Some(progress),
+                report,
+                stop,
+            )
+            .await;
+        let _ = meter_task.await;
+        let result = result.map_err(failure_of)?;
+        Ok(match result.end {
+            PoolEnd::Complete => Ended::Done,
+            PoolEnd::Stopped => Ended::Stopped,
+        })
     }
 }
 
@@ -200,14 +247,22 @@ impl Work for Transfer {
 
     async fn progress(&self, download: &Snapshot) -> Option<(u64, Mark)> {
         let live = self.lives().get(&download.id).cloned()?;
-        let mut live = live.lock().await;
-        let pieces = live.writer.checkpoint().await.ok()?;
+        let (writer, size, validator, modified) = {
+            let live = live.lock().await;
+            (
+                Arc::clone(&live.writer),
+                live.size,
+                live.validator.clone(),
+                live.modified,
+            )
+        };
+        let pieces = writer.lock().await.checkpoint().await.ok()?;
         let done = pieces.iter().map(|piece| piece.done).sum();
         let mark = Mark {
             version: 1,
-            validator: live.validator.clone(),
-            size: Some(live.size),
-            modified: live.modified,
+            validator,
+            size: Some(size),
+            modified,
             pieces,
         };
         Some((done, mark))
