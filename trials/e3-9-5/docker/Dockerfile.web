@@ -1,0 +1,12 @@
+# Apache with mod_auth_gssapi: a web server that asks for "Negotiate" (Kerberos). Throwaway.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      apache2 libapache2-mod-auth-gssapi krb5-user krb5-config ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && a2enmod auth_gssapi headers >/dev/null
+COPY --chmod=644 krb5.conf /etc/krb5.conf
+COPY apache-trial.conf /etc/apache2/conf-enabled/trial.conf
+RUN printf 'secret-kerberos-body\n' > /var/www/html/secret.txt
+COPY web-entrypoint.sh /opt/web-entrypoint.sh
+CMD ["/opt/web-entrypoint.sh"]

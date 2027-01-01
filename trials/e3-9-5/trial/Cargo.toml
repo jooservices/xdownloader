@@ -1,0 +1,51 @@
+[package]
+name = "e3-9-5-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Throwaway trial of XDWL-194. Own empty workspace: never a member of the product workspace.
+[workspace]
+
+[features]
+sspi-lib = ["dep:sspi", "dep:url"]
+gss-lib = ["dep:libgssapi"]
+cross-lib = ["dep:cross-krb5", "dep:bytes"]
+ntlmclient-lib = ["dep:ntlmclient"]
+
+[dependencies]
+base64 = "0.22"
+sspi = { version = "=0.24.0", optional = true }
+url = { version = "2", optional = true }
+libgssapi = { version = "=0.11.0", optional = true }
+cross-krb5 = { version = "=0.5.0", optional = true }
+bytes = { version = "1", optional = true }
+ntlmclient = { version = "=0.2.0", optional = true }
+
+[[bin]]
+name = "baseline"
+path = "src/bin/baseline.rs"
+
+[[bin]]
+name = "sspi-trial"
+path = "src/bin/sspi_trial.rs"
+required-features = ["sspi-lib"]
+
+[[bin]]
+name = "gss-trial"
+path = "src/bin/gss_trial.rs"
+required-features = ["gss-lib"]
+
+[[bin]]
+name = "cross-trial"
+path = "src/bin/cross_trial.rs"
+required-features = ["cross-lib"]
+
+[[bin]]
+name = "ntlmclient-trial"
+path = "src/bin/ntlmclient_trial.rs"
+required-features = ["ntlmclient-lib"]
+
+[profile.release]
+# default release profile on purpose: sizes are comparable with the trial of XDWL-152

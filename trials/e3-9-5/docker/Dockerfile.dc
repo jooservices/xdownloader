@@ -1,0 +1,10 @@
+# Samba Active Directory domain controller (KDC + LDAP + NTLM) and a tiny NTLM web server. Throwaway.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      samba samba-ad-dc samba-ad-provision winbind krb5-user krb5-config libnss-winbind libpam-winbind smbclient \
+      python3 ldb-tools dnsutils iproute2 acl attr ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=755 dc-entrypoint.sh ntlm_http.py krb5.conf /opt/trial/
+RUN chmod +x /opt/trial/dc-entrypoint.sh
+ENTRYPOINT ["/opt/trial/dc-entrypoint.sh"]

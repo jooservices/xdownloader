@@ -1,0 +1,7 @@
+# The machine the candidates run on: MIT Kerberos runtime (for libgssapi) and the NTLM mechanism for GSS. Throwaway.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      krb5-user krb5-config libgssapi-krb5-2 gss-ntlmssp ca-certificates iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=644 krb5.conf /etc/krb5.conf
