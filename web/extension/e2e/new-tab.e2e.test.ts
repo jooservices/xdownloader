@@ -8,6 +8,10 @@ import { readyWorker } from "./worker.ts";
 
 const extensionPath = resolve("dist/chrome-mv3");
 const BLOCK_POPUPS = 2;
+const t0 = Date.now();
+const trace = (message: string): void => {
+  console.log(`TRACE +${String(Date.now() - t0)}ms ${message}`);
+};
 
 interface Rig {
   context: BrowserContext;
@@ -55,6 +59,7 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
       return;
     }
     zipRequests += 1;
+    trace(`zip request ${String(zipRequests)}`);
     response.writeHead(200, {
       "Content-Type": "application/zip",
       "Content-Disposition": "attachment; filename=sample.zip",
@@ -75,11 +80,21 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
     context = launched;
     const downloads: Download[] = [];
     const watch = (page: Page): void => {
-      page.on("download", (file) => downloads.push(file));
+      trace(`page watched ${page.url()}`);
+      page.on("close", () => trace(`page closed ${page.url()}`));
+      page.on("download", (file) => {
+        trace(`download ${file.suggestedFilename()}`);
+        downloads.push(file);
+      });
     };
+    context.on("console", (message) => {
+      if (message.text().includes("XDWL542")) trace(`console ${message.text()}`);
+    });
     context.pages().forEach(watch);
     context.on("page", watch);
+    trace("worker lookup");
     const worker = await readyWorker(context);
+    trace("worker ready");
     await run({
       context,
       extensionHost: new URL(worker.url()).host,
@@ -129,10 +144,14 @@ for (const browser of browsers) {
       await withRig({ channel: browser.channel ?? "chromium", blockPopups: false }, async (rig) => {
         const page = await openPage(rig);
         const opened = rig.context.waitForEvent("page");
+        trace("click");
         await realClick(page);
         const popup = await opened;
+        trace(`popup opened ${popup.url()} closed=${String(popup.isClosed())}`);
         await popup.waitForEvent("close");
+        trace("popup close awaited");
         await expect.poll(() => rig.downloads.length).toBe(1);
+        trace("download counted");
         expect(await rig.downloads[0]?.failure()).toBeNull();
         expect(rig.downloads[0]?.suggestedFilename()).toBe("sample.zip");
         const counter = await rig.context.newPage();
