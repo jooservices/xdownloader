@@ -8,6 +8,7 @@ mod downloads;
 mod groups;
 mod guarded;
 mod insight;
+mod lists;
 mod local_auth;
 mod notifications;
 mod openings;

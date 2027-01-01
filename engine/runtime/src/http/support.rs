@@ -17,6 +17,9 @@ use super::{OWNER, PREFIX};
 /// A draft is remembered for ten minutes.
 pub(super) const DRAFT_LIFE: Duration = Duration::from_secs(10 * 60);
 
+/// A read import is remembered for one hour.
+pub(super) const IMPORT_LIFE: Duration = Duration::from_secs(60 * 60);
+
 /// The body of a request as JSON. What is damaged, unknown or of the wrong type is `link.invalid`:
 /// the error catalogue has no code for a damaged body.
 pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Problem> {

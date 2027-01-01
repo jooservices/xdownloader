@@ -185,7 +185,7 @@ struct Ended {
 
 /// Wall time of this process that follows the clock of the runtime, so a paused clock of a test is
 /// followed too.
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     static START: LazyLock<(i64, Instant)> = LazyLock::new(|| {
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -252,7 +252,7 @@ fn restore(snapshot: Snapshot) -> Undo {
 }
 
 /// Every download that matches `query`, across every page.
-async fn listed(query: Query, downloads: &dyn Downloads) -> Vec<Snapshot> {
+pub(super) async fn listed(query: Query, downloads: &dyn Downloads) -> Vec<Snapshot> {
     let mut all = Vec::new();
     let mut after = None;
     loop {
@@ -818,6 +818,21 @@ async fn make(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Proble
         return finished(api, app, pack(id, ready, !dry_run), true).await;
     }
     let input = body.input(api, app).await?;
+    let ended = execute(input, api.downloads.as_ref()).await;
+    finished(api, app, ended, true).await
+}
+
+/// Adds these downloads as one operation, the way `POST /operations` with `add` does. The answer
+/// is the 202 of an operation; its results say which of the downloads were stored.
+pub(super) async fn add_all(
+    api: &ApiState,
+    app: &App,
+    items: Vec<New>,
+) -> Result<Response, Problem> {
+    let input = OperationInput {
+        action: Action::Add,
+        target: OperationTarget::Links(items),
+    };
     let ended = execute(input, api.downloads.as_ref()).await;
     finished(api, app, ended, true).await
 }

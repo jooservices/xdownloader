@@ -34,6 +34,7 @@ mod summary;
 mod support;
 mod tags;
 mod time;
+mod transfers;
 mod wire;
 mod zip_files;
 
@@ -81,7 +82,7 @@ pub use tags::mount as tags;
 pub use wire::ProbeAnswer;
 pub use zip_files::mount as zip_files;
 
-use support::{DRAFT_LIFE, Kept};
+use support::{DRAFT_LIFE, IMPORT_LIFE, Kept};
 
 /// The prefix of every route.
 pub(crate) const PREFIX: &str = "/api/v1";
@@ -117,6 +118,8 @@ pub struct App {
     tidy: Option<Arc<xd_feature_library::Tidy>>,
     /// The files of the ZIPs that were read, by download and size.
     listings: Kept<Arc<Vec<xd_feature_library::domain::zip_index::ZipEntry>>>,
+    /// The downloads of the imports that were read and not yet added.
+    imports: Kept<Arc<Vec<xd_core::control::New>>>,
 }
 
 impl App {
@@ -140,6 +143,7 @@ impl App {
             resolutions: None,
             tidy: None,
             listings: Kept::new(DRAFT_LIFE),
+            imports: Kept::new(IMPORT_LIFE),
         }
     }
 
@@ -226,6 +230,7 @@ pub fn routes(app: Arc<App>) -> Routes {
         .merge(file_routes())
         .merge(operation_routes())
         .merge(queue_routes())
+        .merge(transfer_routes())
         .layer(from_fn(local::mark))
         .layer(Extension(app));
     Routes {
@@ -248,6 +253,14 @@ fn operation_routes() -> OpenApiRouter<ApiState> {
         .routes(routes!(operations::start))
         .routes(routes!(operations::read))
         .routes(routes!(operations::reverse))
+}
+
+/// The routes that write the list to a file and read it back.
+fn transfer_routes() -> OpenApiRouter<ApiState> {
+    OpenApiRouter::new()
+        .routes(routes!(transfers::export))
+        .routes(routes!(transfers::preview))
+        .routes(routes!(transfers::apply))
 }
 
 /// The routes of the queues and of their order.
