@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 use xd_core::control::Failure;
 
+pub mod clipboard;
 pub mod fake;
+
+pub use clipboard::Clipboard;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

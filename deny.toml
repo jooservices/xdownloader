@@ -39,6 +39,16 @@ crate = "dtoa-short"
 allow = ["MPL-2.0"]
 crate = "selectors"
 
+# arboard 3.7 (MIT OR Apache-2.0, chosen in architecture.md for clipboard) depends on
+# clipboard-win and error-code on Windows, which are BSL-1.0 (permissive, compatible with MIT).
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "clipboard-win"
+
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "error-code"
+
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

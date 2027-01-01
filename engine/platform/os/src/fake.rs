@@ -1,8 +1,10 @@
 //! The fake computer for tests: it records requests and does nothing.
+use crate::clipboard::Clipboard;
 use crate::{Call, Os, PowerAction};
+use async_trait::async_trait;
 use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use xd_core::control::Failure;
 
 /// Records every request; with `refuse` set it answers `os.refused` and records nothing.
@@ -55,5 +57,44 @@ impl Os for FakeOs {
     }
     fn full_screen(&self) -> bool {
         self.is_full_screen.load(Ordering::SeqCst)
+    }
+}
+
+/// Fake clipboard for tests: returns whatever text the test puts in it and counts reads.
+#[derive(Default)]
+pub struct FakeClipboard {
+    /// Text returned by the next [`Clipboard::text`] call.
+    pub content: Mutex<Option<String>>,
+    /// Number of times [`Clipboard::text`] was called.
+    pub reads: AtomicUsize,
+}
+
+impl FakeClipboard {
+    /// Creates a fake clipboard holding `text`.
+    #[must_use]
+    pub fn with_text(text: impl Into<String>) -> Self {
+        Self {
+            content: Mutex::new(Some(text.into())),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// Replaces the current clipboard text (`None` simulates an empty or unavailable clipboard).
+    pub fn set(&self, text: Option<String>) {
+        *self.content.lock().unwrap() = text;
+    }
+
+    /// Returns how many times [`Clipboard::text`] has been called.
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Clipboard for FakeClipboard {
+    async fn text(&self) -> Option<String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.content.lock().unwrap().clone()
     }
 }
