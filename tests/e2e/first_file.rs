@@ -30,7 +30,9 @@ async fn pause_and_resume_request_only_missing_bytes() {
     let mut world = World::new().await;
     let valve = Valve::start(&world.server, 100_000_000).await;
     world.start_engine().await;
-    let run = world.xdl(&["add", &format!("{}{PATH}", valve.url)]).await;
+    let run = world
+        .xdl(&["add", &format!("{}{PATH}", valve.url), "--connections", "1"])
+        .await;
     assert_eq!(run.code, 0, "{}", run.err);
     let id = World::id_of(&run);
     valve.closed().await;

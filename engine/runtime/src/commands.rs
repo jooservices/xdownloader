@@ -679,7 +679,10 @@ mod tests {
                 ..Patch::default()
             },
             Patch {
-                plan: Some(Plan::default()),
+                plan: Some(Plan {
+                    bytes_per_sec: Some(1),
+                    ..Plan::default()
+                }),
                 ..Patch::default()
             },
             Patch {

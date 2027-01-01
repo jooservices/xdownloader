@@ -151,6 +151,7 @@ struct PoolState {
     map: Vec<Piece>,
     resumable: bool,
     desired: u16,
+    seed_total: u16,
     factory: WorkerFactory,
     workers: BTreeMap<WorkerId, WorkerSlot>,
     events_rx: mpsc::Receiver<WorkerEvent>,
@@ -200,6 +201,7 @@ impl PoolState {
             map,
             resumable: job.resumable,
             desired,
+            seed_total: desired,
             factory,
             workers: BTreeMap::new(),
             events_rx,
@@ -258,6 +260,7 @@ impl PoolState {
                 config,
                 free_speed(&self.speed_samples),
                 &mut self.seed_workers,
+                self.seed_total,
             )
             .await?;
         } else {
@@ -652,6 +655,7 @@ async fn dispatch_planned(
     config: PoolConfig,
     free_speed: u64,
     seed_workers: &mut u16,
+    seed_total: u16,
 ) -> Result<(), SourceError> {
     loop {
         let Some(idle) = idle_worker(workers) else {
@@ -663,8 +667,11 @@ async fn dispatch_planned(
         match planner::next(map, free_speed, config.min_split) {
             Next::Take(range) => {
                 let range = if *seed_workers > 0 {
+                    let seed_range_size = seed_range_size(map, config, *seed_workers, seed_total);
                     *seed_workers -= 1;
-                    initial_prefix(map, config.min_split).unwrap_or(range)
+                    initial_prefix(map, seed_range_size).unwrap_or(range)
+                } else if active_count(workers) == 1 {
+                    minimum_take(map, prefix_take(map, range), config.min_split)
                 } else {
                     minimum_take(map, range, config.min_split)
                 };
@@ -706,10 +713,40 @@ fn minimum_take(map: &[Piece], range: Range<u64>, min_split: u64) -> Range<u64> 
     range.end.saturating_sub(min_split).max(piece.start)..range.end
 }
 
-fn initial_prefix(map: &[Piece], min_split: u64) -> Option<Range<u64>> {
+fn prefix_take(map: &[Piece], range: Range<u64>) -> Range<u64> {
+    let Some(piece) = map.iter().find(|piece| {
+        piece.worker.is_none() && piece.start <= range.start && range.end <= piece.end
+    }) else {
+        return range;
+    };
+    let length = range.end - range.start;
+    piece.start..piece.start.saturating_add(length).min(piece.end)
+}
+
+fn initial_prefix(map: &[Piece], seed_range_size: u64) -> Option<Range<u64>> {
     map.iter()
         .find(|piece| piece.worker.is_none() && piece.start < piece.end)
-        .map(|piece| piece.start..piece.start.saturating_add(min_split).min(piece.end))
+        .map(|piece| piece.start..piece.start.saturating_add(seed_range_size).min(piece.end))
+}
+
+fn seed_range_size(
+    map: &[Piece],
+    config: PoolConfig,
+    workers_left: u16,
+    workers_total: u16,
+) -> u64 {
+    let missing = map
+        .iter()
+        .filter(|piece| piece.worker.is_none())
+        .fold(0_u64, |sum, piece| {
+            sum.saturating_add(piece.end.saturating_sub(piece.start))
+        });
+    let target = if workers_left == workers_total {
+        config.range_request_size
+    } else {
+        missing.div_ceil(u64::from(workers_left))
+    };
+    target.max(config.min_split)
 }
 
 fn claim(map: &mut Vec<Piece>, range: Range<u64>, worker: WorkerId) -> Result<(), SourceError> {
@@ -803,7 +840,10 @@ fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PoolConfig, desired_count, minimum_take, missing_pieces};
+    use super::{
+        PoolConfig, desired_count, initial_prefix, minimum_take, missing_pieces, prefix_take,
+        seed_range_size,
+    };
     use crate::{
         planner::{DEFAULT_MIN_SPLIT, Piece},
         resume::SavedPiece,
@@ -904,10 +944,42 @@ mod tests {
         }];
         assert_eq!(minimum_take(&map, 99..100, 20), 80..100);
         assert_eq!(minimum_take(&map, 20..50, 20), 20..50);
+        assert_eq!(prefix_take(&map, 80..100), 10..30);
         let short = vec![Piece {
             end: 15,
             ..map[0].clone()
         }];
         assert_eq!(minimum_take(&short, 12..15, 20), 10..15);
+        assert_eq!(prefix_take(&[], 12..15), 12..15);
+    }
+
+    #[test]
+    fn seed_ranges_use_the_configured_request_size_then_share_remaining_bytes() {
+        let config = PoolConfig {
+            default_connections: 8,
+            min_split: 1,
+            range_request_size: 64,
+            ..PoolConfig::default()
+        };
+        let map = vec![Piece {
+            start: 0,
+            end: 200,
+            done: 0,
+            worker: None,
+            bytes_per_sec: 0,
+        }];
+        assert_eq!(seed_range_size(&map, config, 8, 8), 64);
+        let remaining = vec![Piece {
+            start: 64,
+            ..map[0].clone()
+        }];
+        assert_eq!(seed_range_size(&remaining, config, 7, 8), 20);
+        assert_eq!(initial_prefix(&remaining, 20), Some(64..84));
+
+        let bounded = PoolConfig {
+            min_split: 32,
+            ..config
+        };
+        assert_eq!(seed_range_size(&remaining, bounded, 7, 8), 32);
     }
 }

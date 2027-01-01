@@ -144,6 +144,13 @@ impl Drop for SlowStream {
 
 struct RangeServer(Arc<StateOfServer>);
 
+fn pool_probe() -> Probe {
+    Probe {
+        items: vec![item()],
+        resumable: true,
+    }
+}
+
 #[async_trait]
 impl Source for RangeServer {
     fn id(&self) -> &str {
@@ -153,10 +160,7 @@ impl Source for RangeServer {
         Fit::Exact
     }
     async fn probe(&self, _: &Request, _: &dyn Lane) -> Result<Probe, SourceError> {
-        Ok(Probe {
-            items: vec![item()],
-            resumable: true,
-        })
+        Ok(pool_probe())
     }
     fn transfer(&self) -> Transfer<'_> {
         Transfer::Ranged(self)
