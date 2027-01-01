@@ -23,6 +23,14 @@ curl -X POST -H "Authorization: Bearer $XDL_KEY" -H "Content-Type: application/j
 - `links` must hold exactly one link when `html` is present, otherwise the answer is `422 link.invalid` with the value `field` = `links`.
 - `html` may be at most 5 MB (5 000 000 bytes), the same limit as a page the engine fetches. A larger page is refused with `413 html.too_large`; the same code answers a request body that is far larger than that.
 
+## Previewing resolved images
+
+`GET /api/v1/resolutions/{id}/entries/{n}/preview` serves a same-origin preview for entry `n` (0-based index in `items`) of resolution `id`:
+
+- Fetches only the resolved address of that entry over the same lane, proxy and header rules as the resolution itself (never a free URL; cross-origin private addresses and cross-origin cookies are refused).
+- Refuses unknown resolutions with `404 resolution.missing`, unknown or invalid indices with `404 resolution.entry_missing`, non-image entries or non-image / SVG upstream responses with `409 resolution.not_image`, and images larger than 5 MB with `413 preview.too_large`.
+- Answers with the sanitized `image/*` content type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Cache-Control: private, max-age=300`.
+
 ## Scan again after scrolling (V24)
 
 "Quét lại, cuộn hết trang" in V24 asks the browser extension to scan the page again:

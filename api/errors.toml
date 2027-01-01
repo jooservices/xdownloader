@@ -598,6 +598,10 @@ actions = ["open_settings"]
 ["preview.not_possible"]
 actions = ["close"]
 
+["preview.too_large"]
+status = 413
+actions = ["close"]
+
 ["probe.missing"]
 status = 404
 actions = ["close"]
@@ -677,8 +681,16 @@ actions = ["close"]
 status = 422
 actions = ["close"]
 
+["resolution.entry_missing"]
+status = 404
+actions = ["close"]
+
 ["resolution.missing"]
 status = 404
+actions = ["close"]
+
+["resolution.not_image"]
+status = 409
 actions = ["close"]
 
 ["revision.missing"]
