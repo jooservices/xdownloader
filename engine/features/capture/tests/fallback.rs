@@ -782,10 +782,10 @@ async fn test_referer_accepted_on_second_try_downloads_file_without_browser_retu
     let harness = Harness::start().await;
     let mut rx = harness.api.events.0.subscribe();
 
-    let link = server.url("/photo.bin");
+    let link = server.url("/photo.zip");
     let body = capture_body(
         &link,
-        "photo.bin",
+        "photo.zip",
         "https://site.test/page",
         json!([
             {"name": "Cookie", "value": "sid=ok"},
@@ -821,7 +821,7 @@ async fn test_referer_accepted_on_second_try_downloads_file_without_browser_retu
     assert_eq!(seen[1].header("user-agent"), Some("BrowserAgent/99.0"));
 
     // File on disk is complete with exact bytes.
-    let saved = std::fs::read(harness.dir.path().join("photo.bin")).unwrap();
+    let saved = std::fs::read(harness.dir.path().join("photo.zip")).unwrap();
     assert_eq!(saved, expected);
 
     // Capture reaches receiving.
@@ -850,10 +850,10 @@ async fn test_non_403_failure_does_not_retry() {
         let harness = Harness::start().await;
         let mut rx = harness.api.events.0.subscribe();
 
-        let link = server.url("/gone.bin");
+        let link = server.url("/gone.zip");
         let body = capture_body(
             &link,
-            "gone.bin",
+            "gone.zip",
             "https://site.test/page",
             json!([{"name": "User-Agent", "value": "BrowserAgent/99.0"}]),
         );
@@ -923,7 +923,7 @@ async fn test_post_capture_with_body_and_browser_referer_retries_with_full_heade
         ],
         "body_base64": "aGk=",
         "size": null,
-        "name": "post.bin",
+        "name": "post.zip",
         "private": false
     });
     let (status, created) = harness
@@ -954,7 +954,7 @@ async fn test_post_capture_with_body_and_browser_referer_retries_with_full_heade
         Some("https://site.test/from-browser")
     );
     assert_eq!(
-        std::fs::read(harness.dir.path().join("post.bin")).unwrap(),
+        std::fs::read(harness.dir.path().join("post.zip")).unwrap(),
         expected
     );
 

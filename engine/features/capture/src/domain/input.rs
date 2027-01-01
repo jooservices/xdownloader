@@ -12,6 +12,7 @@ use xd_core::control::{Desired, New, Plan, Target};
 use xd_core::source::Request;
 
 use super::link::well_formed;
+use super::policy::{Seen, seen_from_capture};
 use crate::schema::{number, text};
 
 /// A header of the request of the browser.
@@ -196,6 +197,22 @@ pub struct CaptureInput {
 }
 
 impl CaptureInput {
+    /// Returns the policy check input `(Seen, page)` unless the caller explicitly set `force: true`.
+    #[must_use]
+    pub fn policy_seen(&self) -> Option<(Seen, String)> {
+        if self.force == Some(true) {
+            return None;
+        }
+        let seen = seen_from_capture(
+            &self.link,
+            &self.method,
+            self.name.as_deref(),
+            self.size,
+            self.private,
+        );
+        Some((seen, self.page.clone()))
+    }
+
     /// The download to add, or the name of the field that is wrong.
     ///
     /// # Errors

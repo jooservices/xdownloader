@@ -189,7 +189,8 @@ async fn patch_headers_releases_human_check_hold_and_completes_ac1() {
         "page": "https://site.test/page",
         "headers": [{"name": "User-Agent", "value": "Browser/1"}],
         "name": "guarded.bin",
-        "private": false
+        "private": false,
+        "force": true
     });
     let (status, capture) = engine.call("POST", "/captures", Some(&capture_body)).await;
     assert_eq!(status, 201, "{capture}");
@@ -425,7 +426,8 @@ async fn patch_headers_keeps_hidden_cookie_when_view_headers_and_new_header_sent
             {"name": "User-Agent", "value": "Browser/1"}
         ],
         "name": "merge.bin",
-        "private": false
+        "private": false,
+        "force": true
     });
     let (status, capture) = engine.call("POST", "/captures", Some(&capture_body)).await;
     assert_eq!(status, 201, "{capture}");

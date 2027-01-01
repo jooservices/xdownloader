@@ -68,6 +68,7 @@ async fn what_the_browser_saw_goes_into_the_download() {
     body["headers"] = json!([{"name": "Cookie", "value": "a=b"}]);
     body["body_base64"] = json!("aGk=");
     body["private"] = json!(true);
+    body["force"] = json!(true);
     body["proxy"] = json!({"type": "socks5", "host": "p.test", "port": 1080, "bypass": []});
     call(&world, Method::POST, "/captures", Some("k"), Some(&body)).await;
     let added = world.fake.added.lock().unwrap();

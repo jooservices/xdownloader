@@ -11,7 +11,8 @@ fn valid_capture(link: &str) -> Value {
         "method": "GET",
         "page": "https://example.test/page",
         "headers": [],
-        "private": false
+        "private": false,
+        "force": true
     })
 }
 
@@ -427,7 +428,8 @@ async fn real_http_source_403_tries_plain_then_full_headers_then_returns_ac1() {
             {"name": "Accept", "value": "*/*"}
         ],
         "name": "locked.bin",
-        "private": false
+        "private": false,
+        "force": true
     });
     let (status, created) = engine.call("POST", "/captures", Some(&body)).await;
     assert_eq!(status, 201, "{created}");
@@ -487,7 +489,8 @@ async fn real_http_source_403_without_referer_succeeds_on_second_try_ac2() {
         "page": "https://site.test/page",
         "headers": [{"name": "User-Agent", "value": "BrowserUA/123"}],
         "name": "ok.bin",
-        "private": false
+        "private": false,
+        "force": true
     });
     let (status, created) = engine.call("POST", "/captures", Some(&body)).await;
     assert_eq!(status, 201, "{created}");
@@ -648,6 +651,7 @@ async fn download_via_capture_proxy(
         "headers": [],
         "name": file_name,
         "private": false,
+        "force": true,
         "proxy": {
             "type": "http",
             "host": "127.0.0.1",
@@ -701,6 +705,7 @@ async fn capture_with_pac_proxy_is_refused_without_connecting() {
         "headers": [],
         "name": "pac.bin",
         "private": false,
+        "force": true,
         "proxy": {
             "type": "pac",
             "pac_url": "https://proxy.test/rules.pac",
@@ -744,6 +749,7 @@ async fn capture_403_fallback_keeps_fixed_http_proxy_on_retry() {
         "headers": [{"name": "User-Agent", "value": "BrowserUA/123"}],
         "name": "retry.bin",
         "private": false,
+        "force": true,
         "proxy": {
             "type": "http",
             "host": "127.0.0.1",
