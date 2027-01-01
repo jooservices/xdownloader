@@ -24,6 +24,7 @@ export default defineConfig({
         "capture/policy.ts",
         "entrypoints/popup/inline.ts",
         "entrypoints/popup/missed.ts",
+        "entrypoints/popup/NotCaught.tsx",
         "entrypoints/caught.content.tsx",
         "entrypoints/popup/count.ts",
         "media/detect.ts",

@@ -1,0 +1,307 @@
+import { useEffect, useState, type JSX } from "react";
+import { askEngineOrigin } from "../../capture/relay.ts";
+import { headersFor } from "../../capture/context.ts";
+import { captureKey } from "../../capture/key.ts";
+import {
+  isCapturePolicy,
+  isEngineOffError,
+  onSite,
+  readEngineOffMisses,
+  siteOf,
+  type CaptureMiss,
+  type CapturePolicy,
+} from "../../capture/policy.ts";
+import { call } from "../../bridge/port.ts";
+import { copyForMiss, mergeMissed, skipSitesAfterAllowing, skipSitesAfterToggle, typesAfterMiss, type MissedAction } from "./missed.ts";
+import "./popup.css";
+
+type Language = "vi" | "en";
+type Connection = "loading" | "ready" | "offline";
+type TabSummary = { id?: number; url?: string; incognito?: boolean };
+
+const POLL_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 5_000;
+
+const WORDS: Record<Language, { title: string; heading: string; empty: string; offline: string; saveFailed: string; stale: string }> = {
+  vi: {
+    title: "xDownloader",
+    heading: "Không bắt trong 10 phút qua",
+    empty: "Không có link nào bị bỏ qua trong 10 phút qua",
+    offline: "Không thể kết nối tới app",
+    saveFailed: "Không lưu được thay đổi",
+    stale: "Cài đặt đã thay đổi. Hãy thử lại.",
+  },
+  en: {
+    title: "xDownloader",
+    heading: "Not captured in the last 10 minutes",
+    empty: "No links were left uncaptured in the last 10 minutes",
+    offline: "Could not connect to the app",
+    saveFailed: "Could not save the change",
+    stale: "Settings changed. Try again.",
+  },
+};
+
+function language(): Language {
+  const locale = globalThis.chrome?.i18n?.getUILanguage?.() ?? globalThis.navigator?.language ?? "en";
+  return locale.toLowerCase().startsWith("vi") ? "vi" : "en";
+}
+
+function useColorScheme(): void {
+  useEffect(() => {
+    const root = document.documentElement;
+    const oldValue = root.getAttribute("data-mantine-color-scheme");
+    const query = window.matchMedia("(prefers-color-scheme: dark)");
+    const setScheme = (): void => root.setAttribute("data-mantine-color-scheme", query.matches ? "dark" : "light");
+    setScheme();
+    query.addEventListener("change", setScheme);
+    return () => {
+      query.removeEventListener("change", setScheme);
+      if (oldValue === null) root.removeAttribute("data-mantine-color-scheme");
+      else root.setAttribute("data-mantine-color-scheme", oldValue);
+    };
+  }, []);
+}
+
+function within<T>(promise: Promise<T>): Promise<T> {
+  let timer: number | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = window.setTimeout(() => reject(new Error("engine.timeout")), REQUEST_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timer));
+}
+
+function activeTab(): Promise<TabSummary | undefined> {
+  return globalThis.chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => tabs[0]).catch(() => undefined);
+}
+
+function webSite(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? siteOf(url.hostname) : "";
+  } catch {
+    return "";
+  }
+}
+
+function sameMiss(left: CaptureMiss, right: CaptureMiss): boolean {
+  return left.at === right.at && left.link === right.link && left.reason === right.reason;
+}
+
+function AppMark(): JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M6 2.75h8l4.25 4.5v14H6z" />
+      <path d="M14 2.75v4.5h4.25M9 12h6M9 16h6" />
+    </svg>
+  );
+}
+
+function CaptureSwitch(p: { checked: boolean; disabled: boolean; onToggle(): void; language: Language }): JSX.Element {
+  return (
+    <button
+      aria-checked={p.checked}
+      aria-label={p.language === "vi" ? "Bắt link trên trang này" : "Capture links on this site"}
+      className="capture-switch"
+      disabled={p.disabled}
+      onClick={p.onToggle}
+      role="switch"
+      type="button"
+    >
+      <span className="switch-label">{p.language === "vi" ? "Bắt link trên trang này" : "Capture links on this site"}</span>
+      <span aria-hidden="true" className="switch-track"><span className="switch-thumb" /></span>
+    </button>
+  );
+}
+
+function MissedRow(p: {
+  miss: CaptureMiss;
+  policy: CapturePolicy | null;
+  language: Language;
+  engineDisabled: boolean;
+  pending: boolean;
+  onAction(action: MissedAction, miss: CaptureMiss): void;
+}): JSX.Element {
+  const copy = copyForMiss(p.miss, p.policy, p.language);
+  const name = p.miss.name === "" ? p.miss.link : p.miss.name;
+  const canType = p.policy !== null && typesAfterMiss(p.policy, p.miss) !== null;
+  const needsEngine = copy.action !== null && copy.action !== "verify" && copy.action !== "options" && copy.action !== "app";
+  const disabled = p.pending || (needsEngine && p.engineDisabled) || (needsEngine && p.policy === null) || (copy.action === "type" && !canType);
+  return (
+    <li className="missed-row">
+      <span aria-hidden="true" className="file-icon"><AppMark /></span>
+      <div className="missed-copy">
+        <span className="missed-name" title={name}>{name}</span>
+        <span className="missed-reason">{copy.reason}</span>
+      </div>
+      {copy.action === null || (copy.action === "type" && !canType) ? null : (
+        <button
+          className={copy.action === "app" ? "missed-action missed-action-app" : "missed-action"}
+          disabled={disabled}
+          onClick={() => p.onAction(copy.action as MissedAction, p.miss)}
+          type="button"
+        >
+          {copy.actionLabel}
+        </button>
+      )}
+    </li>
+  );
+}
+
+/** V69: explain recent missed captures and update the existing capture policy on explicit actions. */
+export function NotCaught(): JSX.Element {
+  const lang = language();
+  const text = WORDS[lang];
+  const [site, setSite] = useState("");
+  const [incognito, setIncognito] = useState(false);
+  const [policy, setPolicy] = useState<CapturePolicy | null>(null);
+  const [rows, setRows] = useState<CaptureMiss[]>([]);
+  const [connection, setConnection] = useState<Connection>("loading");
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState("");
+  useColorScheme();
+
+  useEffect(() => {
+    let mounted = true;
+    let timer: number | undefined;
+
+    async function refresh(): Promise<void> {
+      const [tab, engineOff, policyResult, missesResult] = await Promise.all([
+        activeTab(),
+        readEngineOffMisses(globalThis.chrome?.storage?.session),
+        within(call<unknown>("GET", "/capture-policy")).then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })),
+        within(call<unknown>("GET", "/captures/missed?minutes=10")).then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })),
+      ]);
+      if (mounted) {
+        setSite(webSite(tab?.url ?? ""));
+        setIncognito(tab?.incognito === true);
+        const nextPolicy = policyResult.ok && isCapturePolicy(policyResult.value) ? policyResult.value : null;
+        const nextRows = missesResult.ok && Array.isArray(missesResult.value) ? missesResult.value as CaptureMiss[] : null;
+        if (nextPolicy !== null) setPolicy(nextPolicy);
+        setRows((current) => mergeMissed(engineOff, nextRows ?? current.filter((row) => row.reason !== "engine_off")));
+        setConnection(nextPolicy !== null && nextRows !== null ? "ready" : "offline");
+        setActionError("");
+      }
+      if (mounted) timer = window.setTimeout(() => void refresh(), POLL_MS);
+    }
+
+    void refresh();
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  async function patchPolicy(currentPolicy: CapturePolicy, fields: Partial<CapturePolicy>): Promise<void> {
+    try {
+      const updated = await within(call<unknown>("PATCH", "/capture-policy", fields, [["If-Match", `"${String(currentPolicy.revision)}"`]]));
+      if (!isCapturePolicy(updated)) throw new Error("capture.policy.invalid");
+      setPolicy(updated);
+      setActionError("");
+    } catch (error) {
+      if (isEngineOffError(error)) setConnection("offline");
+      setActionError(error instanceof Error && error.message === "revision.old" ? text.stale : text.saveFailed);
+    }
+  }
+
+  async function openEngine(path: string): Promise<void> {
+    try {
+      await within(call("GET", "/health"));
+      const origin = await askEngineOrigin((message) => globalThis.chrome.runtime.sendMessage(message));
+      if (origin === undefined) throw new Error("engine.origin.unknown");
+      await globalThis.chrome.tabs.create({ url: new URL(path, origin).href });
+    } catch {
+      setConnection("offline");
+      setActionError(text.offline);
+    }
+  }
+
+  async function forceCapture(miss: CaptureMiss): Promise<void> {
+    const headers = await headersFor({ url: miss.link, finalUrl: miss.link, referrer: miss.page, incognito });
+    const key = await captureKey("GET", miss.link, null);
+    await within(call("POST", "/captures", {
+      link: miss.link,
+      method: "GET",
+      page: miss.page,
+      headers,
+      size: null,
+      name: miss.name === "" ? null : miss.name,
+      private: incognito,
+      force: true,
+    }, [["Idempotency-Key", key]]));
+    setRows((current) => current.filter((row) => !sameMiss(row, miss)));
+  }
+
+  async function actOn(action: MissedAction, miss: CaptureMiss): Promise<void> {
+    setPending(true);
+    setActionError("");
+    try {
+      switch (action) {
+        case "verify":
+          await globalThis.chrome.tabs.create({ url: miss.page || miss.link });
+          break;
+        case "options":
+          await globalThis.chrome.runtime.openOptionsPage();
+          break;
+        case "app":
+          await openEngine("/");
+          break;
+        case "settings":
+          await openEngine("/settings/capture");
+          break;
+        case "unskip":
+          await patchPolicy(policy!, { skip_sites: skipSitesAfterAllowing(policy!, miss.site) });
+          break;
+        case "type":
+          await patchPolicy(policy!, { types: typesAfterMiss(policy!, miss)! });
+          break;
+        case "force":
+          await forceCapture(miss);
+          break;
+      }
+    } catch (error) {
+      if (isEngineOffError(error)) setConnection("offline");
+      setActionError(text.saveFailed);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function toggleSite(currentPolicy: CapturePolicy, currentSite: string): Promise<void> {
+    setPending(true);
+    setActionError("");
+    await patchPolicy(currentPolicy, { skip_sites: skipSitesAfterToggle(currentPolicy, currentSite) });
+    setPending(false);
+  }
+
+  const capturingSite = policy !== null && site !== "" && !policy.skip_sites.some((entry) => onSite(site, entry));
+  const engineLocked = connection !== "ready" || pending;
+  const alert = connection === "offline" ? text.offline : actionError;
+
+  return (
+    <main className="not-caught" lang={lang}>
+      <header className="popup-header">
+        <h1>{text.title}</h1>
+        <CaptureSwitch checked={capturingSite} disabled={engineLocked || site === ""} onToggle={() => void toggleSite(policy!, site)} language={lang} />
+      </header>
+      {alert === "" ? null : <p className="popup-alert" role="alert">{alert}</p>}
+      <section aria-labelledby="missed-title" className="missed-section">
+        <h2 id="missed-title">{text.heading}</h2>
+        {rows.length === 0 ? <p className="missed-empty">{text.empty}</p> : (
+          <ul aria-label={text.heading} className="missed-list">
+            {rows.map((miss) => (
+              <MissedRow
+                key={`${miss.at}/${miss.link}/${miss.reason}`}
+                miss={miss}
+                policy={policy}
+                language={lang}
+                engineDisabled={connection !== "ready"}
+                pending={pending}
+                onAction={(action, row) => void actOn(action, row)}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
+  );
+}
