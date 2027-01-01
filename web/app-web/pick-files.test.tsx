@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import axe from "axe-core";
@@ -366,4 +366,100 @@ test("a scan that reached the end shows no limit notice", async () => {
 test("the limit notice is also said in English", async () => {
   openEnglish(`${ADDRESS}&stopped=limit`);
   expect(await screen.findByText("Stopped at the limit")).toBeTruthy();
+});
+
+function imageResolution(count: number): Resolution {
+  const base = resolution().items[0]!;
+  return resolution({
+    title: "gallery.example",
+    items: Array.from({ length: count }, (_, index) => ({
+      ...base,
+      name: `photo-${index + 1}.jpg`,
+      link: `https://gallery.example/photo-${index + 1}.jpg`,
+      size: 50_000 + index * 1_000,
+      kind: "image" as const,
+      fits: false,
+      checksum: false,
+    })),
+  });
+}
+
+test("AC1 resolution with 20 images shows lazy-loaded same-origin previews with no-referrer", async () => {
+  engine.resolutions.set("res_1", imageResolution(20));
+  await ready();
+  const previews = Array.from(document.querySelectorAll<HTMLImageElement>("img.pick-file-thumb"));
+  expect(previews).toHaveLength(20);
+  previews.forEach((img, index) => {
+    expect(img.getAttribute("loading")).toBe("lazy");
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(img.getAttribute("alt")).toBe("");
+    expect(img.getAttribute("src")).toBe(`/api/v1/resolutions/res_1/entries/${index}/preview`);
+  });
+  expect(screen.getByRole("checkbox", { name: "photo-1.jpg" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "photo-20.jpg" })).toBeChecked();
+  const user = userEvent.setup();
+  const selectAll = screen.getByRole("checkbox", { name: "Chọn tất cả" });
+  expect(selectAll).toBeChecked();
+  await user.click(selectAll);
+  expect(screen.getByRole("checkbox", { name: "photo-1.jpg" })).not.toBeChecked();
+  await user.click(selectAll);
+  expect(screen.getByRole("checkbox", { name: "photo-1.jpg" })).toBeChecked();
+});
+
+test("filtering keeps the original entry index in preview src and hides previews for non-image rows", async () => {
+  const user = userEvent.setup();
+  const base = resolution().items[0]!;
+  engine.resolutions.set("res_1", resolution({
+    items: [
+      { ...base, name: "installer.msi", kind: "file", fits: false, checksum: false },
+      { ...base, name: "banner.png", link: "https://gallery.example/banner.png", kind: "image", fits: false, checksum: false },
+      { ...base, name: "poster.webp", link: "https://gallery.example/poster.webp", kind: "image", fits: false, checksum: false },
+    ],
+  }));
+  await ready();
+  expect(document.querySelectorAll("img.pick-file-thumb")).toHaveLength(2);
+  await user.type(screen.getByRole("textbox", { name: "Lọc theo tên" }), "poster");
+  const visible = Array.from(document.querySelectorAll<HTMLImageElement>("img.pick-file-thumb"));
+  expect(visible).toHaveLength(1);
+  expect(visible[0]?.getAttribute("src")).toBe("/api/v1/resolutions/res_1/entries/2/preview");
+});
+
+test("AC2 broken image preview falls back to a plain icon and the row still works", async () => {
+  const user = userEvent.setup();
+  engine.resolutions.set("res_1", imageResolution(2));
+  const router = await ready();
+  const previews = Array.from(document.querySelectorAll<HTMLImageElement>("img.pick-file-thumb"));
+  expect(previews).toHaveLength(2);
+
+  fireEvent.error(previews[0]!);
+  expect(document.querySelectorAll("img.pick-file-thumb")).toHaveLength(1);
+  const fallbacks = document.querySelectorAll('[data-preview-fallback="true"]');
+  expect(fallbacks).toHaveLength(1);
+  expect(fallbacks[0]?.getAttribute("aria-hidden")).toBe("true");
+
+  const firstRow = screen.getByRole("checkbox", { name: "photo-1.jpg" });
+  expect(firstRow).toBeChecked();
+  await user.click(firstRow);
+  expect(firstRow).not.toBeChecked();
+  await user.click(firstRow);
+  expect(firstRow).toBeChecked();
+
+  const secondRow = screen.getByRole("checkbox", { name: "photo-2.jpg" });
+  await user.click(secondRow);
+  expect(secondRow).not.toBeChecked();
+
+  const a11y = await axe.run(document.body, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+  expect(a11y.violations).toEqual([]);
+
+  await user.click(screen.getByRole("button", { name: "Tải file đã chọn" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+  expect(engine.operations).toEqual([{
+    action: "add",
+    links: [{
+      url: "https://gallery.example/photo-1.jpg",
+      resolution: "res_1",
+      page_url: PAGE,
+      target: { root: "root_1", folder: "", name: "photo-1.jpg" },
+    }],
+  }]);
 });

@@ -24,7 +24,7 @@ use xd_core::control::Failure;
 use xd_core::lane::Lane;
 use xd_core::names::System;
 use xd_core::source::{Fit, Found, FoundKind, Purpose, Request, Resolver, SourceError};
-use xd_net_kit::{Client, bad_link, interrupted, next_hop};
+use xd_net_kit::{Client, Proxy, bad_link, interrupted, next_hop, proxy_of};
 use xd_tool_kit::fits::{Arch, best_fit, current_arch, current_system};
 
 use crate::domain::links::{MAX_LINKS, kind_from_content_type, name_from_url, page_links};
@@ -32,12 +32,16 @@ use crate::schema::{failure_or_null, number, text};
 
 /// Maximum HTML bytes read from a single page (5 MB).
 pub const MAX_HTML_BYTES: usize = 5 * 1_000_000;
+/// Maximum image preview bytes served for a single resolved entry (5 MB).
+pub const MAX_PREVIEW_BYTES: usize = 5 * 1_000_000;
 /// Maximum number of links without a size that are probed with `HEAD`.
 pub const MAX_HEAD_PROBES: usize = 200;
 /// Maximum concurrent `HEAD` probes per page.
 pub const HEAD_CONCURRENCY: usize = 8;
 /// Total time limit for resolving one page.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time limit for fetching one image preview.
+pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a finished resolution stays available.
 pub const KEEP_FOR: Duration = Duration::from_secs(3_600);
 
@@ -245,25 +249,30 @@ impl PageResolver {
     ) -> Result<Vec<Found>, SourceError> {
         let deadline = Instant::now() + RESOLVE_TIMEOUT;
         let initial_url = parse_http_url(&req.link)?;
+        let proxy = proxy_of(req).map_err(SourceError::Permanent)?;
         if let Some(html) = posted_html(req) {
             return Ok(read_page(
                 client,
                 lane,
                 (&initial_url, &initial_url),
                 req,
+                proxy.as_ref(),
                 html,
                 deadline,
             )
             .await);
         }
-        let fetched = fetch_chain(
+        let fetched = fetch_with(
             client,
             lane,
-            &initial_url,
-            Method::GET,
-            &req.headers,
-            req.purpose,
-            deadline,
+            FetchPlan {
+                start: &initial_url,
+                method: Method::GET,
+                headers: &req.headers,
+                purpose: req.purpose,
+                proxy: proxy.as_ref(),
+                deadline,
+            },
         )
         .await?;
         check_status(fetched.response.status())?;
@@ -281,6 +290,7 @@ impl PageResolver {
             lane,
             (&fetched.url, &initial_url),
             req,
+            proxy.as_ref(),
             &html,
             deadline,
         )
@@ -295,12 +305,13 @@ async fn read_page(
     lane: &dyn Lane,
     pages: (&Url, &Url),
     req: &Request,
+    proxy: Option<&Proxy>,
     html: &str,
     deadline: Instant,
 ) -> Vec<Found> {
     let (base, asked) = pages;
     let (page_title, mut items) = page_links(html, base);
-    probe_sizes(client, lane, asked, req, &mut items, deadline).await;
+    probe_sizes(client, lane, asked, req, proxy, &mut items, deadline).await;
     attach_title(&mut items, page_title);
     items
 }
@@ -342,6 +353,15 @@ pub(crate) struct Fetched {
     url: Url,
 }
 
+pub(crate) struct FetchPlan<'a> {
+    pub(crate) start: &'a Url,
+    pub(crate) method: Method,
+    pub(crate) headers: &'a [(String, String)],
+    pub(crate) purpose: Purpose,
+    pub(crate) proxy: Option<&'a Proxy>,
+    pub(crate) deadline: Instant,
+}
+
 pub(crate) async fn fetch_chain(
     client: &Client,
     lane: &dyn Lane,
@@ -351,13 +371,33 @@ pub(crate) async fn fetch_chain(
     initial_purpose: Purpose,
     deadline: Instant,
 ) -> Result<Fetched, SourceError> {
-    let mut url = start.clone();
-    let mut headers = initial_headers.to_vec();
-    let mut purpose = initial_purpose;
+    fetch_with(
+        client,
+        lane,
+        FetchPlan {
+            start,
+            method,
+            headers: initial_headers,
+            purpose: initial_purpose,
+            proxy: None,
+            deadline,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn fetch_with(
+    client: &Client,
+    lane: &dyn Lane,
+    plan: FetchPlan<'_>,
+) -> Result<Fetched, SourceError> {
+    let mut url = plan.start.clone();
+    let mut headers = plan.headers.to_vec();
+    let mut purpose = plan.purpose;
     let mut hop = 0_u8;
     loop {
-        let built = build_http_request(&url, method.clone(), &headers, purpose)?;
-        let response = timeout_at(deadline, client.send(lane, built))
+        let built = build_http_request(&url, plan.method.clone(), &headers, purpose, plan.proxy)?;
+        let response = timeout_at(plan.deadline, client.send(lane, built))
             .await
             .map_err(|_| unreachable())??;
         let Some(location) = redirect_target(&response) else {
@@ -365,7 +405,7 @@ pub(crate) async fn fetch_chain(
         };
         let (next_url, next_headers) =
             next_hop(&url, &location, &headers, hop).map_err(SourceError::Permanent)?;
-        if next_url.origin() != start.origin() {
+        if next_url.origin() != plan.start.origin() {
             purpose = Purpose::Page;
         }
         url = next_url;
@@ -379,6 +419,7 @@ fn build_http_request(
     method: Method,
     headers: &[(String, String)],
     purpose: Purpose,
+    proxy: Option<&Proxy>,
 ) -> Result<HttpRequest<Bytes>, SourceError> {
     let uri = clean_uri(url).parse::<Uri>().map_err(|_| bad_link())?;
     let mut request = HttpRequest::new(Bytes::new());
@@ -386,6 +427,9 @@ fn build_http_request(
     *request.uri_mut() = uri;
     *request.headers_mut() = build_headers(headers);
     request.extensions_mut().insert(purpose);
+    if let Some(proxy) = proxy {
+        request.extensions_mut().insert(proxy.clone());
+    }
     Ok(request)
 }
 
@@ -508,6 +552,7 @@ async fn probe_sizes(
     lane: &dyn Lane,
     page_origin: &Url,
     req: &Request,
+    proxy: Option<&Proxy>,
     items: &mut [Found],
     deadline: Instant,
 ) {
@@ -521,7 +566,7 @@ async fn probe_sizes(
     let permits = &Semaphore::new(HEAD_CONCURRENCY);
     let results = join_all(targets.into_iter().map(|(index, link)| async move {
         let _guard = permits.acquire().await;
-        let size = head_size(client, lane, page_origin, req, &link, deadline).await;
+        let size = head_size(client, lane, page_origin, req, proxy, &link, deadline).await;
         (index, size)
     }))
     .await;
@@ -537,6 +582,7 @@ async fn head_size(
     lane: &dyn Lane,
     page_origin: &Url,
     req: &Request,
+    proxy: Option<&Proxy>,
     link: &str,
     deadline: Instant,
 ) -> Option<u64> {
@@ -548,14 +594,17 @@ async fn head_size(
         Purpose::Page
     };
     let headers = head_headers(&req.headers, same_origin);
-    let fetched = fetch_chain(
+    let fetched = fetch_with(
         client,
         lane,
-        &url,
-        Method::HEAD,
-        &headers,
-        purpose,
-        deadline,
+        FetchPlan {
+            start: &url,
+            method: Method::HEAD,
+            headers: &headers,
+            purpose,
+            proxy,
+            deadline,
+        },
     )
     .await
     .ok()?;
@@ -605,7 +654,7 @@ fn unreachable() -> SourceError {
     SourceError::Permanent(Failure::new("source.unreachable"))
 }
 
-fn failure_of(error: SourceError) -> Failure {
+pub(crate) fn failure_of(error: SourceError) -> Failure {
     match error {
         SourceError::Permanent(failure) => failure,
         SourceError::AuthRequired => Failure::new("source.sign_in"),
@@ -614,13 +663,50 @@ fn failure_of(error: SourceError) -> Failure {
     }
 }
 
+/// Fetched image preview served same-origin by the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    /// Sanitized raster `image/*` MIME type.
+    pub content_type: String,
+    /// Raw image bytes (at most [`MAX_PREVIEW_BYTES`]).
+    pub body: Vec<u8>,
+}
+
+/// Reasons a resolved entry cannot be previewed.
+#[derive(Debug)]
+pub enum PreviewError {
+    /// The resolution id is unknown or expired.
+    MissingResolution,
+    /// The entry index does not exist in this resolution.
+    MissingEntry,
+    /// The entry is not an image or the server did not return a safe raster image.
+    NotImage,
+    /// The image exceeds [`MAX_PREVIEW_BYTES`].
+    TooLarge,
+    /// Fetching the resolved entry failed upstream.
+    Upstream(SourceError),
+}
+
 /// What a resolution was made with and what a download of its files needs: the page as referrer
 /// and the request headers. The headers are never part of [`Resolution`], so no view shows them.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Context {
     /// The page the files were found on.
     pub page_url: Option<String>,
     headers: Vec<(String, String)>,
+    purpose: Purpose,
+    proxy: Result<Option<Proxy>, Failure>,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            page_url: None,
+            headers: Vec::new(),
+            purpose: Purpose::Page,
+            proxy: Ok(None),
+        }
+    }
 }
 
 impl Context {
@@ -631,6 +717,8 @@ impl Context {
             headers: first
                 .map(|request| request.headers.clone())
                 .unwrap_or_default(),
+            purpose: first.map_or(Purpose::Page, |request| request.purpose),
+            proxy: first.map_or(Ok(None), proxy_of),
         }
     }
 
@@ -666,7 +754,14 @@ fn shown(link: &str) -> Option<String> {
 struct Stored {
     context: Context,
     resolution: Resolution,
+    purposes: Vec<Purpose>,
     updated_at: Instant,
+}
+
+struct PreviewTarget {
+    link: String,
+    context: Context,
+    entry_purpose: Purpose,
 }
 
 /// Runs page resolutions in the background and keeps their answers for one hour.
@@ -719,6 +814,7 @@ impl Resolutions {
                 Stored {
                     context: context.clone(),
                     resolution: initial.clone(),
+                    purposes: Vec::new(),
                     updated_at: now,
                 },
             );
@@ -728,7 +824,7 @@ impl Resolutions {
         let entries = Arc::clone(&self.entries);
         let (system, arch) = (self.system, self.arch);
         tokio::spawn(async move {
-            let mut finished =
+            let (mut finished, purposes) =
                 run_requests(&id, &resolvers, lane.as_ref(), requests, system, arch).await;
             finished.page_url.clone_from(&context.page_url);
             let mut guard = lock(&entries);
@@ -737,6 +833,7 @@ impl Resolutions {
                 Stored {
                     context,
                     resolution: finished,
+                    purposes,
                     updated_at: Instant::now(),
                 },
             );
@@ -760,6 +857,116 @@ impl Resolutions {
         prune(&mut guard, Instant::now());
         guard.get(id).map(|stored| stored.resolution.clone())
     }
+
+    /// Fetches only the resolved image entry `index` of resolution `id` over the same lane, proxy
+    /// and header rules, enforcing [`MAX_PREVIEW_BYTES`] and a safe raster `image/*` content type.
+    ///
+    /// # Errors
+    /// Returns [`PreviewError`] when the resolution or entry does not exist, the entry or response
+    /// is not a safe image, the image exceeds [`MAX_PREVIEW_BYTES`], or upstream fetching fails.
+    pub async fn preview(&self, id: &str, index: usize) -> Result<Preview, PreviewError> {
+        let target = self.preview_target(id, index)?;
+        let proxy = target
+            .context
+            .proxy
+            .clone()
+            .map_err(|failure| PreviewError::Upstream(SourceError::Permanent(failure)))?;
+        let url = parse_http_url(&target.link).map_err(PreviewError::Upstream)?;
+        let headers = target.context.headers_for(&target.link);
+        let purpose = preview_purpose(&target.context, &url, target.entry_purpose);
+        let deadline = Instant::now() + PREVIEW_TIMEOUT;
+        let fetched = fetch_with(
+            system_client(),
+            self.lane.as_ref(),
+            FetchPlan {
+                start: &url,
+                method: Method::GET,
+                headers: &headers,
+                purpose,
+                proxy: proxy.as_ref(),
+                deadline,
+            },
+        )
+        .await
+        .map_err(PreviewError::Upstream)?;
+        check_status(fetched.response.status()).map_err(PreviewError::Upstream)?;
+        let content_type =
+            preview_mime(fetched.response.headers()).ok_or(PreviewError::NotImage)?;
+        if content_length(fetched.response.headers())
+            .is_some_and(|len| len > MAX_PREVIEW_BYTES as u64)
+        {
+            return Err(PreviewError::TooLarge);
+        }
+        let body = read_bounded(fetched.response.into_body(), MAX_PREVIEW_BYTES, deadline).await?;
+        Ok(Preview { content_type, body })
+    }
+
+    fn preview_target(&self, id: &str, index: usize) -> Result<PreviewTarget, PreviewError> {
+        let mut guard = lock(&self.entries);
+        prune(&mut guard, Instant::now());
+        let stored = guard.get(id).ok_or(PreviewError::MissingResolution)?;
+        let item = stored
+            .resolution
+            .items
+            .get(index)
+            .ok_or(PreviewError::MissingEntry)?;
+        if item.kind != ItemKind::Image {
+            return Err(PreviewError::NotImage);
+        }
+        Ok(PreviewTarget {
+            link: item.link.clone(),
+            context: stored.context.clone(),
+            entry_purpose: stored.purposes.get(index).copied().unwrap_or(Purpose::Page),
+        })
+    }
+}
+
+fn preview_purpose(context: &Context, url: &Url, entry_purpose: Purpose) -> Purpose {
+    let same = context
+        .page_url
+        .as_deref()
+        .and_then(|page| Url::parse(page).ok())
+        .is_some_and(|page| page.origin() == url.origin());
+    if entry_purpose == Purpose::User || (context.purpose == Purpose::User && same) {
+        Purpose::User
+    } else {
+        Purpose::Page
+    }
+}
+
+fn preview_mime(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(CONTENT_TYPE)?.to_str().ok()?;
+    let mime = raw.split(';').next()?.trim().to_ascii_lowercase();
+    let valid = mime.starts_with("image/")
+        && mime != "image/svg+xml"
+        && mime.len() > "image/".len()
+        && mime
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/+-.".contains(&byte));
+    valid.then_some(mime)
+}
+
+async fn read_bounded(
+    mut body: Incoming,
+    limit: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, PreviewError> {
+    let read = async {
+        let mut out = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|_| PreviewError::Upstream(interrupted()))?;
+            if let Ok(chunk) = frame.into_data() {
+                if out.len().saturating_add(chunk.len()) > limit {
+                    return Err(PreviewError::TooLarge);
+                }
+                out.extend_from_slice(&chunk);
+            }
+        }
+        Ok(out)
+    };
+    timeout_at(deadline, read)
+        .await
+        .map_err(|_| PreviewError::Upstream(unreachable()))?
 }
 
 async fn run_requests(
@@ -769,17 +976,17 @@ async fn run_requests(
     requests: Vec<Request>,
     system: System,
     arch: Arch,
-) -> Resolution {
+) -> (Resolution, Vec<Purpose>) {
     let mut seen = HashSet::new();
     let mut collected = Vec::new();
     let mut title = None;
     for req in &requests {
         let Some(resolver) = best_resolver(resolvers, req) else {
-            return failed(id, Failure::new("source.unsupported"));
+            return (failed(id, Failure::new("source.unsupported")), Vec::new());
         };
         let found = match resolver.expand(req, lane).await {
             Ok(items) => items,
-            Err(error) => return failed(id, failure_of(error)),
+            Err(error) => return (failed(id, failure_of(error)), Vec::new()),
         };
         if title.is_none() {
             title = extract_title(&found);
@@ -788,19 +995,26 @@ async fn run_requests(
     }
     let names: Vec<&str> = collected.iter().map(|f| f.name.as_str()).collect();
     let best = best_fit(&names, system, arch);
+    let purposes: Vec<Purpose> = collected
+        .iter()
+        .map(|found| found.request.purpose)
+        .collect();
     let items = collected
         .into_iter()
         .enumerate()
         .map(|(idx, found)| FoundItem::from_found(found, best == Some(idx)))
         .collect();
-    Resolution {
-        id: id.to_owned(),
-        state: ResolutionState::Done,
-        title,
-        page_url: None,
-        items,
-        failure: None,
-    }
+    (
+        Resolution {
+            id: id.to_owned(),
+            state: ResolutionState::Done,
+            title,
+            page_url: None,
+            items,
+            failure: None,
+        },
+        purposes,
+    )
 }
 
 fn best_resolver<'a>(

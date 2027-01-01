@@ -10,9 +10,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::Path as AxumPath;
-use axum::http::header::LOCATION;
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, LOCATION, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::{Method, StatusCode};
 use axum::{Extension, Json};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,10 +26,10 @@ use xd_core::lane::{Endpoint, Lane, LaneError, Stream};
 use xd_core::names::System;
 use xd_core::source::{Fit, Found, FoundKind, Purpose, Request, Resolver, SourceError};
 use xd_feature_capture::app::resolve::{
-    HEAD_CONCURRENCY, ItemKind, KEEP_FOR, MAX_HEAD_PROBES, MAX_HTML_BYTES, PageResolver,
-    RESOLVE_TIMEOUT, Resolution, ResolutionState, Resolutions,
+    HEAD_CONCURRENCY, ItemKind, KEEP_FOR, MAX_HEAD_PROBES, MAX_HTML_BYTES, MAX_PREVIEW_BYTES,
+    PageResolver, RESOLVE_TIMEOUT, Resolution, ResolutionState, Resolutions,
 };
-use xd_feature_capture::http::resolutions::{get, post, routes};
+use xd_feature_capture::http::resolutions::{get, post, preview, routes};
 use xd_tool_kit::fits::Arch;
 
 #[derive(Default)]
@@ -735,10 +738,14 @@ fn test_roles_and_openapi_match_approved_api_file() {
     let service = make_resolutions(System::Linux, Arch::X64);
     let guarded = routes(service);
     assert_eq!(guarded.routes.module, "capture");
-    assert_eq!(guarded.needs.len(), 2);
+    assert_eq!(guarded.needs.len(), 3);
     assert_eq!(guarded.needs[&(Method::POST, "/resolutions")], Role::Member);
     assert_eq!(
         guarded.needs[&(Method::GET, "/resolutions/{id}")],
+        Role::Viewer
+    );
+    assert_eq!(
+        guarded.needs[&(Method::GET, "/resolutions/{id}/entries/{n}/preview")],
         Role::Viewer
     );
 
@@ -954,4 +961,429 @@ async fn test_html_with_a_link_that_is_not_an_address_is_refused_xdwl_534() {
     .await
     .expect_err("bad link");
     assert_eq!(refused.code, "link.invalid");
+}
+
+async fn start_streaming_server(
+    content_type: &'static str,
+    body: Vec<u8>,
+) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let body = Arc::new(body);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let body = Arc::clone(&body);
+            tokio::spawn(async move {
+                let Ok(head) = read_http_head(&mut stream).await else {
+                    return;
+                };
+                let (method, _, _) = parse_request(&head);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                if method != "HEAD" {
+                    for chunk in body.chunks(64 * 1024) {
+                        if stream.write_all(chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), task)
+}
+
+#[tokio::test]
+async fn preview_returns_resolved_image_same_origin_ac1() {
+    let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+    let mut replies = HashMap::new();
+    replies.insert(
+        "/gallery".into(),
+        MockReply::html(r#"<img src="/pic.png" alt="cat">"#),
+    );
+    replies.insert(
+        "/pic.png".into(),
+        MockReply {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/png; charset=binary".into())],
+            body: png.clone(),
+        },
+    );
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let page = format!("{}/gallery", server.url);
+    let body = Bytes::from(
+        json!({
+            "links": [page],
+            "headers": [{ "name": "Cookie", "value": "sid=abc" }]
+        })
+        .to_string(),
+    );
+    let (_, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    let done = wait_finished(&service, &started.id).await;
+    assert_eq!(done.items.len(), 1);
+    assert_eq!(done.items[0].kind, ItemKind::Image);
+
+    let response = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "0".into())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, max-age=300")
+    );
+    let received = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(received.as_ref(), png.as_slice());
+
+    let seen = server.seen_headers.lock().await;
+    assert!(seen.iter().any(|(path, hdrs)| {
+        path == "/pic.png"
+            && hdrs.iter().any(|(k, v)| k == "cookie" && v == "sid=abc")
+            && hdrs
+                .iter()
+                .any(|(k, v)| k == "referer" && v == &format!("{}/gallery", server.url))
+    }));
+}
+
+#[tokio::test]
+async fn preview_refuses_unknown_resolution_id_and_index_ac2() {
+    let mut replies = HashMap::new();
+    replies.insert("/pic.png".into(), MockReply::file("image/png", 4));
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+
+    let missing_res = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath(("res_missing".into(), "0".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_res.status, StatusCode::NOT_FOUND);
+    assert_eq!(&*missing_res.code, "resolution.missing");
+
+    let body = Bytes::from(
+        json!({
+            "links": [format!("{}/page", server.url)],
+            "html": r#"<img src="/pic.png">"#,
+        })
+        .to_string(),
+    );
+    let (_, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    wait_finished(&service, &started.id).await;
+
+    for bad_index in ["1", "99", "not-a-number"] {
+        let missing_entry = preview(
+            Extension(Arc::clone(&service)),
+            AxumPath((started.id.clone(), bad_index.into())),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_entry.status, StatusCode::NOT_FOUND, "{bad_index}");
+        assert_eq!(
+            &*missing_entry.code, "resolution.entry_missing",
+            "{bad_index}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn preview_refuses_non_image_entry_and_non_image_response_ac2() {
+    let mut replies = HashMap::new();
+    replies.insert(
+        "/archive.zip".into(),
+        MockReply::file("application/zip", 10),
+    );
+    replies.insert(
+        "/disguised.png".into(),
+        MockReply::html("<html><body>not an image</body></html>"),
+    );
+    replies.insert(
+        "/script.svg".into(),
+        MockReply {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/svg+xml".into())],
+            body: b"<svg><script>alert(1)</script></svg>".to_vec(),
+        },
+    );
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = Bytes::from(
+        json!({
+            "links": [format!("{}/page", server.url)],
+            "html": r#"<a href="/archive.zip">zip</a><img src="/disguised.png"><img src="/script.svg">"#,
+        })
+        .to_string(),
+    );
+    let (_, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    wait_finished(&service, &started.id).await;
+    server.seen_headers.lock().await.clear();
+
+    let non_image = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "0".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(non_image.status, StatusCode::CONFLICT);
+    assert_eq!(&*non_image.code, "resolution.not_image");
+    assert!(
+        server.seen_headers.lock().await.is_empty(),
+        "non-image entry must not trigger an upstream fetch"
+    );
+
+    let html_response = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "1".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(html_response.status, StatusCode::CONFLICT);
+    assert_eq!(&*html_response.code, "resolution.not_image");
+
+    let svg_response = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "2".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(svg_response.status, StatusCode::CONFLICT);
+    assert_eq!(&*svg_response.code, "resolution.not_image");
+}
+
+#[tokio::test]
+async fn preview_enforces_size_limit_for_header_and_stream_ac2() {
+    let at_limit = vec![0xab; MAX_PREVIEW_BYTES];
+    let over_limit = vec![0xcd; MAX_PREVIEW_BYTES + 1];
+    let mut replies = HashMap::new();
+    replies.insert(
+        "/exact.png".into(),
+        MockReply {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/png".into())],
+            body: at_limit.clone(),
+        },
+    );
+    replies.insert(
+        "/huge-header.png".into(),
+        MockReply {
+            status: 200,
+            headers: vec![
+                ("Content-Type".into(), "image/png".into()),
+                ("Content-Length".into(), (MAX_PREVIEW_BYTES + 1).to_string()),
+            ],
+            body: Vec::new(),
+        },
+    );
+    let server = PageServer::start(replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = Bytes::from(
+        json!({
+            "links": [format!("{}/page", server.url)],
+            "html": r#"<img src="/exact.png"><img src="/huge-header.png">"#,
+        })
+        .to_string(),
+    );
+    let (_, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    wait_finished(&service, &started.id).await;
+
+    let ok = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "0".into())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let got = ok.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(got.len(), MAX_PREVIEW_BYTES);
+
+    let header_refused = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "1".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(header_refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(&*header_refused.code, "preview.too_large");
+
+    let (stream_url, stream_task) = start_streaming_server("image/jpeg", over_limit).await;
+    let stream_body = Bytes::from(
+        json!({
+            "links": [format!("{stream_url}/page")],
+            "html": r#"<img src="/stream.jpg">"#,
+        })
+        .to_string(),
+    );
+    let (_, _, Json(stream_started)) = post(Extension(Arc::clone(&service)), stream_body)
+        .await
+        .unwrap();
+    wait_finished(&service, &stream_started.id).await;
+
+    let stream_refused = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((stream_started.id, "0".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stream_refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(&*stream_refused.code, "preview.too_large");
+    stream_task.abort();
+}
+
+#[tokio::test]
+async fn preview_blocks_cross_origin_private_address_and_redirects_ac2() {
+    let mut secret_replies = HashMap::new();
+    secret_replies.insert(
+        "/secret.png".into(),
+        MockReply {
+            status: 200,
+            headers: vec![("Content-Type".into(), "image/png".into())],
+            body: vec![1, 2, 3],
+        },
+    );
+    let secret = PageServer::start(secret_replies, Duration::ZERO).await;
+
+    let mut page_replies = HashMap::new();
+    page_replies.insert(
+        "/jump.png".into(),
+        MockReply::redirect(format!("{}/secret.png", secret.url)),
+    );
+    let page_server = PageServer::start(page_replies, Duration::ZERO).await;
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = Bytes::from(
+        json!({
+            "links": [format!("{}/page", page_server.url)],
+            "html": format!(r#"<img src="{}/secret.png"><img src="/jump.png">"#, secret.url),
+        })
+        .to_string(),
+    );
+    let (_, _, Json(started)) = post(Extension(Arc::clone(&service)), body).await.unwrap();
+    wait_finished(&service, &started.id).await;
+
+    for idx in ["0", "1"] {
+        let refused = preview(
+            Extension(Arc::clone(&service)),
+            AxumPath((started.id.clone(), idx.into())),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.status, StatusCode::BAD_GATEWAY, "{idx}");
+        assert_eq!(&*refused.code, "network.private_address", "{idx}");
+    }
+    assert!(secret.seen_headers.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn preview_uses_resolution_proxy_and_reports_upstream_failures() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy_port = listener.local_addr().unwrap().port();
+    let proxied_requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let proxy_task = tokio::spawn({
+        let proxied_requests = Arc::clone(&proxied_requests);
+        async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let proxied_requests = Arc::clone(&proxied_requests);
+                tokio::spawn(async move {
+                    let Ok(head) = read_http_head(&mut stream).await else {
+                        return;
+                    };
+                    let (method, target, _) = parse_request(&head);
+                    proxied_requests.lock().await.push(target.clone());
+                    let reply = if target.ends_with("/missing.png") {
+                        MockReply::status(404)
+                    } else {
+                        MockReply {
+                            status: 200,
+                            headers: vec![("Content-Type".into(), "image/webp".into())],
+                            body: b"RIFFWEBP".to_vec(),
+                        }
+                    };
+                    let _ = write_http_reply(&mut stream, &method, &reply).await;
+                });
+            }
+        }
+    });
+
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let mut req = Request {
+        link: "http://gallery.example/page".into(),
+        purpose: Purpose::User,
+        ..Request::default()
+    };
+    req.options.insert(
+        xd_net_kit::PROXY_OPTION.to_owned(),
+        json!({ "type": "http", "host": "127.0.0.1", "port": proxy_port }),
+    );
+    let req = xd_feature_capture::app::resolve::with_html(
+        req,
+        r#"<img src="/proxied.webp"><img src="/missing.png">"#,
+    );
+    let started = service.start(vec![req]);
+    wait_finished(&service, &started.id).await;
+
+    let ok = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id.clone(), "0".into())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(
+        ok.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+    let body = ok.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), b"RIFFWEBP");
+
+    let missing_upstream = preview(
+        Extension(Arc::clone(&service)),
+        AxumPath((started.id, "1".into())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_upstream.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(&*missing_upstream.code, "source.missing");
+
+    let seen = proxied_requests.lock().await;
+    assert!(
+        seen.iter()
+            .any(|target| target == "http://gallery.example/proxied.webp"),
+        "{seen:?}"
+    );
+    proxy_task.abort();
 }

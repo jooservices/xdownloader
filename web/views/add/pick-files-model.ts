@@ -38,3 +38,8 @@ export function initiallySelected(items: readonly FileChoice[]): number[] {
   if (!items.some((item) => item.fits)) return items.map((_, index) => index);
   return items.flatMap((item, index) => (item.fits || item.checksum ? [index] : []));
 }
+
+/** Same-origin engine preview route for an image entry of a resolution. */
+export function previewUrl(resolutionId: string, entryIndex: number): string {
+  return `/api/v1/resolutions/${encodeURIComponent(resolutionId)}/entries/${entryIndex}/preview`;
+}

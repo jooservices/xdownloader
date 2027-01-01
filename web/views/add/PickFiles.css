@@ -2,6 +2,11 @@
 .pick-files-fields .mantine-InputWrapper-description { color: var(--ink-2); opacity: 1; }
 .pick-files-disabled { min-width: 0; margin: 0; padding: 0; border: 0; }
 .pick-files-rescan { align-self: center; }
+.pick-file-label { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.pick-file-thumb, .pick-file-fallback { flex: none; width: 36px; height: 36px; border-radius: 4px; border: 1px solid var(--line); background: var(--ground); }
+.pick-file-thumb { display: block; object-fit: cover; }
+.pick-file-fallback { display: inline-grid; place-items: center; color: var(--ink-2); }
+.pick-file-name { overflow-wrap: anywhere; }
 @media (max-width: 760px), (pointer: coarse) {
   .pick-files-fields input { min-height: 44px; }
   .pick-files-rescan { min-height: 44px; }

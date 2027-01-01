@@ -111,6 +111,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("PATCH /capture-policy", NONE),
     ("POST /resolutions", NONE),
     ("GET /resolutions/{id}", NONE),
+    ("GET /resolutions/{id}/entries/{n}/preview", VIEW),
     ("PATCH /downloads/{id}/files", NONE),
     ("GET /stats", VIEW),
     ("GET /groups", NONE),

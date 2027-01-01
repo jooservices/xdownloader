@@ -3547,6 +3547,68 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
       description: Kept for one hour.
+  /resolutions/{id}/entries/{n}/preview:
+    get:
+      operationId: getResolutionsByIdEntriesByNPreview
+      tags:
+      - resolutions
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+      responses:
+        '200':
+          description: Done
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: access.no_key
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: access.denied
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: resolution.missing or resolution.entry_missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: resolution.not_image
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: preview.too_large
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: source.unreachable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: Fetches only the resolved image entry at index n over the same lane, proxy and header rules, up to 5 MB, and answers the image same-origin.
   /nodes:
     get:
       operationId: getNodes
