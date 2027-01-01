@@ -7,6 +7,10 @@ import { expect, test, chromium, type BrowserContext } from "@playwright/test";
 import { readyWorker } from "./worker.ts";
 
 const extensionPath = resolve("dist/chrome-mv3");
+const t0 = Date.now();
+const trace = (line: string): void => {
+  console.log(`XDWL549 +${String(Date.now() - t0)}ms ${line}`);
+};
 
 async function withExtension(run: (context: BrowserContext, extensionHost: string, port: number) => Promise<void>): Promise<void> {
   const profilePath = await mkdtemp(join(tmpdir(), "xdownloader-extension-"));
@@ -35,7 +39,12 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
       headless: true,
       args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
+    trace("launched");
+    context.on("console", (message) => {
+      if (message.text().includes("XDWL549")) trace(`console ${message.text()}`);
+    });
     const worker = await readyWorker(context);
+    trace("worker ready");
     await run(context, new URL(worker.url()).host, address.port);
   } finally {
     await context?.close();
@@ -50,8 +59,10 @@ async function clickZip(context: BrowserContext, port: number): Promise<void> {
   const page = await context.newPage();
   await page.goto(`http://127.0.0.1:${String(port)}`);
   const download = page.waitForEvent("download");
+  trace("click");
   await page.getByRole("link", { name: "ZIP" }).click();
   await download;
+  trace("download event");
 }
 
 test("AC1 integration: one click on a ZIP is seen once", async () => {
@@ -59,7 +70,9 @@ test("AC1 integration: one click on a ZIP is seen once", async () => {
     await clickZip(context, port);
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
+    trace("popup open");
     await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
+    trace("popup ok");
   });
 });
 
