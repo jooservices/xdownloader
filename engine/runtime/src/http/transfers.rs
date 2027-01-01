@@ -8,7 +8,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::multipart::{Field, Multipart};
+use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
@@ -107,6 +108,14 @@ fn version_one() -> Schema {
             .enum_values(Some([1]))
             .build(),
     )
+}
+
+/// The multipart form of `POST /imports`: one part with a file name holds the list.
+#[derive(Serialize, ToSchema)]
+#[schema(as = ImportUpload)]
+struct ImportUploadBody {
+    #[schema(value_type = String, format = Binary)]
+    file: String,
 }
 
 /// The file as the approved description shows it. The text is read by `xd_feature_library`.
@@ -319,10 +328,52 @@ fn flags(known: &mut HashSet<String>, items: &[New]) -> Vec<bool> {
     duplicate_flags(known, items.iter().map(|new| new.request.link.as_str()))
 }
 
+/// The text of the list, from the raw body or from the one file part of a multipart upload. Both
+/// are read with the same size limit, and both go on to the same reader.
+async fn list_bytes(request: Request) -> Result<Bytes, Problem> {
+    let multipart = request
+        .headers()
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| {
+            kind.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/")
+        });
+    if !multipart {
+        return Bytes::from_request(request, &())
+            .await
+            .map_err(|_| invalid_import());
+    }
+    let mut upload = Multipart::from_request(request, &())
+        .await
+        .map_err(|_| invalid_import())?;
+    let mut file = None;
+    while let Some(field) = upload.next_field().await.map_err(|_| invalid_import())? {
+        if is_file(&field) {
+            if file.is_some() {
+                return Err(invalid_import());
+            }
+            file = Some(field.bytes().await.map_err(|_| invalid_import())?);
+        }
+    }
+    file.ok_or_else(invalid_import)
+}
+
+/// A part that carries a file name is the file; the other fields of a form are not read.
+fn is_file(field: &Field<'_>) -> bool {
+    field.file_name().is_some()
+}
+
+fn invalid_import() -> Problem {
+    refused(Failure::new("import.invalid"))
+}
+
 /// Reads a file and shows what adding it would do. Nothing is changed.
 ///
 /// The body is the JSON of a list file, or text: CSV with the header `url,folder,name,...`, or one
-/// link per line.
+/// link per line. A `multipart/form-data` upload with one file part is read the same way: the
+/// file is the list.
 #[utoipa::path(
     post,
     path = "/imports",
@@ -330,6 +381,7 @@ fn flags(known: &mut HashSet<String>, items: &[New]) -> Vec<bool> {
         (ListFileBody = "application/json"),
         (String = "text/csv"),
         (String = "text/plain"),
+        (ImportUploadBody = "multipart/form-data"),
     )),
     responses(
         (status = 201, description = "Created", body = ImportPreview),
@@ -339,9 +391,10 @@ fn flags(known: &mut HashSet<String>, items: &[New]) -> Vec<bool> {
 pub(super) async fn preview(
     State(api): State<ApiState>,
     Extension(app): Extension<Arc<App>>,
-    body: Bytes,
+    request: Request,
 ) -> Result<(StatusCode, Json<ImportPreview>), Problem> {
-    let text = std::str::from_utf8(&body).map_err(|_| refused(Failure::new("import.invalid")))?;
+    let body = list_bytes(request).await?;
+    let text = std::str::from_utf8(&body).map_err(|_| invalid_import())?;
     let reading = inspect(text, super::batch::LIMIT).map_err(refused)?;
     let (ready, invalid) = built(&app, &reading).await;
     let mut others = known(api.downloads.as_ref()).await;

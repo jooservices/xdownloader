@@ -29,6 +29,35 @@ async fn send_text(rig: &Rig, uri: &str, text: impl Into<Bytes>) -> Answer {
     rig.call(Method::POST, uri, &[], Some(text.into())).await
 }
 
+const BOUNDARY: &str = "xdl-boundary-554";
+
+/// A multipart body with one part for each `(field, file name, content)`.
+fn multipart(parts: &[(&str, Option<&str>, &str)]) -> Bytes {
+    let mut body = String::new();
+    for (field, file, content) in parts {
+        body.push_str(&format!("--{BOUNDARY}\r\n"));
+        let file = file.map_or_else(String::new, |name| format!("; filename=\"{name}\""));
+        body.push_str(&format!(
+            "Content-Disposition: form-data; name=\"{field}\"{file}\r\n\r\n{content}\r\n"
+        ));
+    }
+    body.push_str(&format!("--{BOUNDARY}--\r\n"));
+    Bytes::from(body)
+}
+
+async fn send_multipart(rig: &Rig, body: Bytes) -> Answer {
+    let kind = format!("multipart/form-data; boundary={BOUNDARY}");
+    let headers = [("content-type", kind.as_str())];
+    rig.call(Method::POST, IMPORTS, &headers, Some(body)).await
+}
+
+/// The preview without its id, which differs for every call.
+fn without_id(mut answer: Answer) -> Value {
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    answer.body.as_object_mut().expect("a preview").remove("id");
+    answer.body
+}
+
 async fn add_with(rig: &Rig, path: &str, folder: &str, name: Option<&str>, plan: &Value) {
     let body = json!({
         "url": link(path),
@@ -431,4 +460,103 @@ async fn an_export_that_cannot_be_asked_for_or_written_says_why() {
     let broken = json!({"kind": "downloads", "format": "json"});
     let answer = rig.post(EXPORTS, &broken).await;
     answer.problem(500, "disk.outside");
+}
+
+// XDWL-554 AC1
+#[tokio::test]
+async fn ac1_a_csv_sent_as_a_multipart_file_has_the_same_preview_as_the_raw_csv() {
+    let rig = rig().await;
+    rig.fake.seed("/have.bin", 1);
+    let csv = format!(
+        "url,folder,name\n{},,\n{},Films,a.bin\n{},,\nnot a link,,\n",
+        link("/have.bin"),
+        link("/new.bin"),
+        link("/new.bin"),
+    );
+    let raw = without_id(send_text(&rig, IMPORTS, csv.clone()).await);
+    let sent = send_multipart(&rig, multipart(&[("file", Some("list.csv"), &csv)])).await;
+    let uploaded = without_id(sent);
+    assert_eq!(raw, uploaded);
+    assert_eq!(uploaded["total"], 3);
+    assert_eq!(uploaded["duplicates"], 2);
+}
+
+#[tokio::test]
+async fn a_multipart_preview_can_be_applied_like_a_raw_one() {
+    let rig = rig().await;
+    let text = link("/up.bin");
+    let shown = send_multipart(&rig, multipart(&[("list", Some("l.txt"), &text)])).await;
+    assert_eq!(shown.status, 201, "{}", shown.body);
+    let uri = format!(
+        "{IMPORTS}/{}/applications",
+        shown.body["id"].as_str().unwrap()
+    );
+    let done = rig.post(&uri, &json!({"duplicates": "add"})).await;
+    assert_eq!(done.status, 202, "{}", done.body);
+}
+
+// XDWL-554 AC2
+#[tokio::test]
+async fn ac2_a_multipart_body_with_no_file_part_or_two_is_422_import_invalid() {
+    let rig = rig().await;
+    let text = link("/x.bin");
+    let bodies = [
+        multipart(&[]),
+        multipart(&[("note", None, &text)]),
+        multipart(&[("a", Some("a.txt"), &text), ("b", Some("b.txt"), &text)]),
+    ];
+    for body in bodies {
+        send_multipart(&rig, body)
+            .await
+            .problem(422, "import.invalid");
+    }
+    assert!(rig.fake.all.lock().unwrap().is_empty());
+}
+
+/// A plain field of a form next to the one file is not a second file.
+#[tokio::test]
+async fn a_multipart_body_with_one_file_and_a_plain_field_is_read_from_the_file() {
+    let rig = rig().await;
+    let text = link("/x.bin");
+    let body = multipart(&[("note", None, "not a link"), ("a", Some("a.txt"), &text)]);
+    let shown = without_id(send_multipart(&rig, body).await);
+    assert_eq!(shown["total"], 1);
+    assert_eq!(shown["invalid"], json!([]));
+}
+
+#[tokio::test]
+async fn a_multipart_body_that_is_broken_or_not_text_is_import_invalid() {
+    let rig = rig().await;
+    let broken = Bytes::from_static(b"--xdl-boundary-554\r\nContent-Disposition: form-data; na");
+    send_multipart(&rig, broken)
+        .await
+        .problem(422, "import.invalid");
+    let headers = [("content-type", "multipart/form-data")];
+    let no_boundary = rig
+        .call(
+            Method::POST,
+            IMPORTS,
+            &headers,
+            Some(Bytes::from_static(b"x")),
+        )
+        .await;
+    no_boundary.problem(422, "import.invalid");
+    let mut bytes = Vec::from(format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n"
+    ));
+    bytes.extend([0xff, 0xfe]);
+    bytes.extend(format!("\r\n--{BOUNDARY}--\r\n").into_bytes());
+    send_multipart(&rig, Bytes::from(bytes))
+        .await
+        .problem(422, "import.invalid");
+}
+
+#[tokio::test]
+async fn a_multipart_file_is_held_to_the_same_size_limit_as_a_raw_body() {
+    let rig = rig().await;
+    let big = "a".repeat(3 * 1024 * 1024);
+    let raw = send_text(&rig, IMPORTS, big.clone()).await;
+    let sent = send_multipart(&rig, multipart(&[("file", Some("big.txt"), &big)])).await;
+    assert_eq!(raw.status, sent.status, "{} {}", raw.body, sent.body);
+    assert!(sent.status.is_client_error(), "{}", sent.body);
 }
