@@ -333,6 +333,8 @@
   "error.configuration.invalid.text": "The configuration file has an error on line {line}. Fix that line and load it again.",
   "error.cookies.invalid.title": "Invalid cookie file",
   "error.cookies.invalid.text": "The cookie file has an error on line {line}. Fix that line and import it again.",
+  "error.core.connections.title": "Invalid connection count",
+  "error.core.connections.text": "Connections per file must be between 1 and 32.",
   "error.core.check_joint.title": "Internal xDownloader error",
   "error.core.check_joint.text": "An internal check failed. This is a fault in the program, so please send a report so we can fix it.",
   "error.crawl.invalid.title": "Invalid crawl setup",

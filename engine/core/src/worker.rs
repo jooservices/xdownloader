@@ -1,5 +1,11 @@
 //! Coordinates overlapping workers so one completed range wins and its peer is stopped.
 
+mod connections;
+pub use connections::{
+    AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, MAX_CHUNK_BYTES, MAX_CONNECTIONS_PER_FILE,
+    MIN_CONNECTIONS_PER_FILE, Worker,
+};
+
 use crate::planner::{Piece, Race, RacePolicy, WorkerId, next_race};
 use crate::writer::Writer;
 use std::future::Future;
@@ -61,6 +67,27 @@ impl RaceCoordinator {
 
     /// Resolves a completed race and advances the writer so late loser chunks are discarded.
     pub fn finish(&mut self, winner: WorkerId, writer: &mut Writer) -> Option<RaceOutcome> {
+        let outcome = self.resolve(winner)?;
+        writer.advance_attempt();
+        Some(outcome)
+    }
+
+    /// Resolves a race and advances the shared worker attempt before advancing the writer. The
+    /// loser must be stopped first; all other workers then tag their next chunks with the new
+    /// attempt, which the writer accepts both before and after its own advance.
+    pub fn finish_with_attempts(
+        &mut self,
+        winner: WorkerId,
+        writer: &mut Writer,
+        attempts: &AttemptClock,
+    ) -> Option<RaceOutcome> {
+        let outcome = self.resolve(winner)?;
+        attempts.advance();
+        writer.advance_attempt();
+        Some(outcome)
+    }
+
+    fn resolve(&mut self, winner: WorkerId) -> Option<RaceOutcome> {
         let race = self.active.as_ref()?;
         let loser = if winner == race.first {
             race.second
@@ -69,7 +96,6 @@ impl RaceCoordinator {
         } else {
             return None;
         };
-        writer.advance_attempt();
         self.active = None;
         Some(RaceOutcome { winner, loser })
     }
@@ -124,6 +150,7 @@ fn winner<T>(winner: WorkerId, loser: WorkerId, value: T) -> RaceWinner<T> {
 mod tests {
     use super::{RaceCoordinator, first_success};
     use crate::planner::{Piece, Race, RacePolicy, WorkerId};
+    use crate::worker::AttemptClock;
     use crate::{
         control::Failure,
         files::FileHandle,
@@ -343,11 +370,16 @@ mod tests {
         );
         let file = FakeFile::new(30);
         let mut writer = Writer::new(Box::new(file), 0, vec![]);
+        let attempts = AttemptClock::new(0);
         assert!(coordinator.finish(WorkerId(3), &mut writer).is_none());
         assert_eq!(
-            coordinator.finish(WorkerId(2), &mut writer).unwrap().loser,
+            coordinator
+                .finish_with_attempts(WorkerId(2), &mut writer, &attempts)
+                .unwrap()
+                .loser,
             WorkerId(1)
         );
+        assert_eq!(attempts.current(), 1);
         assert!(coordinator.active().is_none());
         assert!(
             coordinator

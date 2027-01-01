@@ -34,6 +34,7 @@ export const CODES = [
   "client.missing",
   "configuration.invalid",
   "cookies.invalid",
+  "core.connections",
   "core.check_joint",
   "crawl.invalid",
   "crawl.missing",

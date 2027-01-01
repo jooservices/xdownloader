@@ -47,6 +47,7 @@ export const errors: Record<Code, ErrorEntry> = {
   "client.missing": entry("client.missing", ["close"]),
   "configuration.invalid": entry("configuration.invalid", ["close"]),
   "cookies.invalid": entry("cookies.invalid", ["close"]),
+  "core.connections": entry("core.connections", ["close"]),
   "core.check_joint": entry("core.check_joint", ["report"]),
   "crawl.invalid": entry("crawl.invalid", ["resume"]),
   "crawl.missing": entry("crawl.missing", ["resume"]),

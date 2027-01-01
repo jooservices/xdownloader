@@ -332,6 +332,8 @@
   "error.configuration.invalid.text": "Tệp cấu hình có lỗi ở dòng {line}. Sửa dòng đó rồi nạp lại.",
   "error.cookies.invalid.title": "Tệp cookie sai",
   "error.cookies.invalid.text": "Tệp cookie có lỗi ở dòng {line}. Sửa dòng đó rồi nhập lại.",
+  "error.core.connections.title": "Số kết nối không hợp lệ",
+  "error.core.connections.text": "Số kết nối cho mỗi tệp phải từ 1 đến 32.",
   "error.core.check_joint.title": "Lỗi nội bộ của xDownloader",
   "error.core.check_joint.text": "Một kiểm tra nội bộ đã thất bại. Đây là lỗi của chương trình, hãy gửi báo cáo để chúng tôi sửa.",
   "error.crawl.invalid.title": "Cấu hình quét không hợp lệ",
