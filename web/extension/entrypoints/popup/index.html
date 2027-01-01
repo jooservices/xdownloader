@@ -6,14 +6,9 @@
     <title>xDownloader</title>
   </head>
   <body>
-    <main>
-      <h1>xDownloader</h1>
-      <p>Extension đang theo dõi download của trình duyệt.</p>
-      <p id="status" role="status">Chưa bắt được download nào</p>
-      <ul id="missed" hidden></ul>
-      <button id="inline-offer" type="button" hidden>Tải bằng app</button>
-      <button id="options" type="button">Tùy chọn</button>
-    </main>
+    <div id="app"></div>
+    <p id="status" class="sr" role="status" aria-live="polite"></p>
+    <button id="inline-offer" type="button" hidden>Tải bằng app</button>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
