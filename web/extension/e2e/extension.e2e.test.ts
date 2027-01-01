@@ -43,7 +43,23 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
     context.on("console", (message) => {
       if (message.text().includes("XDWL549")) trace(`console ${message.text()}`);
     });
+    const ctx = context;
+    const watchdog = setTimeout(() => {
+      void (async () => {
+        trace(`NO WORKER after 10s: serviceWorkers=${String(ctx.serviceWorkers().length)} pages=${ctx.pages().map((p) => p.url()).join(",")}`);
+        try {
+          const probe = await ctx.newPage();
+          await probe.goto("chrome://serviceworker-internals");
+          trace(`sw-internals ${(await probe.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 3000)}`);
+          await probe.goto("chrome://extensions");
+          trace(`extensions ${(await probe.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 1500)}`);
+        } catch (error) {
+          trace(`probe failed ${String(error)}`);
+        }
+      })();
+    }, 10000);
     const worker = await readyWorker(context);
+    clearTimeout(watchdog);
     trace("worker ready");
     await run(context, new URL(worker.url()).host, address.port);
   } finally {
