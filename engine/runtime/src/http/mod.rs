@@ -171,6 +171,9 @@ impl App {
     /// Gives `link` (a download added from a resolution) the page and the headers of the
     /// resolution; what the client sent itself stays.
     fn adopt_resolution(&self, link: &mut wire::NewDownload) {
+        let Some(url) = link.url.as_deref() else {
+            return;
+        };
         let context = link
             .resolution
             .as_deref()
@@ -182,7 +185,7 @@ impl App {
             link.page_url.clone_from(&context.page_url);
         }
         let mut headers = link.headers.take().unwrap_or_default();
-        for (name, value) in context.headers_for(&link.url) {
+        for (name, value) in context.headers_for(url) {
             if !headers
                 .iter()
                 .any(|own| own.name.eq_ignore_ascii_case(&name))

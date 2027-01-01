@@ -301,22 +301,61 @@ pub(super) fn check_names(target: &control::Target) -> Result<(), Problem> {
     Ok(())
 }
 
+fn curl_name(request: &Request) -> Option<String> {
+    request
+        .options
+        .get("curl")
+        .and_then(|curl| curl.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
 impl NewDownload {
-    /// The download for the core.
+    /// The download for the core from a plain URL.
     pub(super) fn build(self) -> Result<New, Problem> {
+        let url = self.url.as_deref().ok_or_else(invalid)?;
         let link = Link {
-            url: &self.url,
+            url,
             method: self.method.as_deref(),
             headers: &[],
             body_base64: self.body_base64.as_deref(),
             page_url: self.page_url.as_deref(),
             credential: None,
         };
-        let mut request = link.request()?;
+        let request = link.request()?;
+        self.finish(request, Vec::new(), None)
+    }
+
+    /// The download for the core from a parsed cURL request.
+    pub(super) fn build_from_curl(self, mut parsed: Request) -> Result<New, Problem> {
+        check_url(&parsed.link)
+            .map_err(|_| Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "curl.invalid"))?;
+        parsed.method = method(self.method.as_deref().or(Some(parsed.method.as_str())))?;
+        if let Some(page) = self.page_url.as_deref() {
+            parsed.page = Some(page.to_owned());
+        }
+        if let Some(encoded) = self.body_base64.as_deref() {
+            parsed.body = body(Some(encoded))?;
+        }
+        let base_headers: Vec<Header> = std::mem::take(&mut parsed.headers)
+            .into_iter()
+            .map(|(name, value)| Header { name, value })
+            .collect();
+        let fallback_name = curl_name(&parsed);
+        self.finish(parsed, base_headers, fallback_name)
+    }
+
+    fn finish(
+        self,
+        mut request: Request,
+        mut base_headers: Vec<Header>,
+        fallback_name: Option<String>,
+    ) -> Result<New, Problem> {
         let mut extras = self.extras.unwrap_or_default();
-        let mut headers = self.headers.unwrap_or_default();
-        headers.append(&mut extras.headers);
-        extras.headers = headers;
+        base_headers.extend(self.headers.unwrap_or_default());
+        base_headers.append(&mut extras.headers);
+        extras.headers = base_headers;
         extras.credential = self.credential.or(extras.credential);
         store_extras(&mut request, &extras)?;
         request.options.entry(OPTIONS.to_owned()).and_modify(|own| {
@@ -327,9 +366,13 @@ impl NewDownload {
         if let Some(media) = &self.media {
             request.options.insert("media".to_owned(), json!(media));
         }
+        let mut target = core_target(self.target.unwrap_or_default());
+        if target.name.is_none() {
+            target.name = fallback_name;
+        }
         Ok(New {
             request,
-            target: core_target(self.target.unwrap_or_default()),
+            target,
             desired: self.desired_state.unwrap_or_default(),
             owner: OWNER.to_owned(),
             by: BY.to_owned(),

@@ -1066,3 +1066,111 @@ async fn ac1_a_file_that_is_gone_is_shown_as_gone_and_a_new_one_as_here() {
     let page = rig.get(DOWNLOADS).await;
     assert_eq!(page.body["items"][0]["presence"], "gone");
 }
+
+#[tokio::test]
+async fn curl_field_parses_headers_body_auth_and_output_name_and_hides_secrets() {
+    let rig = rig().await;
+    let url = link("/export.bin");
+    let auth_pair = ["demo", ":", "pass-546"].concat();
+    let command = format!(
+        "curl '{url}' -u '{auth_pair}' -b 'sid=demo-546' -H 'X-Mode: fast' \
+         --data-raw '{{\"k\":1}}' -e 'https://app.example.com/start' -o 'dir/out.bin'"
+    );
+    let body = json!({
+        "curl": command,
+        "desired_state": "paused",
+        "headers": [{ "name": "X-Extra", "value": "two" }]
+    });
+    let answer = rig
+        .send(
+            Method::POST,
+            DOWNLOADS,
+            &[("idempotency-key", "curl-k1")],
+            &body,
+        )
+        .await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    let id = id_of(&answer);
+    let seen = rig.fake.snapshot(&id);
+    assert_eq!(seen.request.link, url);
+    assert_eq!(seen.request.method, "POST");
+    assert_eq!(seen.request.body.as_deref(), Some(&b"{\"k\":1}"[..]));
+    assert_eq!(
+        seen.request.page.as_deref(),
+        Some("https://app.example.com/start")
+    );
+    assert_eq!(seen.target.name.as_deref(), Some("out.bin"));
+    let headers = headers_of(&seen.request);
+    assert_eq!(headers["Cookie"], "sid=demo-546");
+    assert!(headers["Authorization"].starts_with("Basic "));
+    assert_eq!(headers["X-Mode"], "fast");
+    assert_eq!(headers["X-Extra"], "two");
+    assert!(!answer.body.to_string().contains("demo-546"));
+    assert!(!answer.body.to_string().contains(&headers["Authorization"]));
+
+    // Same Idempotency-Key replays without duplicating.
+    let replay = rig
+        .send(
+            Method::POST,
+            DOWNLOADS,
+            &[("idempotency-key", "curl-k1")],
+            &body,
+        )
+        .await;
+    assert_eq!(replay.status, 201);
+    assert_eq!(replay.body["id"], answer.body["id"]);
+    assert_eq!(rig.fake.all.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn curl_overrides_and_conflicting_url_and_curl_behave_cleanly() {
+    let rig = rig().await;
+    let url = link("/item.bin");
+    // Explicit target.name, page_url, method and body_base64 win over cURL defaults.
+    let body = json!({
+        "curl": format!("curl '{url}' -e 'https://old.example/' -o 'old.bin' -d 'raw'"),
+        "method": "PUT",
+        "page_url": "https://new.example/",
+        "body_base64": "aGk=",
+        "target": { "root": "downloads", "folder": "", "name": "chosen.bin" }
+    });
+    let answer = rig.post(DOWNLOADS, &body).await;
+    assert_eq!(answer.status, 201, "{}", answer.body);
+    let seen = rig.fake.snapshot(&id_of(&answer));
+    assert_eq!(seen.request.method, "PUT");
+    assert_eq!(seen.request.page.as_deref(), Some("https://new.example/"));
+    assert_eq!(seen.request.body.as_deref(), Some(&b"hi"[..]));
+    assert_eq!(seen.target.name.as_deref(), Some("chosen.bin"));
+
+    // Sending both url and curl, or neither, is refused with 422 link.invalid.
+    let both = json!({ "url": url, "curl": format!("curl '{url}'") });
+    rig.post(DOWNLOADS, &both)
+        .await
+        .problem(422, "link.invalid");
+    rig.post(DOWNLOADS, &json!({}))
+        .await
+        .problem(422, "link.invalid");
+
+    // Batch add operation also accepts curl and rejects -k with curl.needs_consent.
+    let op_ok = rig
+        .post(
+            "/api/v1/operations",
+            &json!({ "action": "add", "links": [{ "curl": format!("curl '{url}'") }] }),
+        )
+        .await;
+    assert_eq!(op_ok.status, 202, "{}", op_ok.body);
+    let op_k = rig
+        .post(
+            "/api/v1/operations",
+            &json!({ "action": "add", "links": [{ "curl": format!("curl -k '{url}'") }] }),
+        )
+        .await;
+    op_k.problem(422, "curl.needs_consent");
+    let op_neither = rig
+        .post(
+            "/api/v1/operations",
+            &json!({ "action": "add", "links": [{}] }),
+        )
+        .await;
+    op_neither.problem(422, "operation.invalid");
+}
