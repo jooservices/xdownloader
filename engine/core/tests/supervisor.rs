@@ -70,10 +70,24 @@ struct Saved {
     events: Vec<Event>,
 }
 
-#[derive(Default)]
 struct Store {
     saved: Mutex<Vec<Saved>>,
     refuse: AtomicBool,
+    /// A save waits for a permit of `release` when this is set, and tells with `entered` that it does.
+    gate: AtomicBool,
+    entered: Semaphore,
+    release: Semaphore,
+}
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            saved: Mutex::default(),
+            refuse: AtomicBool::default(),
+            gate: AtomicBool::default(),
+            entered: Semaphore::new(0),
+            release: Semaphore::new(0),
+        }
+    }
 }
 impl Store {
     fn last(&self) -> Snapshot {
@@ -98,6 +112,10 @@ impl Keep for Store {
     ) -> Result<(), Failure> {
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Failure::new("store.full"));
+        }
+        if self.gate.load(Ordering::SeqCst) {
+            self.entered.add_permits(1);
+            self.release.acquire().await.unwrap().forget();
         }
         self.saved.lock().unwrap().push(Saved {
             download: download.clone(),
@@ -163,6 +181,20 @@ impl RangedSource for Panics {
     }
 }
 
+/// Counts a worker while it exists, also when its future is dropped.
+struct Alive<'a>(&'a AtomicU32);
+impl<'a> Alive<'a> {
+    fn start(count: &'a AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+impl Drop for Alive<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The transfer side. What a download does depends on its link.
 struct Lab {
     sources: HashMap<&'static str, Arc<dyn RangedSource>>,
@@ -175,6 +207,8 @@ struct Lab {
     /// A worker waits for a permit before it ends.
     worker_gate: Semaphore,
     last_bytes: AtomicU32,
+    /// The workers that run now.
+    alive: AtomicU32,
     published: Mutex<Vec<String>>,
     publish_fails: AtomicBool,
     progress: Mutex<Option<(u64, Mark)>>,
@@ -189,6 +223,7 @@ impl Lab {
             loaded: Semaphore::new(0),
             worker_gate: Semaphore::new(0),
             last_bytes: AtomicU32::new(0),
+            alive: AtomicU32::new(0),
             published: Mutex::new(vec![]),
             publish_fails: AtomicBool::new(false),
             progress: Mutex::new(None),
@@ -221,6 +256,7 @@ impl Lab {
     }
 
     async fn worker(&self, mut stop: Stop) {
+        let _alive = Alive::start(&self.alive);
         stop.wait().await;
         self.worker_gate.acquire().await.unwrap().forget();
         self.last_bytes.fetch_add(1, Ordering::SeqCst);
@@ -1647,4 +1683,47 @@ async fn set_headers_updates_held_and_paused_rolls_back_on_error_and_refuses_oth
             code: "download.running".into()
         })
     );
+}
+
+#[tokio::test]
+async fn a_close_waits_for_the_step_that_is_saving_and_lets_no_other_step_start() {
+    let rig = rig();
+    rig.store.gate.store(true, Ordering::SeqCst);
+    let closing = async {
+        rig.store.entered.acquire().await.unwrap().forget();
+        let close = rig.supervisor.close();
+        tokio::pin!(close);
+        // The save has not ended, so the close has not.
+        tokio::select! {
+            () = &mut close => panic!("the close did not wait for the save"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert_eq!(rig.store.count(), 0);
+        rig.store.release.add_permits(1);
+        close.await;
+    };
+    tokio::join!(rig.adopt("dl_a", State::Queued, "plain"), closing);
+    // The step that was saving is stored; nothing after it is, not even what it started.
+    assert_eq!(rig.store.states(), [State::Running]);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    rig.supervisor.signal("dl_a", 0, Signal::Stop).await;
+    assert_eq!(rig.store.states(), [State::Running]);
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
+}
+
+#[tokio::test]
+async fn a_close_ends_the_workers_that_run_and_stores_nothing() {
+    let rig = rig();
+    rig.adopt("dl_a", State::Queued, "two-workers").await;
+    rig.runs(1).await;
+    while rig.lab.alive.load(Ordering::SeqCst) < 2 {
+        tokio::task::yield_now().await;
+    }
+    let stored = rig.store.count();
+    rig.supervisor.close().await;
+    assert_eq!(rig.lab.alive.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.store.count(), stored);
+    assert_eq!(rig.supervisor.state("dl_a").await, Some(State::Running));
 }

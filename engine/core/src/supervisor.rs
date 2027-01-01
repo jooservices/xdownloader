@@ -16,11 +16,14 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex as Lock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex, watch};
+use tokio::{
+    sync::{Mutex, watch},
+    task::{JoinHandle, JoinSet},
+};
 use tracing::{debug, warn};
 
 type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -96,6 +99,10 @@ struct Inner {
     downloads: Lock<HashMap<String, Arc<Mutex<Entry>>>>,
     /// `true`: a queued download waits until the caller sends `Turn`; `false`: it has its turn at once.
     by_caller: bool,
+    /// The tasks of the attempts (the probe and the workers of every download) that run now.
+    attempts: Lock<JoinSet<()>>,
+    /// Set by [`Supervisor::close`]: no step starts any more.
+    closed: AtomicBool,
 }
 
 /// One download at a time is handled: the signals of the same download wait for each other, those of others do not.
@@ -123,6 +130,8 @@ impl Supervisor {
                 events,
                 downloads: Lock::default(),
                 by_caller,
+                attempts: Lock::default(),
+                closed: AtomicBool::new(false),
             }),
         }
     }
@@ -141,6 +150,33 @@ impl Supervisor {
         if queued && !self.inner.by_caller {
             self.signal(&id, 0, Signal::Turn).await;
         }
+    }
+
+    /// Ends the supervisor as a kill of the process would, and returns when nothing of it runs any
+    /// more: the steps that run are finished, with their store, none starts after them, and the
+    /// attempts are ended where they are. What was not stored before is not stored afterwards.
+    pub async fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let entries: Vec<_> = self
+            .inner
+            .downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        // A step holds the entry until it ends, and a step that starts later sees `closed`.
+        for entry in entries {
+            drop(entry.lock().await);
+        }
+        let mut attempts = std::mem::take(
+            &mut *self
+                .inner
+                .attempts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        attempts.shutdown().await;
     }
 
     /// Sends a signal. A signal of a worker with an older attempt number and a signal for an unknown id are ignored.
@@ -430,6 +466,9 @@ impl Inner {
         by: Option<String>,
     ) -> bool {
         let mut entry = entry.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
         let before = entry.snapshot.state;
         let (marked, revision) = (entry.snapshot.paused_by.clone(), entry.snapshot.revision);
         let mut pending = Some(signal);
@@ -655,14 +694,31 @@ impl Inner {
 }
 
 /// Runs a task of an attempt. When it panics, only this download fails, with the code `source.crashed`.
+/// The task ends with [`Supervisor::close`].
 fn guard(report: Report, task: Task) {
-    tokio::spawn(async move {
-        if tokio::spawn(task).await.is_err() {
+    let inner = report.inner.clone();
+    let mut attempts = inner
+        .attempts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // Ended attempts are dropped here, so the set does not grow with every attempt.
+    while attempts.try_join_next().is_some() {}
+    attempts.spawn(async move {
+        let mut task = Aborted(tokio::spawn(task));
+        if (&mut task.0).await.is_err() {
             report
                 .signal(Signal::Failed(Failure::new("source.crashed")))
                 .await;
         }
     });
+}
+
+/// The task ends when this goes, so that ending the guard ends the task it watches.
+struct Aborted(JoinHandle<()>);
+impl Drop for Aborted {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Who decided that a download stops or starts. A start or a stop of the user takes the mark of an
