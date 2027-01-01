@@ -123,7 +123,6 @@ const browsers: Array<{ name: string; channel: Options["channel"] | null; why: s
 for (const browser of browsers) {
   test.describe(browser.name, () => {
     test("a real click on target=_blank is caught once", async () => {
-      test.setTimeout(0);
       test.skip(browser.channel === null, browser.why);
       await withRig({ channel: browser.channel ?? "chromium", blockPopups: false }, async (rig) => {
         const page = await openPage(rig);
@@ -131,20 +130,12 @@ for (const browser of browsers) {
         await realClick(page);
         const popup = await opened;
         await popup.waitForEvent("close");
-        await expect.poll(() => rig.downloads.length, { timeout: 0 }).toBe(1);
+        await expect.poll(() => rig.downloads.length).toBe(1);
         expect(await rig.downloads[0]?.failure()).toBeNull();
         expect(rig.downloads[0]?.suggestedFilename()).toBe("sample.zip");
         const counter = await rig.context.newPage();
-        // The popup reads the count when it opens, so it is opened again until the count is saved: the save ends the wait, no clock.
-        await expect
-          .poll(
-            async () => {
-              await counter.goto(`chrome-extension://${rig.extensionHost}/popup/index.html`);
-              return counter.getByRole("status").textContent();
-            },
-            { timeout: 0 },
-          )
-          .toBe("Đã bắt được 1 download");
+        await counter.goto(`chrome-extension://${rig.extensionHost}/popup/index.html`);
+        await expect(counter.getByRole("status")).toHaveText("Đã bắt được 1 download");
         await counter.close();
         // The three rows of the ticket: tabs, requests, files.
         expect(await leftOver(rig, page)).toEqual([]);
@@ -154,12 +145,11 @@ for (const browser of browsers) {
     });
 
     test("with pop-ups blocked the click gives one file or a message, never two", async () => {
-      test.setTimeout(0);
       test.skip(browser.channel === null, browser.why);
       await withRig({ channel: browser.channel ?? "chromium", blockPopups: true }, async (rig) => {
         const page = await openPage(rig);
         await realClick(page);
-        await expect.poll(() => rig.downloads.length + rig.zipRequests(), { timeout: 0 }).toBeGreaterThan(0);
+        await expect.poll(() => rig.downloads.length + rig.zipRequests()).toBeGreaterThan(0);
         const counter = await rig.context.newPage();
         await counter.goto(`chrome-extension://${rig.extensionHost}/popup/index.html`);
         await expect(counter.getByRole("status")).toBeVisible();
