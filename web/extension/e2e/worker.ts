@@ -15,9 +15,12 @@ async function listening(worker: Worker): Promise<void> {
   );
 }
 
-/** The extension's service worker, once it is listening for downloads. */
+/**
+ * The extension's service worker, once it is listening for downloads. The wait for the worker event has no time limit of its own:
+ * the launch can take 20 s on a Windows runner with a busy disk.
+ */
 export async function readyWorker(context: BrowserContext): Promise<Worker> {
-  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker", { timeout: 0 }));
   await listening(worker);
   return worker;
 }

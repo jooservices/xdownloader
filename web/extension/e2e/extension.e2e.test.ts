@@ -2,13 +2,19 @@ import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test, chromium, type BrowserContext } from "@playwright/test";
+import { expect, test as base, chromium, type BrowserContext } from "@playwright/test";
 
 import { readyWorker } from "./worker.ts";
 
 const extensionPath = resolve("dist/chrome-mv3");
 
-async function withExtension(run: (context: BrowserContext, extensionHost: string, port: number) => Promise<void>): Promise<void> {
+interface Extension {
+  context: BrowserContext;
+  extensionHost: string;
+  port: number;
+}
+
+async function withExtension(run: (extension: Extension) => Promise<void>): Promise<void> {
   const profilePath = await mkdtemp(join(tmpdir(), "xdownloader-extension-"));
   const server = createServer((request, response) => {
     if (request.url === "/") {
@@ -36,7 +42,7 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
       args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
     const worker = await readyWorker(context);
-    await run(context, new URL(worker.url()).host, address.port);
+    await run({ context, extensionHost: new URL(worker.url()).host, port: address.port });
   } finally {
     await context?.close();
     await new Promise<void>((resolveClose, rejectClose) => {
@@ -46,6 +52,17 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
   }
 }
 
+// The browser launch and the wait for the worker are set-up of the rig, not behaviour under test. On a Windows runner with a busy disk
+// they can take 20 s, so they run in a fixture without a time limit and do not use the 30 s of the test.
+const test = base.extend<{ extension: Extension }>({
+  extension: [
+    async ({}, use) => {
+      await withExtension(use);
+    },
+    { timeout: 0 },
+  ],
+});
+
 async function clickZip(context: BrowserContext, port: number): Promise<void> {
   const page = await context.newPage();
   await page.goto(`http://127.0.0.1:${String(port)}`);
@@ -54,33 +71,31 @@ async function clickZip(context: BrowserContext, port: number): Promise<void> {
   await download;
 }
 
-test("AC1 integration: one click on a ZIP is seen once", async () => {
-  await withExtension(async (context, extensionHost, port) => {
-    await clickZip(context, port);
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
-    await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
-  });
+test("AC1 integration: one click on a ZIP is seen once", async ({ extension: { context, extensionHost, port } }) => {
+  await clickZip(context, port);
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionHost}/popup/index.html`);
+  await expect(popup.getByRole("status")).toHaveText("Đã bắt được 1 download");
 });
 
-test("AC2 integration: a browser without proxy catches a ZIP and explains the missing feature", async () => {
-  await withExtension(async (context, extensionHost, port) => {
-    await clickZip(context, port);
-    const options = await context.newPage();
-    await options.goto(`chrome-extension://${extensionHost}/options/index.html`);
-    await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
-  });
+test("AC2 integration: a browser without proxy catches a ZIP and explains the missing feature", async ({
+  extension: { context, extensionHost, port },
+}) => {
+  await clickZip(context, port);
+  const options = await context.newPage();
+  await options.goto(`chrome-extension://${extensionHost}/options/index.html`);
+  await expect(options.getByRole("status")).toHaveText("Đi theo proxyKhông khả dụng trong trình duyệt này");
 });
 
-test("XDWL-258 AC2 integration: without engine and host the browser downloads the file and opens nothing", async () => {
-  await withExtension(async (context, _extensionHost, port) => {
-    const page = await context.newPage();
-    await page.goto(`http://127.0.0.1:${String(port)}`);
-    const pages = context.pages().length;
-    const download = page.waitForEvent("download");
-    await page.getByRole("link", { name: "ZIP" }).click();
-    const file = await download;
-    expect(await file.failure()).toBeNull();
-    expect(context.pages()).toHaveLength(pages);
-  });
+test("XDWL-258 AC2 integration: without engine and host the browser downloads the file and opens nothing", async ({
+  extension: { context, port },
+}) => {
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${String(port)}`);
+  const pages = context.pages().length;
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "ZIP" }).click();
+  const file = await download;
+  expect(await file.failure()).toBeNull();
+  expect(context.pages()).toHaveLength(pages);
 });
