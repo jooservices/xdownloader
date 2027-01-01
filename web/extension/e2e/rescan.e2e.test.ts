@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { expect, request, test, type APIRequestContext } from "@playwright/test";
-import { scrollToEnd } from "../capture/rescan.ts";
+import { pageHtml, scrollToEnd } from "../capture/scroll.ts";
 
-// XDWL-533 AC1: a page that adds 10 links when it is scrolled to its end. The real engine reads the page
+// XDWL-533 AC1 and XDWL-289 AC1/AC2: a page that adds 10 links when it is scrolled to its end. The real engine reads the page
 // as the browser has it (POST /resolutions with html), once as it loads and once after scrollToEnd.
 
 const PAGE = `<!doctype html><html><head><title>Scroll list</title></head>
@@ -32,6 +32,9 @@ window.addEventListener("scroll", () => {
   }
 });
 </script></body></html>`;
+
+// A page that never ends: every time the bottom is reached it adds 10 more links.
+const ENDLESS = PAGE.replace("let more = true;", "let more = true;\nsetInterval(() => { if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 5) add(10); }, 50);");
 
 const WEB = resolvePath(import.meta.dirname, "../..");
 const ROOT = resolvePath(WEB, "..");
@@ -107,9 +110,9 @@ test("AC1: after scrollToEnd the resolution lists the 10 files that appear only 
   test.setTimeout(0);
   buildEngine();
   buildWeb();
-  const site = createServer((_request, response) => {
+  const site = createServer((request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
-    response.end(PAGE);
+    response.end(request.url === "/endless" ? ENDLESS : PAGE);
   });
   await new Promise<void>((ok) => site.listen(0, "127.0.0.1", ok));
   const address = site.address();
@@ -126,12 +129,19 @@ test("AC1: after scrollToEnd the resolution lists the 10 files that appear only 
     const before = await resolve(api, url, await page.content());
     expect(before).toHaveLength(10);
 
-    const html = await page.evaluate(scrollToEnd, 400);
+    const stopped = await page.evaluate(scrollToEnd, { steps: 50, ms: 60_000 });
+    expect(stopped).toBe("end");
+    const html = await page.evaluate(pageHtml);
     const after = await resolve(api, url, html);
     expect(after).toHaveLength(20);
     expect(after.slice(0, 10)).toEqual(before);
     expect(after[19]).toBe(`http://127.0.0.1:${String(address.port)}/files/20.zip`);
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // AC2: a page that never ends stops at the limit and says so.
+    const endless = await context.newPage();
+    await endless.goto(`http://127.0.0.1:${String(address.port)}/endless`);
+    expect(await endless.evaluate(scrollToEnd, { steps: 4, ms: 60_000 })).toBe("limit");
   } finally {
     await context.close();
     await api.dispose();

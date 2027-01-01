@@ -349,3 +349,21 @@ test("the type selector filters to the chosen kind and picks all matching rows",
   expect(screen.queryByRole("checkbox", { name: "clip.mp4" })).toBeNull();
   expect(screen.queryByRole("checkbox", { name: "index.html" })).toBeNull();
 });
+
+test("a scan that stopped at the limit says so once (XDWL-289 AC2)", async () => {
+  const router = open(`${ADDRESS}&stopped=limit`);
+  await screen.findByRole("group", { name: "File tìm được" });
+  expect(screen.getByText("Đã dừng ở giới hạn")).toBeTruthy();
+  await waitFor(() => expect(router.state.location.search).toBe("?id=res_1"));
+  expect(screen.getByText("Đã dừng ở giới hạn")).toBeTruthy();
+});
+
+test("a scan that reached the end shows no limit notice", async () => {
+  await ready();
+  expect(screen.queryByText("Đã dừng ở giới hạn")).toBeNull();
+});
+
+test("the limit notice is also said in English", async () => {
+  openEnglish(`${ADDRESS}&stopped=limit`);
+  expect(await screen.findByText("Stopped at the limit")).toBeTruthy();
+});

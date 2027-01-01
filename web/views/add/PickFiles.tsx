@@ -11,6 +11,8 @@ import "./PickFiles.css";
 
 const LIST = "/downloads";
 const RESCAN_EVENT = "xdownloader:resolution-rescan";
+// The extension (web/extension/capture/relay.ts STOPPED_QUERY) adds this to the address when the scroll stopped at its limit.
+const STOPPED_QUERY = "stopped";
 
 const TEXT = {
   vi: {
@@ -35,6 +37,8 @@ const TEXT = {
     failed: "Không tải được danh sách file",
     empty: "Không tìm thấy file nào",
     rescan: "Quét lại, cuộn hết trang",
+    limited: "Đã dừng ở giới hạn",
+    limitedWhy: "Trang còn dài hơn giới hạn (50 bước hoặc 60 giây), nên chỉ các file tìm được đến đó được liệt kê.",
     download: "Tải file đã chọn",
     addFailed: "Không thêm được file. Mã lỗi: {code}",
   },
@@ -60,6 +64,8 @@ const TEXT = {
     failed: "Could not load the file list",
     empty: "No files found",
     rescan: "Scan again, scroll the whole page",
+    limited: "Stopped at the limit",
+    limitedWhy: "The page is longer than the limit (50 steps or 60 seconds), so only the files found up to there are listed.",
     download: "Download chosen files",
     addFailed: "Could not add files. Error code: {code}",
   },
@@ -269,7 +275,7 @@ function ResolutionContent(p: {
   );
 }
 
-function ResolvedDialog(p: { id: string; resolution: Resolution; language: Language; offline: boolean; onClose(): void }) {
+function ResolvedDialog(p: { id: string; resolution: Resolution; language: Language; offline: boolean; limited: boolean; onClose(): void }) {
   const picker = usePickerState(p.id, p.resolution.items);
   const root = rootFor(useRoots().filter((candidate) => candidate.writable));
   const actions = useResolvedActions({ id: p.id, resolution: p.resolution, chosen: picker.chosen, root, offline: p.offline });
@@ -278,6 +284,7 @@ function ResolvedDialog(p: { id: string; resolution: Resolution; language: Langu
   return (
     <FileDialog language={p.language} onClose={p.onClose} footer={footer}>
       {p.offline && <Lost />}
+      {p.limited && <Message icon={<span aria-hidden="true">!</span>} title={words.limited}>{words.limitedWhy}</Message>}
       {actions.failure !== undefined && (
         <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={words.failed}>
           {words.addFailed.replace("{code}", actions.failure)}
@@ -288,14 +295,28 @@ function ResolvedDialog(p: { id: string; resolution: Resolution; language: Langu
   );
 }
 
+/** True when the scan stopped at its limit; the mark leaves the address at once, so the notice shows once. */
+function useLimitNotice(): boolean {
+  const [params, setParams] = useSearchParams();
+  const [limited] = useState(() => params.get(STOPPED_QUERY) === "limit");
+  useEffect(() => {
+    if (!params.has(STOPPED_QUERY)) return;
+    const next = new URLSearchParams(params);
+    next.delete(STOPPED_QUERY);
+    setParams(next, { replace: true });
+  }, [params, setParams]);
+  return limited;
+}
+
 /** V24: choose resolved links, filter them by name and kind, then add the chosen files. */
 export function PickFiles(): JSX.Element {
   const language = useLanguage();
   const navigate = useNavigate();
   const id = useSearchParams()[0].get("id") ?? "";
+  const limited = useLimitNotice();
   const result = useResolution(id);
   const offline = useConnection().state !== "open";
   const onClose = () => void navigate(LIST);
-  if (result.state === "ready") return <ResolvedDialog key={id} id={id} resolution={result.resolution} language={language} offline={offline} onClose={onClose} />;
+  if (result.state === "ready") return <ResolvedDialog key={id} id={id} resolution={result.resolution} language={language} offline={offline} limited={limited} onClose={onClose} />;
   return <PendingDialog result={result} language={language} offline={offline} onClose={onClose} />;
 }

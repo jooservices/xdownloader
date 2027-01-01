@@ -36,8 +36,8 @@ function rescanRelay(): void {
     page: window,
     engineOrigin: () => askEngineOrigin((message) => chrome.runtime.sendMessage(message)),
     rescan: async (pageUrl) => {
-      const answer = (await chrome.runtime.sendMessage({ type: RESCAN_COMMAND, pageUrl }).catch(() => undefined)) as { id?: unknown } | undefined;
-      return typeof answer?.id === "string" ? answer.id : undefined;
+      const answer = (await chrome.runtime.sendMessage({ type: RESCAN_COMMAND, pageUrl }).catch(() => undefined)) as { id?: unknown; stopped?: unknown } | undefined;
+      return typeof answer?.id === "string" ? { id: answer.id, stopped: answer.stopped === "limit" ? "limit" : "end" } : undefined;
     },
   });
 }

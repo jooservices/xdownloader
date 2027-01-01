@@ -12,7 +12,8 @@ import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type Ch
 import { headersFor } from "../capture/context.ts";
 import { answerEngineOrigin } from "../capture/relay.ts";
 import { NOTICE_COMMAND, menus, registerMenus, runMenu, type MenuTools } from "../capture/menus.ts";
-import { SETTLE_MS, answerRescan, scrollToEnd, type RescanTools } from "../capture/rescan.ts";
+import { answerRescan, type RescanTools } from "../capture/rescan.ts";
+import { QUIET_MS, SCROLL_LIMIT, pageHtml, scrollToEnd } from "../capture/scroll.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
 
@@ -194,8 +195,11 @@ bridge.listen([], (event) => {
 const rescanTools: RescanTools = {
   tabs: () => chrome.tabs.query({}),
   scroll: async (tabId) => {
-    const [found] = await chrome.scripting.executeScript({ target: { tabId }, func: scrollToEnd, args: [SETTLE_MS] });
-    return typeof found?.result === "string" ? found.result : undefined;
+    const target = { tabId };
+    const [scrolled] = await chrome.scripting.executeScript({ target, func: scrollToEnd, args: [SCROLL_LIMIT, QUIET_MS] });
+    const [page] = await chrome.scripting.executeScript({ target, func: pageHtml });
+    if (typeof page?.result !== "string") return undefined;
+    return { html: page.result, stopped: scrolled?.result === "limit" ? "limit" : "end" };
   },
   call: (method, path, body) => bridge.call(method, path, body),
 };

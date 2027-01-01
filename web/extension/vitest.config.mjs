@@ -14,6 +14,7 @@ export default defineConfig({
         "capture/relay.ts",
         "capture/menus.ts",
         "capture/rescan.ts",
+        "capture/scroll.ts",
         "capture/context.ts",
         "capture/proxy.ts",
         "capture/key.ts",

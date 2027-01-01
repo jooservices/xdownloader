@@ -87,7 +87,7 @@ test("askEngineOrigin reads the answer and treats a failure or a bad answer as u
 const PAGE_LINK = "https://shop.example/list";
 const ASK = { channel: PAGE_CHANNEL, type: RESCAN_COMMAND, pageUrl: PAGE_LINK };
 
-function rescanSetup(origin: string = ENGINE, engine: string | null = ENGINE, answer: string | null = "res_2") {
+function rescanSetup(origin: string = ENGINE, engine: string | null = ENGINE, answer: string | null = "res_2", stopped: "end" | "limit" = "end") {
   let listener: (event: { source: unknown; data: unknown }) => void = () => undefined;
   const assign = vi.fn();
   const page = {
@@ -95,7 +95,7 @@ function rescanSetup(origin: string = ENGINE, engine: string | null = ENGINE, an
     postMessage: vi.fn(),
     location: { origin, href: `${origin}/downloads/add/files?id=res_1`, assign },
   };
-  const rescan = vi.fn(() => Promise.resolve(answer ?? undefined));
+  const rescan = vi.fn(() => Promise.resolve(answer === null ? undefined : { id: answer, stopped }));
   relayRescan({ page: page as never, engineOrigin: () => Promise.resolve(engine ?? undefined), rescan });
   const hear = async (data: unknown, source: unknown = page) => {
     listener({ source, data });
@@ -148,4 +148,15 @@ test("V24 stays where it is when the page could not be scanned again", async () 
   await hear(ASK);
   expect(rescan).toHaveBeenCalledTimes(1);
   expect(assign).not.toHaveBeenCalled();
+});
+
+test("showResolution marks the address when the scroll stopped at the limit, and only then", () => {
+  expect(showResolution(`${ENGINE}/downloads/add/files?id=res_1`, "res_2", "limit")).toBe(`${ENGINE}/downloads/add/files?id=res_2&stopped=limit`);
+  expect(showResolution(`${ENGINE}/downloads/add/files?id=res_1&stopped=limit`, "res_2", "end")).toBe(`${ENGINE}/downloads/add/files?id=res_2`);
+});
+
+test("V24 opens with the limit mark when the scroll stopped at the limit (AC2)", async () => {
+  const { assign, hear } = rescanSetup(ENGINE, ENGINE, "res_2", "limit");
+  await hear(ASK);
+  expect(assign).toHaveBeenCalledWith(`${ENGINE}/downloads/add/files?id=res_2&stopped=limit`);
 });

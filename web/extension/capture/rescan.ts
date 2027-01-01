@@ -1,7 +1,19 @@
+import type { ScrollEnd } from "./scroll.ts";
+
 /** The command of the page (V24) that asks the extension to scroll a page to its end and scan it again. */
 export const RESCAN_COMMAND = "rescan-resolution";
-/** How long the page may stay still after a scroll before it counts as having stopped growing. */
-export const SETTLE_MS = 1000;
+
+/** The page after the scroll: its HTML and how the scroll stopped. */
+export interface Scanned {
+  html: string;
+  stopped: ScrollEnd;
+}
+
+/** The new resolution of a rescan and how the scroll stopped. */
+export interface Rescanned {
+  id: string;
+  stopped: ScrollEnd;
+}
 
 /** The part of a browser tab that the search of a page needs. */
 export interface TabInfo {
@@ -13,28 +25,9 @@ export interface TabInfo {
 /** What the rescan needs of the browser and of the engine. */
 export interface RescanTools {
   tabs(): Promise<TabInfo[]>;
-  /** Scrolls the tab until its height stops growing and returns its HTML, or undefined when it cannot. */
-  scroll(tabId: number): Promise<string | undefined>;
+  /** Scrolls the tab to its end (or to the limit) and returns its HTML and how it stopped, or undefined when it cannot. */
+  scroll(tabId: number): Promise<Scanned | undefined>;
   call<T>(method: string, path: string, body?: unknown): Promise<T>;
-}
-
-/**
- * Runs inside the page (the browser injects this function, so it uses nothing outside itself).
- * Scrolls to the bottom again and again until the height of the page stops growing, with no time
- * limit, puts the page back where the user left it and returns the HTML as it is now.
- */
-export async function scrollToEnd(settleMs: number): Promise<string> {
-  const start = window.scrollY;
-  let height = -1;
-  while (document.documentElement.scrollHeight !== height) {
-    height = document.documentElement.scrollHeight;
-    window.scrollTo({ top: height, behavior: "instant" });
-    await new Promise<void>((done) => {
-      setTimeout(done, settleMs);
-    });
-  }
-  window.scrollTo({ top: start, behavior: "instant" });
-  return document.documentElement.outerHTML;
 }
 
 function withoutFragment(url: string | undefined): string | undefined {
@@ -51,14 +44,14 @@ function tabOf(tabs: TabInfo[], pageUrl: string): TabInfo | undefined {
   return shown.find((tab) => tab.active === true) ?? shown[0];
 }
 
-/** Scrolls the tab of the page to its end, posts the page again and returns the new resolution id. */
-export async function rescan(pageUrl: string, tools: RescanTools): Promise<string | undefined> {
+/** Scrolls the tab of the page to its end, posts the page again and returns the new resolution id and how the scroll stopped. */
+export async function rescan(pageUrl: string, tools: RescanTools): Promise<Rescanned | undefined> {
   const tabId = tabOf(await tools.tabs().catch((): TabInfo[] => []), pageUrl)?.id;
   if (tabId === undefined) return undefined;
-  const html = await tools.scroll(tabId).catch(() => undefined);
-  if (html === undefined) return undefined;
-  const made = await tools.call<{ id?: unknown }>("POST", "/resolutions", { links: [pageUrl], html }).catch(() => undefined);
-  return typeof made?.id === "string" ? made.id : undefined;
+  const scanned = await tools.scroll(tabId).catch(() => undefined);
+  if (scanned === undefined) return undefined;
+  const made = await tools.call<{ id?: unknown }>("POST", "/resolutions", { links: [pageUrl], html: scanned.html }).catch(() => undefined);
+  return typeof made?.id === "string" ? { id: made.id, stopped: scanned.stopped } : undefined;
 }
 
 function originOf(url: string | undefined): string | undefined {
@@ -75,7 +68,7 @@ export function answerRescan(
   senderUrl: string | undefined,
   engineOrigin: string | undefined,
   tools: RescanTools,
-  respond: (answer: { id: string | undefined }) => void,
+  respond: (answer: { id: string | undefined; stopped?: ScrollEnd }) => void,
 ): boolean {
   const row = message as { type?: unknown; pageUrl?: unknown } | null;
   if (row?.type !== RESCAN_COMMAND) return false;
@@ -84,6 +77,6 @@ export function answerRescan(
     respond({ id: undefined });
     return true;
   }
-  void rescan(row.pageUrl, tools).then((id) => respond({ id }));
+  void rescan(row.pageUrl, tools).then((done) => respond(done ?? { id: undefined }));
   return true;
 }
