@@ -704,6 +704,29 @@ actions = ["close"]
 status = 412
 actions = ["close"]
 
+["rules.expired"]
+actions = ["close"]
+
+["rules.invalid"]
+values = ["field"]
+actions = ["close"]
+
+["rules.old"]
+values = ["sequence"]
+actions = ["close"]
+
+["rules.revoked"]
+values = ["key"]
+actions = ["close"]
+
+["rules.signature"]
+values = ["key"]
+actions = ["close"]
+
+["rules.unavailable"]
+values = ["why"]
+actions = ["close"]
+
 ["run.exit_code"]
 values = ["code"]
 actions = ["close"]
