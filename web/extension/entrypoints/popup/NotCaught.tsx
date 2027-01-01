@@ -17,7 +17,7 @@ import "./popup.css";
 
 type Language = "vi" | "en";
 type Connection = "loading" | "ready" | "offline";
-type TabSummary = { id?: number; url?: string; incognito?: boolean };
+type TabSummary = { id?: number | undefined; url?: string | undefined; incognito?: boolean | undefined };
 
 const POLL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 5_000;
