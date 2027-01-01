@@ -35,8 +35,18 @@ pub(crate) struct Commands {
 }
 
 impl Commands {
+    #[cfg(test)]
     pub(crate) fn new(store: Arc<SqliteDownloads>, work: Arc<dyn Work>, events: Events) -> Self {
-        let diary = Arc::new(Diary::new(store.clone()));
+        Self::with_clock(store, work, events, Arc::new(now_ms))
+    }
+
+    pub(crate) fn with_clock(
+        store: Arc<SqliteDownloads>,
+        work: Arc<dyn Work>,
+        events: Events,
+        clock: crate::Clock,
+    ) -> Self {
+        let diary = Arc::new(Diary::with_clock(store.clone(), clock));
         let supervisor = Arc::new(Supervisor::by_caller(diary, work, events.clone()));
         Self {
             supervisor,

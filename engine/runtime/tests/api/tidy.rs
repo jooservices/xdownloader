@@ -51,7 +51,7 @@ async fn ac1_a_file_deleted_outside_the_app_is_gone_in_the_list() {
     let kept = completed(&rig, "kept.bin", true);
     let lost = completed(&rig, "a.bin", false);
     let tidy = tidy_of(&rig, 0).await;
-    let left = xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), 1_700_000_000_000)
+    let left = xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), &rig.store, 1_700_000_000_000)
         .await
         .unwrap();
     assert_eq!(left, 0);
@@ -65,7 +65,7 @@ async fn ac2_an_unplugged_disk_is_away_and_not_gone() {
     let lost = completed(&rig, "a.bin", false);
     let tidy = tidy_of(&rig, 0).await;
     std::fs::remove_dir_all(&rig.folder).unwrap();
-    xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), 1)
+    xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), &rig.store, 1)
         .await
         .unwrap();
     assert_eq!(presence_of(&rig, &lost).await, "disk_away");
@@ -78,7 +78,7 @@ async fn old_entries_leave_the_list_and_their_files_stay() {
     let young = completed(&rig, "young.bin", true);
     let tidy = tidy_of(&rig, 30).await;
     let start = 1_700_000_000_000;
-    xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), start)
+    xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), &rig.store, start)
         .await
         .unwrap();
     assert!(rig.fake.removed.lock().unwrap().is_empty());
@@ -95,7 +95,7 @@ async fn old_entries_leave_the_list_and_their_files_stay() {
         })
         .await
         .unwrap();
-    let left = xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), start + 31 * DAY)
+    let left = xd_runtime::tidy::run(&tidy, rig.fake.as_ref(), &rig.store, start + 31 * DAY)
         .await
         .unwrap();
     assert_eq!(left, 1);

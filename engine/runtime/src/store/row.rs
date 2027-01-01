@@ -211,8 +211,12 @@ impl Raw {
         }
     }
 
-    /// The values in the order of [`COLUMNS`] followed by `normal_link`, ready to bind.
-    pub(super) fn values(self, normal_link: String) -> impl rusqlite::Params {
+    /// The values in the order of [`COLUMNS`] followed by `normal_link` and `finished_at`, ready to bind.
+    pub(super) fn values(
+        self,
+        normal_link: String,
+        finished_at: Option<i64>,
+    ) -> impl rusqlite::Params {
         let text = |value: String| Value::Text(value);
         let maybe = |value: Option<String>| value.map_or(Value::Null, Value::Text);
         params_from_iter([
@@ -237,6 +241,7 @@ impl Raw {
             Value::Integer(self.revision),
             Value::Integer(self.added_at),
             text(normal_link),
+            finished_at.map_or(Value::Null, Value::Integer),
         ])
     }
 

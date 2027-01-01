@@ -282,7 +282,7 @@ async fn many(pool: &Pool, n: u32) {
              \"headers\":[],\"body\":null,\"credential\":null,\"from_page\":false,\"options\":{{}}}}', \
              'running', 'queued', NULL, NULL, 0, 1000, NULL, 0, \
              '{{\"connections\":null,\"bytes_per_sec\":null,\"queue\":null,\"priority\":0}}', \
-             NULL, 1, i * 1000, 'https://example.com/f' FROM n"
+             NULL, 1, i * 1000, 'https://example.com/f', NULL FROM n"
         ),
     )
     .await;
@@ -615,4 +615,39 @@ async fn ac1_the_missing_filter_finds_the_gone_files_and_leaves_disk_away_alone(
     rest.sort();
     assert_eq!(rest, vec![id(2), id(3), id(4)]);
     assert!(listed(&store, asked("maybe")).await.is_empty());
+}
+
+#[tokio::test]
+async fn finished_at_and_finished_times_read_only_recorded_completion_times() {
+    let (_dir, pool, store) = fresh().await;
+    store.save(&download(1, 10), None, None).await.unwrap();
+    store.save(&download(2, 20), None, None).await.unwrap();
+    run(
+        &pool,
+        format!(
+            "UPDATE core_download SET finished_at = 1700000000000 WHERE id = '{}'",
+            id(1)
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        xd_runtime::store::finished_at(&pool, &id(1)).await.unwrap(),
+        Some(1_700_000_000_000)
+    );
+    assert_eq!(
+        xd_runtime::store::finished_at(&pool, &id(2)).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        xd_runtime::store::finished_at(&pool, &id(99))
+            .await
+            .unwrap(),
+        None
+    );
+
+    assert!(store.finished_times(&[]).await.unwrap().is_empty());
+    let found = store.finished_times(&[id(1), id(2), id(99)]).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found.get(&id(1)), Some(&1_700_000_000_000));
 }

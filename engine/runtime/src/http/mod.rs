@@ -116,6 +116,7 @@ pub struct App {
     undo: Kept<operations::Undone>,
     resolutions: Option<Arc<Resolutions>>,
     tidy: Option<Arc<xd_feature_library::Tidy>>,
+    clock: crate::Clock,
     /// The files of the ZIPs that were read, by download and size.
     listings: Kept<Arc<Vec<xd_feature_library::domain::zip_index::ZipEntry>>>,
     /// The downloads of the imports that were read and not yet added.
@@ -142,6 +143,7 @@ impl App {
             undo: Kept::new(operations::UNDO_LIFE),
             resolutions: None,
             tidy: None,
+            clock: Arc::new(crate::commands::now_ms),
             listings: Kept::new(DRAFT_LIFE),
             imports: Kept::new(IMPORT_LIFE),
         }
@@ -161,10 +163,17 @@ impl App {
         self
     }
 
+    /// Uses `clock` (Unix milliseconds) when starting a tidy check.
+    #[must_use]
+    pub fn with_clock(mut self, clock: crate::Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+
     /// Starts the check of the finished files in the background when it is due.
     fn tidy_if_due(&self, downloads: &Arc<dyn xd_core::control::Downloads>) {
         if let Some(tidy) = &self.tidy {
-            crate::tidy::kick(tidy, downloads);
+            crate::tidy::kick(tidy, downloads, &self.desk.store, (self.clock)());
         }
     }
 

@@ -28,7 +28,7 @@ use xd_core::source::{
 use xd_platform_os::Clipboard;
 use xd_platform_os::fake::{FakeClipboard, FakeOs};
 use xd_runtime::http::Listen;
-use xd_runtime::{Computer, Options, StartError, serve_with_clipboard};
+use xd_runtime::{Clock, Computer, Options, StartError, serve_with_clipboard, serve_with_clock};
 
 /// The byte of the fake file at a position.
 pub fn byte(position: u64) -> u8 {
@@ -449,6 +449,23 @@ impl Engine {
         engine
     }
 
+    pub async fn with_clock(script: &Arc<Script>, clock: Clock) -> Self {
+        Self::with_clock_in(tempfile::tempdir().unwrap(), script, clock).await
+    }
+
+    pub async fn with_clock_in(dir: TempDir, script: &Arc<Script>, clock: Clock) -> Self {
+        let engine = Self::sorting_in_with_clock(
+            dir,
+            script,
+            Setup::Normal,
+            Arc::new(FakeClipboard::default()),
+            Some(clock),
+        )
+        .await;
+        engine.call("DELETE", "/categories/c_other", None).await;
+        engine
+    }
+
     /// Starts in a folder that may hold the home folder of an engine that ended.
     ///
     /// The category that catches every file is removed, so a file of an unknown type stays in the
@@ -475,6 +492,16 @@ impl Engine {
         parts: Setup,
         clipboard: Arc<dyn Clipboard>,
     ) -> Self {
+        Self::sorting_in_with_clock(dir, script, parts, clipboard, None).await
+    }
+
+    async fn sorting_in_with_clock(
+        dir: TempDir,
+        script: &Arc<Script>,
+        parts: Setup,
+        clipboard: Arc<dyn Clipboard>,
+        clock: Option<Clock>,
+    ) -> Self {
         let home = dir.path().join("home");
         let (stop, rx) = watch::channel(false);
         let options = Options {
@@ -492,13 +519,23 @@ impl Engine {
             folder: dir.path().join("downloads"),
         };
         let all = modules(script, parts);
-        let mut task = tokio::spawn(serve_with_clipboard(
-            options,
-            Stop(rx),
-            all,
-            computer,
-            clipboard,
-        ));
+        let mut task = match clock {
+            Some(clock) => tokio::spawn(serve_with_clock(
+                options,
+                Stop(rx),
+                all,
+                computer,
+                clipboard,
+                clock,
+            )),
+            None => tokio::spawn(serve_with_clipboard(
+                options,
+                Stop(rx),
+                all,
+                computer,
+                clipboard,
+            )),
+        };
         let port = loop {
             let text = std::fs::read_to_string(home.join("engine.json")).unwrap_or_default();
             let file: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
