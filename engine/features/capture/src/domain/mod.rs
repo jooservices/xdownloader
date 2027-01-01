@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod challenge;
+pub mod curl;
 pub mod fallback;
 pub mod input;
 pub mod link;
