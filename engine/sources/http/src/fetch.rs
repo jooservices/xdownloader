@@ -16,7 +16,7 @@ use xd_core::{
     lane::Lane,
     source::{Purpose, Request, SourceError},
 };
-use xd_net_kit::{Proxy, bad_link, next_hop, proxy_of};
+use xd_net_kit::{InsecureTls, Proxy, bad_link, insecure_tls_of, next_hop, proxy_of};
 
 /// The answer that ended the redirects, and the address it came from.
 pub(crate) struct Fetched {
@@ -34,6 +34,7 @@ struct Plan<'a> {
     if_range: Option<&'a str>,
     purpose: Purpose,
     proxy: Option<&'a Proxy>,
+    insecure_tls: bool,
 }
 
 /// Headers the source sets itself, so the ones of the browser never replace them.
@@ -59,6 +60,7 @@ impl HttpSource {
     ) -> Result<Fetched, SourceError> {
         let mut url = Url::parse(&req.link).map_err(|_| bad_link())?;
         let proxy = proxy_of(req).map_err(SourceError::Permanent)?;
+        let mut insecure_tls = insecure_tls_of(req);
         let mut method = Method::from_bytes(req.method.as_bytes()).unwrap_or(Method::GET);
         let mut headers = req.headers.clone();
         let mut body = req.body.clone().unwrap_or_default();
@@ -73,6 +75,7 @@ impl HttpSource {
                 if_range,
                 purpose: req.purpose,
                 proxy: proxy.as_ref(),
+                insecure_tls,
             };
             let response = self.client.send(lane, build_request(&plan)).await?;
             let status = response.status();
@@ -81,6 +84,9 @@ impl HttpSource {
             };
             let (next, kept) =
                 next_hop(&url, &location, &headers, hop).map_err(SourceError::Permanent)?;
+            if url.origin() != next.origin() {
+                insecure_tls = false;
+            }
             if !keeps_method(status) {
                 method = Method::GET;
                 body = Bytes::new();
@@ -99,6 +105,9 @@ fn build_request(plan: &Plan<'_>) -> HttpRequest<Bytes> {
     request.extensions_mut().insert(plan.purpose);
     if let Some(proxy) = plan.proxy {
         request.extensions_mut().insert(proxy.clone());
+    }
+    if plan.insecure_tls {
+        request.extensions_mut().insert(InsecureTls);
     }
     request
 }

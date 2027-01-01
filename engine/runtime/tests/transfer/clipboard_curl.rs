@@ -264,3 +264,94 @@ async fn curl_paste_with_insecure_flag_refused_with_needs_consent_ac3() {
 
     engine.end().await;
 }
+
+// AC1: Given the real engine and a fake https server with a self-signed certificate,
+// when the curl with -k is posted with consent, then it completes and only it skips certificate checks;
+// without consent it is refused with curl.needs_consent.
+#[tokio::test]
+async fn curl_insecure_tls_consent_completes_and_only_that_download_skips_cert_checks_ac1() {
+    use sha2::{Digest, Sha256};
+    use xd_test_kit::FakeServer;
+
+    let server = FakeServer::start_tls(42).await;
+    let expected_hash = server.file("/secret-551.bin", 4096);
+    let https_url = format!("{}/secret-551.bin", server.url);
+    let secret = "bearer-secret-551";
+    let curl_cmd =
+        format!("curl -k '{https_url}' -H 'Authorization: Bearer {secret}' -o 'tls-551.bin'");
+
+    let engine = Engine::with(&Script::new(Plan::file(0)), Setup::RealHttp).await;
+
+    // Without consent: refused with curl.needs_consent and server receives nothing.
+    let (status, refused) = engine
+        .call("POST", "/downloads", Some(&json!({ "curl": curl_cmd })))
+        .await;
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(refused["code"], "curl.needs_consent", "{refused}");
+    assert!(server.requests.lock().unwrap().is_empty());
+
+    // With insecure_tls_consent: true -> accepted, shown in view, and completes over self-signed HTTPS.
+    let (status, created) = engine
+        .call(
+            "POST",
+            "/downloads",
+            Some(&json!({ "curl": curl_cmd, "insecure_tls_consent": true })),
+        )
+        .await;
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["insecure_tls_consent"], true, "{created}");
+    assert!(!created.to_string().contains(secret));
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let view = engine.item(&id).await;
+    assert_eq!(view["insecure_tls_consent"], true, "{view}");
+    assert!(!view.to_string().contains(secret));
+
+    let done = engine.until(&id, "completed").await;
+    assert_eq!(done["done"].as_u64(), Some(4096));
+    assert_eq!(done["insecure_tls_consent"], true);
+    let saved = engine.saved("tls-551.bin");
+    assert_eq!(Sha256::digest(&saved).as_slice(), &expected_hash);
+
+    // A second download to the same self-signed HTTPS server without consent keeps cert checks ON.
+    let (status2, other) = engine
+        .call("POST", "/downloads", Some(&json!({ "url": https_url })))
+        .await;
+    assert_eq!(status2, 201, "{other}");
+    assert_eq!(other["insecure_tls_consent"], false, "{other}");
+    let other_id = other["id"].as_str().unwrap().to_owned();
+    let failed = engine.until(&other_id, "failed").await;
+    assert_eq!(failed["failure"]["code"], "tls.invalid", "{failed}");
+
+    // Verify per-download persistence in SQLite and zero leakage in logs.
+    let dir = engine.end().await;
+    let db = rusqlite::Connection::open(dir.path().join("home").join("engine.db")).unwrap();
+    let stored_consented: String = db
+        .query_row(
+            "SELECT request_json FROM core_download WHERE id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored_other: String = db
+        .query_row(
+            "SELECT request_json FROM core_download WHERE id = ?1",
+            [&other_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        stored_consented.contains("\"insecure\":true"),
+        "{stored_consented}"
+    );
+    assert!(!stored_consented.contains(secret));
+    assert!(!stored_other.contains("\"insecure\""), "{stored_other}");
+
+    let log = std::fs::read_to_string(dir.path().join("home").join("logs").join("engine.log"))
+        .unwrap_or_default();
+    assert!(!log.contains(secret), "secret leaked in log: {log}");
+    assert!(
+        !log.contains("curl -k"),
+        "curl command leaked in log: {log}"
+    );
+}

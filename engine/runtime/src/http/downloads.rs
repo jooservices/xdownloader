@@ -127,7 +127,10 @@ async fn added(api: &ApiState, app: &App, new: &NewDownload) -> Result<String, P
             drafts(app, new, &urls, group.as_deref()).await?
         }
         (None, Some(command)) => {
-            let parsed = xd_feature_capture::domain::curl::parse(command).map_err(curl_error)?;
+            let allow_insecure = new.insecure_tls_consent.unwrap_or(false);
+            let parsed =
+                xd_feature_capture::domain::curl::parse_with_consent(command, allow_insecure)
+                    .map_err(curl_error)?;
             let made = new.clone().build_from_curl(parsed)?;
             app.allow(&made.target).await?;
             vec![made]

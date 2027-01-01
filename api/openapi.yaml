@@ -8915,6 +8915,9 @@ components:
           $ref: '#/components/schemas/Extras'
         resumable:
           type: boolean
+        insecure_tls_consent:
+          type: boolean
+          description: True when the user consented to skip TLS certificate checks for this download only.
         verified:
           type: string
           enum:
@@ -9038,6 +9041,9 @@ components:
         curl:
           type: string
           description: A pasted bash or cmd cURL command. Used instead of url.
+        insecure_tls_consent:
+          type: boolean
+          description: Explicit per-download consent to accept -k or --insecure in a pasted cURL command.
         method:
           type: string
         headers:

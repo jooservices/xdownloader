@@ -32,6 +32,7 @@ use xd_core::{
 use crate::{
     connect, is_localhost, is_private, private_address,
     proxy::{Proxy, ResolvedKind, ResolvedProxy, resolve},
+    tls::{InsecureTls, insecure_config},
     tunnel::{http_connect, socks4_connect, socks5_connect},
 };
 
@@ -216,17 +217,29 @@ impl Client {
         if !target.secure {
             return exchange(stream, false, request).await;
         }
-        let config = if offer_h2 {
-            &self.offering
-        } else {
-            &self.http1
-        };
-        let tls = TlsConnector::from(Arc::clone(config))
+        let config = self.tls_for(request, offer_h2);
+        let tls = TlsConnector::from(config)
             .connect(target.name.clone(), stream)
             .await
             .map_err(|error| Failed::Source(tls_error(error)))?;
         let h2 = matches!(tls.get_ref().1.alpn_protocol(), Some(b"h2"));
         exchange(tls, h2, request).await
+    }
+
+    fn tls_for(&self, request: &Request<Bytes>, offer_h2: bool) -> Arc<ClientConfig> {
+        if request.extensions().get::<InsecureTls>().is_some() {
+            let protocols: &[&[u8]] = if offer_h2 {
+                &[b"h2", b"http/1.1"]
+            } else {
+                &[b"http/1.1"]
+            };
+            return insecure_config(protocols);
+        }
+        Arc::clone(if offer_h2 {
+            &self.offering
+        } else {
+            &self.http1
+        })
     }
 }
 

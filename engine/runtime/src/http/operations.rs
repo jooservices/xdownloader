@@ -715,8 +715,10 @@ async fn built(links: Vec<NewDownload>, api: &ApiState, app: &App) -> Result<Vec
                 }
             }
             (None, Some(command)) => {
-                let parsed = xd_feature_capture::domain::curl::parse(command)
-                    .map_err(super::problem::curl_error)?;
+                let allow_insecure = link.insecure_tls_consent.unwrap_or(false);
+                let parsed =
+                    xd_feature_capture::domain::curl::parse_with_consent(command, allow_insecure)
+                        .map_err(super::problem::curl_error)?;
                 let new = link.build_from_curl(parsed).map_err(|_| invalid("links"))?;
                 app.allow(&new.target).await.map_err(|_| invalid("links"))?;
                 all.push(new);

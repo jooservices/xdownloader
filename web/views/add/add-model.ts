@@ -98,7 +98,15 @@ export function sizeText(bytes: number, language: keyof typeof LOCALES): string 
   return `${number} ${UNITS[unit]}`;
 }
 
-type Want = { link: string; probe?: Probe | undefined; root: string; queue: string; more: More; later: boolean };
+type Want = {
+  link: string;
+  probe?: Probe | undefined;
+  root: string;
+  queue: string;
+  more: More;
+  later: boolean;
+  insecureTlsConsent?: boolean;
+};
 
 function extrasOf(more: More): NewDownload["extras"] {
   if (more.lane === "" && more.checksum === "" && !more.inOrder) {
@@ -119,8 +127,12 @@ function extrasOf(more: More): NewDownload["extras"] {
   };
 }
 
-function sourceOf(text: string, probe: Probe | undefined): NewDownload {
-  const base: NewDownload = isCurl(text) ? { curl: text } : { url: text };
+function sourceOf(text: string, probe: Probe | undefined, insecureTlsConsent = false): NewDownload {
+  const base: NewDownload = isCurl(text)
+    ? insecureTlsConsent
+      ? { curl: text, insecure_tls_consent: true }
+      : { curl: text }
+    : { url: text };
   return probe === undefined ? base : { ...base, draft: probe.draft };
 }
 
@@ -135,7 +147,7 @@ function targetOf(root: string, rawName: string, probe: Probe | undefined): NewD
 export function toDraft(want: Want): NewDownload {
   const { more, probe } = want;
   const draft: NewDownload = {
-    ...sourceOf(want.link.trim(), probe),
+    ...sourceOf(want.link.trim(), probe, want.insecureTlsConsent),
     desired_state: want.later ? "paused" : "running",
     plan: {
       connections: more.connections > 0 ? more.connections : null,
