@@ -213,7 +213,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   void heldDownload(row.downloadId).then((held) => (held === null ? undefined : verify(held, challengeTools)));
 });
 
-// The context menu: one entry each for a link, an image, a selection, the page and all tabs.
+// The context menu: one entry each for a link, an image, a selection, the page, all images on the page and all tabs.
 const menuTools: MenuTools = {
   has: (permission) => chrome.permissions.contains({ permissions: [permission] }),
   request: (permission) => chrome.permissions.request({ permissions: [permission] }),
@@ -231,6 +231,9 @@ const menuTools: MenuTools = {
     void chrome.tabs.create({ url });
   },
   engineOrigin: () => bridge.engineOrigin(),
+  log: (code) => {
+    console.warn(code);
+  },
 };
 
 // The worker starts many times; the entries are made again each time, so none is doubled.

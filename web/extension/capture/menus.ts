@@ -1,8 +1,9 @@
 import { ENGINE_ORIGIN, NOTICE_MS } from "./notice.ts";
 import type { Header, RequestContextSource } from "./context.ts";
+import { collectImages, imagesHtml, resolveImages, type PageImage } from "./images.ts";
 
 /** The entries of the context menu, in the order they are shown. */
-export const menus = ["link", "image", "selection", "page", "tabs"] as const;
+export const menus = ["link", "image", "selection", "page", "images", "tabs"] as const;
 export type MenuKind = (typeof menus)[number];
 
 export const MENU_TITLES: Record<MenuKind, string> = {
@@ -10,19 +11,22 @@ export const MENU_TITLES: Record<MenuKind, string> = {
   image: "Tải ảnh này",
   selection: "Tải link trong phần chọn",
   page: "Tải mọi link trên trang",
+  images: "Tải mọi ảnh trên trang",
   tabs: "Tải link từ mọi tab",
 };
 
-/** Where each entry is offered; the page and the tabs entries are offered everywhere. */
+/** Where each entry is offered; the page, images and tabs entries are offered everywhere. */
 const CONTEXTS: Record<MenuKind, string[]> = {
   link: ["link"],
   image: ["image"],
   selection: ["selection"],
   page: ["all"],
+  images: ["all"],
   tabs: ["all"],
 };
 
 export const NO_LINKS_IN_SELECTION = "Không có link nào trong phần chọn";
+export const NO_IMAGES_ON_PAGE = "Không có ảnh nào trên trang";
 export const NOTHING_TO_DOWNLOAD = "Không có link nào để tải";
 export const NO_TABS_PERMISSION = "Cần quyền xem danh sách tab để lấy link từ mọi tab";
 export const SEND_FAILED = "Không gửi được link tới app";
@@ -60,11 +64,15 @@ export function linksIn(range: Range): string[] {
   return uniqueLinks([...anchorsIn(range), ...textLinks(range.toString())]);
 }
 
-/** The HTML or the marked links of a page, for the background; undefined for any other message. */
-export function answerPageQuery(message: unknown, doc: Document): { links: string[] } | { html: string } | undefined {
+/** The HTML, images, or marked links of a page, for the background; undefined for any other message. */
+export function answerPageQuery(
+  message: unknown,
+  doc: Document,
+): { links: string[] } | { html: string } | { images: PageImage[]; title: string } | undefined {
   const row = message as { type?: unknown; what?: unknown } | null;
   if (row?.type !== PAGE_QUERY) return undefined;
   if (row.what === "html") return { html: doc.documentElement.outerHTML };
+  if (row.what === "images") return { images: collectImages(doc), title: doc.title };
   if (row.what !== "selection") return undefined;
   const selection = doc.getSelection();
   if (selection === null) return { links: [] };
@@ -127,13 +135,15 @@ export interface MenuTools {
   create(entry: { id: MenuKind; title: string; contexts: string[] }): void;
   tabs(): Promise<TabFacts[]>;
   /** Asks the content script of a tab; rejects when the tab has none. */
-  askPage(tabId: number, query: { type: string; what: "selection" | "html" }): Promise<unknown>;
+  askPage(tabId: number, query: { type: string; what: "selection" | "html" | "images" }): Promise<unknown>;
   /** Shows a notice in the tab; rejects when the tab cannot show one. */
   tell(tabId: number, text: string): Promise<void>;
   call<T>(method: string, path: string, body?: unknown): Promise<T>;
   headers(source: RequestContextSource): Promise<Header[]>;
   open(url: string): void;
   engineOrigin(): string | undefined;
+  /** Records a coded diagnostic event (for example `image.fallback`); never receives private URLs. */
+  log?(code: string): void;
 }
 
 type Body = { links: string[]; headers?: Header[]; html?: string };
@@ -155,7 +165,7 @@ async function oneLink(link: string | undefined, info: ClickFacts, tab: TabFacts
   return { body: headers.length > 0 ? { links, headers } : { links } };
 }
 
-async function askTab(tab: TabFacts, what: "selection" | "html", tools: MenuTools): Promise<Record<string, unknown>> {
+async function askTab(tab: TabFacts, what: "selection" | "html" | "images", tools: MenuTools): Promise<Record<string, unknown>> {
   if (tab.id === undefined) return {};
   const answer = await tools.askPage(tab.id, { type: PAGE_QUERY, what }).catch(() => undefined);
   return (answer ?? {}) as Record<string, unknown>;
@@ -175,6 +185,37 @@ async function ofPage(info: ClickFacts, tab: TabFacts, tools: MenuTools): Promis
   return { body: typeof answer.html === "string" ? { links, html: answer.html } : { links } };
 }
 
+function httpText(value: unknown): string | undefined {
+  return typeof value === "string" ? uniqueLinks([value])[0] : undefined;
+}
+
+function parsePageImage(row: unknown): PageImage | undefined {
+  if (row === null || typeof row !== "object") return undefined;
+  const item = row as { url?: unknown; visible?: unknown; alt?: unknown };
+  const url = httpText(item.url);
+  if (url === undefined) return undefined;
+  const result: PageImage = { url };
+  const visible = httpText(item.visible);
+  if (visible !== undefined && visible !== url) result.visible = visible;
+  if (typeof item.alt === "string" && item.alt.length > 0) result.alt = item.alt;
+  return result;
+}
+
+async function ofImages(info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+  const links = uniqueLinks([info.pageUrl ?? tab.url ?? ""]);
+  if (links.length === 0) return { say: NOTHING_TO_DOWNLOAD };
+  const answer = await askTab(tab, "images", tools);
+  const raw = Array.isArray(answer.images) ? answer.images : [];
+  const found = raw.map(parsePageImage).filter((item): item is PageImage => item !== undefined);
+  if (found.length === 0) return { say: NO_IMAGES_ON_PAGE };
+  const resolved = await resolveImages(found, {
+    call: tools.call,
+    log: (code) => tools.log?.(code),
+  });
+  const title = typeof answer.title === "string" ? answer.title : "";
+  return { body: { links, html: imagesHtml(resolved, title) } };
+}
+
 async function mayListTabs(tools: MenuTools): Promise<boolean> {
   return (await tools.has("tabs")) || tools.request("tabs");
 }
@@ -191,6 +232,7 @@ function plan(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: MenuTools)
   if (kind === "image") return oneLink(info.srcUrl, info, tab, tools);
   if (kind === "selection") return ofSelection(info, tab, tools);
   if (kind === "page") return ofPage(info, tab, tools);
+  if (kind === "images") return ofImages(info, tab, tools);
   return ofTabs(tab, tools);
 }
 
