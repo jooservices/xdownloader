@@ -61,30 +61,38 @@ function sizeText(bytes: number): string {
 }
 
 /** Gives the ticket's sentence and action for a missed reason in the requested language. */
+function smallCopy(miss: CaptureMiss, policy: CapturePolicy | null, language: Language): MissedCopy {
+  const size = sizeText(minimumBytes(policy, miss.site));
+  return language === "vi"
+    ? { reason: `Nhỏ hơn mức ${size}`, action: "settings", actionLabel: "Đổi mức" }
+    : { reason: `Smaller than ${size}`, action: "settings", actionLabel: "Change limit" };
+}
+
+function keyCopy(policy: CapturePolicy | null, language: Language): MissedCopy {
+  const key = policy?.bypass_key ?? DEFAULT_POLICY.bypass_key;
+  const name = key === "ctrl" ? "Ctrl" : key === "shift" ? "Shift" : "Alt";
+  return language === "vi"
+    ? { reason: `Bạn giữ phím ${name} khi bấm`, action: "force", actionLabel: "Tải bằng app" }
+    : { reason: `You held ${name} while clicking`, action: "force", actionLabel: "Use the app" };
+}
+
+function typeCopy(language: Language): MissedCopy {
+  return language === "vi"
+    ? { reason: "Loại file này không bắt", action: "type", actionLabel: "Luôn bắt loại này" }
+    : { reason: "This file type is not captured", action: "type", actionLabel: "Always capture this type" };
+}
+
 export function copyForMiss(
   miss: CaptureMiss,
   policy: CapturePolicy | null,
   language: Language,
 ): MissedCopy {
-  if (miss.reason === "small") {
-    const size = sizeText(minimumBytes(policy, miss.site));
-    return language === "vi"
-      ? { reason: `Nhỏ hơn mức ${size}`, action: "settings", actionLabel: "Đổi mức" }
-      : { reason: `Smaller than ${size}`, action: "settings", actionLabel: "Change limit" };
+  switch (miss.reason) {
+    case "small": return smallCopy(miss, policy, language);
+    case "key": return keyCopy(policy, language);
+    case "type": return typeCopy(language);
+    default: return FIXED_COPY[miss.reason][language];
   }
-  if (miss.reason === "key") {
-    const key = policy?.bypass_key ?? DEFAULT_POLICY.bypass_key;
-    const name = key === "ctrl" ? "Ctrl" : key === "shift" ? "Shift" : "Alt";
-    return language === "vi"
-      ? { reason: `Bạn giữ phím ${name} khi bấm`, action: "force", actionLabel: "Tải bằng app" }
-      : { reason: `You held ${name} while clicking`, action: "force", actionLabel: "Use the app" };
-  }
-  if (miss.reason === "type") {
-    return language === "vi"
-      ? { reason: "Loại file này không bắt", action: "type", actionLabel: "Luôn bắt loại này" }
-      : { reason: "This file type is not captured", action: "type", actionLabel: "Always capture this type" };
-  }
-  return FIXED_COPY[miss.reason][language];
 }
 
 /** The updated skip list when the current page is allowed, or blocked, by the user. */

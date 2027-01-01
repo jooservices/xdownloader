@@ -59,28 +59,39 @@ let chromeApi: {
   storage: { session: { get: ReturnType<typeof vi.fn> } };
 };
 
-function replyFor(method: string, path: string, body?: unknown): unknown {
-  if (failRequests) throw new Error("engine unavailable");
-  if (hangRequests) return new Promise<never>(() => undefined);
-  if (method === "GET" && path === "/capture-policy") {
+function getReply(path: string): unknown {
+  if (path === "/capture-policy") {
     if (policyFailure !== undefined) throw policyFailure;
     return invalidPolicy ? { revision: "bad" } : policy;
   }
-  if (method === "GET" && path === "/captures/missed?minutes=10") {
+  if (path === "/captures/missed?minutes=10") {
     if (missesFailure !== undefined) throw missesFailure;
     return invalidMisses ? { rows: remoteMisses } : remoteMisses;
   }
-  if (method === "PATCH" && path === "/capture-policy") {
-    if (patchFailure !== undefined) throw patchFailure;
-    if (invalidPatch) return { revision: "bad" };
-    policy = { ...policy, ...(body as Partial<CapturePolicy>), revision: policy.revision + 1 };
-    return policy;
-  }
-  if (method === "POST" && path === "/captures") {
-    if (captureFailure !== undefined) throw captureFailure;
-    return { id: "cap_1", state: "waiting", download_id: "dl_1", reason: null };
-  }
-  if (method === "GET" && path === "/health") return { status: "ok" };
+  if (path === "/health") return { status: "ok" };
+  throw new Error(`unexpected GET ${path}`);
+}
+
+function patchReply(path: string, body?: unknown): unknown {
+  if (path !== "/capture-policy") throw new Error(`unexpected PATCH ${path}`);
+  if (patchFailure !== undefined) throw patchFailure;
+  if (invalidPatch) return { revision: "bad" };
+  policy = { ...policy, ...(body as Partial<CapturePolicy>), revision: policy.revision + 1 };
+  return policy;
+}
+
+function postReply(path: string): unknown {
+  if (path !== "/captures") throw new Error(`unexpected POST ${path}`);
+  if (captureFailure !== undefined) throw captureFailure;
+  return { id: "cap_1", state: "waiting", download_id: "dl_1", reason: null };
+}
+
+function replyFor(method: string, path: string, body?: unknown): unknown {
+  if (failRequests) throw new Error("engine unavailable");
+  if (hangRequests) return new Promise<never>(() => undefined);
+  if (method === "GET") return getReply(path);
+  if (method === "PATCH") return patchReply(path, body);
+  if (method === "POST") return postReply(path);
   throw new Error(`unexpected ${method} ${path}`);
 }
 

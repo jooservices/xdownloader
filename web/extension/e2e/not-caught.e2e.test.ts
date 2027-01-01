@@ -91,34 +91,32 @@ async function installFakeChrome(page: Page, engineOff: MissedRow[] = []): Promi
     const state = { policy: initialPolicy, misses: initialMisses, engineOff: initialEngineOff, online: true };
     const messageListeners: Array<(message: Record<string, unknown>) => void> = [];
     const policyKey = "capture_missed_engine_off";
+    const notify = (message: Record<string, unknown>) => messageListeners.forEach((listener) => listener(message));
+    const responseFor = (message: Record<string, unknown>): unknown => {
+      switch (`${String(message.method)} ${String(message.path)}`) {
+        case "GET /capture-policy": return state.policy;
+        case "GET /captures/missed?minutes=10": return state.misses;
+        case "GET /health": return { status: "ok" };
+        case "PATCH /capture-policy":
+          state.policy = { ...state.policy, ...(message.body as Record<string, unknown>), revision: Number(state.policy.revision) + 1 };
+          return state.policy;
+        case "POST /captures": return { id: "cap_1", state: "waiting", download_id: "dl_1", reason: null };
+        default: return {};
+      }
+    };
+    const reply = (message: Record<string, unknown>) => {
+      if (!state.online) {
+        notify({ type: "fail", id: message.id, code: "engine.not_started" });
+        return;
+      }
+      notify({ type: "reply", id: message.id, status: 200, body: responseFor(message) });
+    };
     const port = {
       onMessage: { addListener: (listener: (message: Record<string, unknown>) => void) => messageListeners.push(listener) },
       onDisconnect: { addListener: (_listener: () => void) => undefined },
-      postMessage(message: Record<string, unknown>) {
-        if (message.type === "hello") {
-          queueMicrotask(() => messageListeners.forEach((listener) => listener({ type: "hello", version: 1, engine: "test", port: 17480 })));
-          return;
-        }
-        if (message.type !== "call") return;
-        queueMicrotask(() => {
-          const id = message.id;
-          if (!state.online) {
-            messageListeners.forEach((listener) => listener({ type: "fail", id, code: "engine.not_started" }));
-            return;
-          }
-          const path = message.path;
-          const method = message.method;
-          let body: unknown;
-          if (method === "GET" && path === "/capture-policy") body = state.policy;
-          else if (method === "GET" && path === "/captures/missed?minutes=10") body = state.misses;
-          else if (method === "GET" && path === "/health") body = { status: "ok" };
-          else if (method === "PATCH" && path === "/capture-policy") {
-            state.policy = { ...state.policy, ...(message.body as Record<string, unknown>), revision: Number(state.policy.revision) + 1 };
-            body = state.policy;
-          } else if (method === "POST" && path === "/captures") body = { id: "cap_1", state: "waiting", download_id: "dl_1", reason: null };
-          else body = {};
-          messageListeners.forEach((listener) => listener({ type: "reply", id, status: 200, body }));
-        });
+      postMessage: (message: Record<string, unknown>) => {
+        if (message.type === "hello") queueMicrotask(() => notify({ type: "hello", version: 1, engine: "test", port: 17480 }));
+        else if (message.type === "call") queueMicrotask(() => reply(message));
       },
     };
     const chromeMock = {

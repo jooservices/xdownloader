@@ -24,7 +24,7 @@ body {
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--surface);
-  box-shadow: 0 12px 28px rgb(18 38 44 / 18%);
+  box-shadow: 0 12px 28px var(--line-strong);
   color: var(--ink);
   font-size: 14px;
   line-height: 1.4;
@@ -57,7 +57,7 @@ body {
   min-height: 44px;
   padding: 0;
   border: 0;
-  background: transparent;
+  background: var(--surface);
   color: var(--ink-2);
   cursor: pointer;
   font: inherit;
@@ -81,7 +81,7 @@ body {
   height: 18px;
   border-radius: 50%;
   background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 20%);
+  box-shadow: 0 1px 2px var(--line-strong);
   transition: transform 120ms ease;
 }
 
@@ -140,7 +140,7 @@ body {
   width: 21px;
   height: 21px;
   fill: none;
-  stroke: currentColor;
+  stroke: var(--accent);
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.8;

@@ -74,6 +74,29 @@ function activeTab(): Promise<TabSummary | undefined> {
   return globalThis.chrome.tabs.query({ active: true, currentWindow: true }).then((tabs) => tabs[0]).catch(() => undefined);
 }
 
+async function readPolicy(): Promise<CapturePolicy | null> {
+  try {
+    const value = await within(call<unknown>("GET", "/capture-policy"));
+    return isCapturePolicy(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readMisses(): Promise<CaptureMiss[] | null> {
+  try {
+    const value = await within(call<unknown>("GET", "/captures/missed?minutes=10"));
+    return Array.isArray(value) ? value as CaptureMiss[] : null;
+  } catch {
+    return null;
+  }
+}
+
+function shownMisses(engineOff: CaptureMiss[], incoming: CaptureMiss[] | null, current: CaptureMiss[]): CaptureMiss[] {
+  const engineRows = incoming ?? current.filter((row) => row.reason !== "engine_off");
+  return mergeMissed(engineOff, engineRows);
+}
+
 function webSite(raw: string): string {
   try {
     const url = new URL(raw);
@@ -113,6 +136,25 @@ function CaptureSwitch(p: { checked: boolean; disabled: boolean; onToggle(): voi
   );
 }
 
+function needsEngine(action: MissedAction | null): boolean {
+  return action === "unskip" || action === "settings" || action === "type" || action === "force";
+}
+
+function actionDisabled(
+  action: MissedAction | null,
+  pending: boolean,
+  engineDisabled: boolean,
+  policy: CapturePolicy | null,
+  canType: boolean,
+): boolean {
+  const engineNeeded = needsEngine(action);
+  return pending || (engineNeeded && engineDisabled) || (engineNeeded && policy === null) || (action === "type" && !canType);
+}
+
+function hasAction(action: MissedAction | null, canType: boolean): boolean {
+  return action !== null && (action !== "type" || canType);
+}
+
 function MissedRow(p: {
   miss: CaptureMiss;
   policy: CapturePolicy | null;
@@ -124,8 +166,7 @@ function MissedRow(p: {
   const copy = copyForMiss(p.miss, p.policy, p.language);
   const name = p.miss.name === "" ? p.miss.link : p.miss.name;
   const canType = p.policy !== null && typesAfterMiss(p.policy, p.miss) !== null;
-  const needsEngine = copy.action !== null && copy.action !== "verify" && copy.action !== "options" && copy.action !== "app";
-  const disabled = p.pending || (needsEngine && p.engineDisabled) || (needsEngine && p.policy === null) || (copy.action === "type" && !canType);
+  const disabled = actionDisabled(copy.action, p.pending, p.engineDisabled, p.policy, canType);
   return (
     <li className="missed-row">
       <span aria-hidden="true" className="file-icon"><AppMark /></span>
@@ -133,7 +174,7 @@ function MissedRow(p: {
         <span className="missed-name" title={name}>{name}</span>
         <span className="missed-reason">{copy.reason}</span>
       </div>
-      {copy.action === null || (copy.action === "type" && !canType) ? null : (
+      {!hasAction(copy.action, canType) ? null : (
         <button
           className={copy.action === "app" ? "missed-action missed-action-app" : "missed-action"}
           disabled={disabled}
@@ -165,23 +206,20 @@ export function NotCaught(): JSX.Element {
     let timer: number | undefined;
 
     async function refresh(): Promise<void> {
-      const [tab, engineOff, policyResult, missesResult] = await Promise.all([
+      const [tab, engineOff, nextPolicy, nextRows] = await Promise.all([
         activeTab(),
         readEngineOffMisses(globalThis.chrome?.storage?.session),
-        within(call<unknown>("GET", "/capture-policy")).then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })),
-        within(call<unknown>("GET", "/captures/missed?minutes=10")).then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const, error })),
+        readPolicy(),
+        readMisses(),
       ]);
-      if (mounted) {
-        setSite(webSite(tab?.url ?? ""));
-        setIncognito(tab?.incognito === true);
-        const nextPolicy = policyResult.ok && isCapturePolicy(policyResult.value) ? policyResult.value : null;
-        const nextRows = missesResult.ok && Array.isArray(missesResult.value) ? missesResult.value as CaptureMiss[] : null;
-        if (nextPolicy !== null) setPolicy(nextPolicy);
-        setRows((current) => mergeMissed(engineOff, nextRows ?? current.filter((row) => row.reason !== "engine_off")));
-        setConnection(nextPolicy !== null && nextRows !== null ? "ready" : "offline");
-        setActionError("");
-      }
-      if (mounted) timer = window.setTimeout(() => void refresh(), POLL_MS);
+      if (!mounted) return;
+      setSite(webSite(tab?.url ?? ""));
+      setIncognito(tab?.incognito === true);
+      if (nextPolicy !== null) setPolicy(nextPolicy);
+      setRows((current) => shownMisses(engineOff, nextRows, current));
+      setConnection(nextPolicy === null || nextRows === null ? "offline" : "ready");
+      setActionError("");
+      timer = window.setTimeout(() => void refresh(), POLL_MS);
     }
 
     void refresh();
@@ -235,34 +273,24 @@ export function NotCaught(): JSX.Element {
     setPending(true);
     setActionError("");
     try {
-      switch (action) {
-        case "verify":
-          await globalThis.chrome.tabs.create({ url: miss.page || miss.link });
-          break;
-        case "options":
-          await globalThis.chrome.runtime.openOptionsPage();
-          break;
-        case "app":
-          await openEngine("/");
-          break;
-        case "settings":
-          await openEngine("/settings/capture");
-          break;
-        case "unskip":
-          await patchPolicy(policy!, { skip_sites: skipSitesAfterAllowing(policy!, miss.site) });
-          break;
-        case "type":
-          await patchPolicy(policy!, { types: typesAfterMiss(policy!, miss)! });
-          break;
-        case "force":
-          await forceCapture(miss);
-          break;
-      }
+      await performAction(action, miss);
     } catch (error) {
       if (isEngineOffError(error)) setConnection("offline");
       setActionError(text.saveFailed);
     } finally {
       setPending(false);
+    }
+  }
+
+  async function performAction(action: MissedAction, miss: CaptureMiss): Promise<void> {
+    switch (action) {
+      case "verify": await globalThis.chrome.tabs.create({ url: miss.page || miss.link }); break;
+      case "options": await globalThis.chrome.runtime.openOptionsPage(); break;
+      case "app": await openEngine("/"); break;
+      case "settings": await openEngine("/settings/capture"); break;
+      case "unskip": await patchPolicy(policy!, { skip_sites: skipSitesAfterAllowing(policy!, miss.site) }); break;
+      case "type": await patchPolicy(policy!, { types: typesAfterMiss(policy!, miss)! }); break;
+      case "force": await forceCapture(miss); break;
     }
   }
 
