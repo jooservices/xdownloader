@@ -463,3 +463,29 @@ test("AC2 broken image preview falls back to a plain icon and the row still work
     }],
   }]);
 });
+
+test("filtering after a broken preview keeps the surviving image preview intact and re-selects visible rows", async () => {
+  const user = userEvent.setup();
+  engine.resolutions.set("res_1", imageResolution(2));
+  await ready();
+  const previews = Array.from(document.querySelectorAll<HTMLImageElement>("img.pick-file-thumb"));
+  expect(previews).toHaveLength(2);
+
+  fireEvent.error(previews[0]!);
+  expect(document.querySelectorAll('[data-preview-fallback="true"]')).toHaveLength(1);
+
+  const search = screen.getByRole("textbox", { name: "Lọc theo tên" });
+  await user.type(search, "photo-2");
+  expect(document.querySelectorAll('[data-preview-fallback="true"]')).toHaveLength(0);
+  const remaining = Array.from(document.querySelectorAll<HTMLImageElement>("img.pick-file-thumb"));
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.getAttribute("src")).toBe("/api/v1/resolutions/res_1/entries/1/preview");
+
+  const secondRow = screen.getByRole("checkbox", { name: "photo-2.jpg" });
+  await user.click(secondRow);
+  expect(secondRow).not.toBeChecked();
+
+  await user.type(search, ".jpg");
+  expect(screen.getByRole("checkbox", { name: "photo-2.jpg" })).toBeChecked();
+  expect(screen.getByText("1 / 1")).toBeInTheDocument();
+});

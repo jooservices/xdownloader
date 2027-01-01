@@ -233,7 +233,9 @@ export function Choice(p: {
 }
 
 export interface Pick {
+  id?: string | number;
   name: string;
+  label?: ReactNode;
   info: string;
   note?: string;
   depth?: number;
@@ -265,14 +267,22 @@ function flipped(items: Pick[], on: ReadonlySet<number>, i: number): Set<number>
 }
 
 /** The same picker serves link lists, archives, torrents and crawled sites. */
-export function Picker(p: { items: Pick[]; label: string; onChange(chosen: number[]): void }) {
+export function Picker(p: {
+  items: Pick[];
+  label: string;
+  chosen?: readonly number[];
+  onChange(chosen: number[]): void;
+}) {
   const t = useText();
   const all = p.items.map((_, i) => i);
-  const [on, setOn] = useState<ReadonlySet<number>>(
+  const [internal, setInternal] = useState<ReadonlySet<number>>(
     () => new Set(p.items.flatMap((x, i) => (x.on !== false ? [i] : []))),
   );
+  const on: ReadonlySet<number> = p.chosen === undefined ? internal : new Set(p.chosen);
   const set = (next: ReadonlySet<number>) => {
-    setOn(next);
+    if (p.chosen === undefined) {
+      setInternal(next);
+    }
     p.onChange([...next].sort((a, b) => a - b));
   };
   return (
@@ -290,11 +300,11 @@ export function Picker(p: { items: Pick[]; label: string; onChange(chosen: numbe
       </div>
       <div className="picks" tabIndex={0} role="region" aria-label={p.label}>
         {p.items.map((x, i) => (
-          <div className="pick" key={i} style={{ paddingLeft: 12 + depthOf(x) * 22 }}>
+          <div className="pick" key={x.id ?? i} style={{ paddingLeft: 12 + depthOf(x) * 22 }}>
             <Checkbox
               checked={on.has(i)}
               onChange={() => set(flipped(p.items, on, i))}
-              label={x.name}
+              label={x.label ?? x.name}
             />
             {x.note && <Tag>{x.note}</Tag>}
             <span className="num pick-info">{x.info}</span>

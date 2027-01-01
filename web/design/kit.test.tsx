@@ -310,6 +310,80 @@ test("Picker keeps going when a folder is the last item", async () => {
   expect(screen.getByText("1 / 2")).toBeInTheDocument();
 });
 
+test("Picker renders a rich label node alongside string labels and accepts a stable item id", async () => {
+  const user = userEvent.setup();
+  const changed = vi.fn();
+  shown(
+    <Picker
+      label="Media"
+      onChange={changed}
+      items={[
+        {
+          id: "img-0",
+          name: "photo.jpg",
+          label: (
+            <span>
+              <img src="/thumb.png" alt="" />
+              <span>photo.jpg</span>
+            </span>
+          ),
+          info: "50 KB",
+        },
+        { name: "readme.txt", info: "1 KB" },
+      ]}
+    />,
+  );
+  const group = screen.getByRole("group", { name: "Media" });
+  const img = group.querySelector("img");
+  expect(img).not.toBeNull();
+  expect(img?.getAttribute("src")).toBe("/thumb.png");
+  const photo = within(group).getByRole("checkbox", { name: "photo.jpg" });
+  const readme = within(group).getByRole("checkbox", { name: "readme.txt" });
+  expect(photo).toBeChecked();
+  expect(readme).toBeChecked();
+  await user.click(photo);
+  expect(changed).toHaveBeenLastCalledWith([1]);
+  expect(photo).not.toBeChecked();
+});
+
+test("Picker supports controlled selection via chosen", async () => {
+  const user = userEvent.setup();
+  const reported = vi.fn();
+  function Controlled() {
+    const [chosen, setChosen] = useState<number[]>([1]);
+    return (
+      <>
+        <button onClick={() => setChosen([0, 1])}>Reset</button>
+        <Picker
+          label="Controlled"
+          chosen={chosen}
+          onChange={(next) => {
+            reported(next);
+            setChosen(next);
+          }}
+          items={[
+            { id: 10, name: "a.zip", info: "1 MB" },
+            { id: 20, name: "b.zip", info: "2 MB" },
+          ]}
+        />
+      </>
+    );
+  }
+  shown(<Controlled />);
+  const group = screen.getByRole("group", { name: "Controlled" });
+  expect(within(group).getByText("1 / 2")).toBeInTheDocument();
+  expect(within(group).getByRole("checkbox", { name: "a.zip" })).not.toBeChecked();
+  expect(within(group).getByRole("checkbox", { name: "b.zip" })).toBeChecked();
+  await user.click(within(group).getByRole("checkbox", { name: "a.zip" }));
+  expect(reported).toHaveBeenLastCalledWith([0, 1]);
+  expect(within(group).getByText("2 / 2")).toBeInTheDocument();
+  await user.click(within(group).getByRole("checkbox", { name: "Select all" }));
+  expect(reported).toHaveBeenLastCalledWith([]);
+  expect(within(group).getByText("0 / 2")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Reset" }));
+  expect(within(group).getByText("2 / 2")).toBeInTheDocument();
+});
+
 test("Line draws its top value and a figure name", () => {
   shown(<Line label="Speed" values={[1, 4, 2]} unit="MB/s" />);
   const figure = screen.getByRole("figure", { name: "Speed" });

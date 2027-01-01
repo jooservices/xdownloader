@@ -1,7 +1,7 @@
-import { Button, Checkbox, Select, TextInput } from "@mantine/core";
+import { Button, Select, TextInput } from "@mantine/core";
 import { askToRescan, useAddResolvedFiles, useConnection, useResolution, useRoots, type Found, type NewDownload, type Resolution, type ResolutionResult } from "@xdownloader/data";
-import { useLanguage, useText } from "@xdownloader/design/i18n";
-import { Dialog, Tag } from "@xdownloader/design/kit";
+import { useLanguage } from "@xdownloader/design/i18n";
+import { Dialog, Picker, type Pick } from "@xdownloader/design/kit";
 import { Message } from "@xdownloader/design/Message";
 import { useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -162,34 +162,24 @@ function ImagePreview(p: { src: string }) {
   );
 }
 
-function FileRow(p: {
-  item: Found;
-  preview?: string;
-  checked: boolean;
-  note?: string;
-  info: string;
-  onToggle(): void;
-}) {
-  const label = p.preview === undefined ? p.item.name : (
-    <span className="pick-file-label">
-      <ImagePreview key={p.preview} src={p.preview} />
-      <span className="pick-file-name">{p.item.name}</span>
-    </span>
-  );
+function imageLabel(resolutionId: string, name: string, index: number): ReactNode {
+  const src = previewUrl(resolutionId, index);
   return (
-    <div className="pick">
-      <Checkbox checked={p.checked} onChange={p.onToggle} label={label} />
-      {p.note !== undefined && <Tag>{p.note}</Tag>}
-      <span className="num pick-info">{p.info}</span>
-    </div>
+    <span className="pick-file-label">
+      <ImagePreview key={src} src={src} />
+      <span className="pick-file-name">{name}</span>
+    </span>
   );
 }
 
-function toggleIndex(indexes: number[], selected: ReadonlySet<number>, index: number): number[] {
-  const next = new Set(indexes.filter((candidate) => selected.has(candidate)));
-  if (next.has(index)) next.delete(index);
-  else next.add(index);
-  return [...next].sort((a, b) => a - b);
+function filePick(resolutionId: string, item: Found, index: number, language: Language): Pick {
+  return {
+    id: index,
+    name: item.name,
+    ...(item.kind === "image" ? { label: imageLabel(resolutionId, item.name, index) } : {}),
+    ...(item.fits ? { note: TEXT[language].fits } : {}),
+    info: sizeText(item.size, language),
+  };
 }
 
 function PickerList(p: {
@@ -202,41 +192,18 @@ function PickerList(p: {
   disabled: boolean;
   onChange(indexes: number[]): void;
 }) {
-  const t = useText();
   const words = TEXT[p.language];
   if (p.indexes.length === 0) return <p className="quiet" role="status">{words.empty}</p>;
-  const chosenCount = p.indexes.filter((index) => p.selected.has(index)).length;
-  const allChosen = chosenCount === p.indexes.length;
+  const picks = p.indexes.map((index) => filePick(p.resolutionId, p.items[index]!, index, p.language));
+  const chosen = p.indexes.flatMap((index, local) => (p.selected.has(index) ? [local] : []));
   return (
     <fieldset className="pick-files-disabled" disabled={p.disabled}>
-      <div className="picker" role="group" aria-label={p.label}>
-        <div className="pick pick-all">
-          <Checkbox
-            label={t("design.select_all")}
-            checked={allChosen}
-            indeterminate={chosenCount > 0 && !allChosen}
-            onChange={() => p.onChange(allChosen ? [] : [...p.indexes])}
-          />
-          <span className="num">{chosenCount} / {p.indexes.length}</span>
-        </div>
-        <div className="picks" tabIndex={0} role="region" aria-label={p.label}>
-          {p.indexes.map((index) => {
-            const item = p.items[index]!;
-            const preview = item.kind === "image" ? previewUrl(p.resolutionId, index) : undefined;
-            return (
-              <FileRow
-                key={index}
-                item={item}
-                {...(preview === undefined ? {} : { preview })}
-                checked={p.selected.has(index)}
-                {...(item.fits ? { note: words.fits } : {})}
-                info={sizeText(item.size, p.language)}
-                onToggle={() => p.onChange(toggleIndex(p.indexes, p.selected, index))}
-              />
-            );
-          })}
-        </div>
-      </div>
+      <Picker
+        label={p.label}
+        items={picks}
+        chosen={chosen}
+        onChange={(local) => p.onChange(local.map((i) => p.indexes[i]!))}
+      />
     </fieldset>
   );
 }
