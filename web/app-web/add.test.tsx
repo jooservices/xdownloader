@@ -6,7 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WAIT_MS } from "../data/add.ts";
 import { store } from "../data/store.ts";
-import { probe, replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
+import { download, probe, replyJson, replyProblem, startEngine, stubRequest } from "../data/testkit.ts";
 import { Providers } from "./providers.tsx";
 import { routes } from "./routes.tsx";
 
@@ -467,4 +467,85 @@ test("a pasted cURL for a media link sends curl without breaking the quality ste
   expect(engine.created).toHaveLength(1);
   expect(engine.created[0]?.body).toMatchObject({ curl: mediaCurl, desired_state: "paused" });
   expect(engine.created[0]?.body).not.toHaveProperty("url");
+});
+
+test("AC2 accepting the insecure TLS warning resends with insecure_tls_consent true and adds the download", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const user = userEvent.setup();
+    const router = await opened("/downloads/add");
+    const insecure = `curl -k 'https://self-signed.test/archive.bin' -H 'Authorization: Bearer ${SECRET}'`;
+    engine.creating((body) =>
+      body.insecure_tls_consent === true
+        ? replyJson(download("dl_tls", 1, { name: "archive.bin", insecure_tls_consent: true }), 201)
+        : replyProblem(422, "curl.needs_consent"),
+    );
+
+    await user.click(field());
+    await user.paste(insecure);
+    await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+
+    expect(await screen.findByText("Cần xác nhận bỏ qua chứng chỉ TLS")).toBeTruthy();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("-k hoặc --insecure");
+    expect(alert.textContent).not.toContain(SECRET);
+    expect(engine.created).toHaveLength(1);
+    expect(engine.created[0]?.body).not.toHaveProperty("insecure_tls_consent");
+
+    await user.click(screen.getByRole("button", { name: "Cho phép riêng lượt tải này" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+    expect(engine.created).toHaveLength(2);
+    expect(engine.created[1]?.body).toMatchObject({
+      curl: insecure,
+      insecure_tls_consent: true,
+      desired_state: "running",
+    });
+    expect(engine.created[1]?.body).not.toHaveProperty("url");
+    expect(log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(err).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    warn.mockRestore();
+    err.mockRestore();
+  }
+});
+
+test("AC2 insecure TLS consent preserves Download later, cancel dismisses, and editing clears the warning", async () => {
+  const user = userEvent.setup();
+  const router = await opened("/downloads/add");
+  const insecure = `curl --insecure 'https://self-signed.test/later.bin' -H 'Cookie: sid=${SECRET}'`;
+  engine.creating((body) =>
+    body.insecure_tls_consent === true
+      ? replyJson(download("dl_later", 1, { name: "later.bin", insecure_tls_consent: true }), 201)
+      : replyProblem(422, "curl.needs_consent"),
+  );
+
+  await user.click(field());
+  await user.paste(insecure);
+  await user.click(screen.getByRole("button", { name: "Để tải sau" }));
+  expect(await screen.findByRole("button", { name: "Cho phép riêng lượt tải này" })).toBeTruthy();
+
+  // Cancel dismisses the warning without sending a second request.
+  await user.click(screen.getByRole("button", { name: "Hủy" }));
+  expect(screen.queryByRole("button", { name: "Cho phép riêng lượt tải này" })).toBeNull();
+  expect(engine.created).toHaveLength(1);
+
+  // Trigger warning again, then edit the link: warning clears so consent cannot apply to another command.
+  await user.click(screen.getByRole("button", { name: "Để tải sau" }));
+  expect(await screen.findByRole("button", { name: "Cho phép riêng lượt tải này" })).toBeTruthy();
+  await user.type(field(), " ");
+  expect(screen.queryByRole("button", { name: "Cho phép riêng lượt tải này" })).toBeNull();
+
+  // Trigger once more via Download later and accept: resends paused with insecure_tls_consent true.
+  await user.click(screen.getByRole("button", { name: "Để tải sau" }));
+  await user.click(await screen.findByRole("button", { name: "Cho phép riêng lượt tải này" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+  expect(engine.created.at(-1)?.body).toMatchObject({
+    curl: insecure,
+    insecure_tls_consent: true,
+    desired_state: "paused",
+  });
 });

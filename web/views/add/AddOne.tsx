@@ -79,16 +79,36 @@ function LinkField(p: { link: string; ok: boolean; off: boolean; focus: boolean;
 }
 
 type AddFailure = { code: string; values?: Record<string, string> | undefined };
+type Consent = { allow(): void; cancel(): void; disabled: boolean };
 
-export function Failed(p: { code: string | undefined; values?: Record<string, string> | undefined }) {
+function ConsentActions(p: Consent) {
+  const t = useText();
+  return (
+    <>
+      <Button variant="default" size="xs" disabled={p.disabled} onClick={p.cancel}>
+        {t("add.curl_consent_cancel")}
+      </Button>
+      <Button color="var(--bad)" size="xs" disabled={p.disabled} onClick={p.allow}>
+        {t("add.curl_consent_allow")}
+      </Button>
+    </>
+  );
+}
+
+export function Failed(p: {
+  code: string | undefined;
+  values?: Record<string, string> | undefined;
+  consent?: Consent | undefined;
+}) {
   const t = useText();
   if (p.code === undefined) {
     return null;
   }
   const curl = curlFailure(p.code, p.values);
   if (curl !== undefined) {
+    const actions = p.consent === undefined ? undefined : <ConsentActions {...p.consent} />;
     return (
-      <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t(curl.title)}>
+      <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t(curl.title)} actions={actions}>
         {t(curl.text, curl.values)}
       </Message>
     );
@@ -100,8 +120,12 @@ export function Failed(p: { code: string | undefined; values?: Record<string, st
   );
 }
 
-function AddFailed(p: { failed: AddFailure | undefined; quality: string | undefined }) {
-  return <Failed code={p.failed?.code ?? p.quality} values={p.failed?.values} />;
+function AddFailed(p: {
+  failed: AddFailure | undefined;
+  quality: string | undefined;
+  consent: Consent | undefined;
+}) {
+  return <Failed code={p.failed?.code ?? p.quality} values={p.failed?.values} consent={p.consent} />;
 }
 
 function Footer(p: { can: boolean; start: RefObject<HTMLButtonElement | null>; send(later: boolean): void }) {
@@ -146,6 +170,7 @@ export function AddOne(): JSX.Element {
   const [more, setMore] = useState<More>(NO_MORE);
   const [place, setPlace] = useState<Place>({ root: "", queue: "" });
   const [failed, setFailed] = useState<AddFailure>();
+  const [consentLater, setConsentLater] = useState<boolean>();
   const [sending, setSending] = useState(false);
   const roots = useRoots().filter((root) => root.writable);
   const queues = useQueues();
@@ -169,20 +194,42 @@ export function AddOne(): JSX.Element {
 
   const next = (step: Exclude<Step, "none">) => (step === "quality" ? void quality.open() : go(step));
 
-  async function send(later: boolean) {
+  function editLink(text: string) {
+    setLink(text);
+    setFailed(undefined);
+    setConsentLater(undefined);
+  }
+
+  async function send(later: boolean, insecureTlsConsent = false) {
     const root = pickRoot(roots, place.root);
     const queue = pickQueue(queues, place.queue);
     setSending(true);
     setFailed(undefined);
-    const draft = toDraft({ link, probe: file, root, queue, more, later });
+    setConsentLater(undefined);
+    const draft = toDraft({ link, probe: file, root, queue, more, later, insecureTlsConsent });
     const added = await add(draft, key, more.tags);
     setSending(false);
     if (added.kind === "added") {
       void navigate(LIST);
     } else {
       setFailed({ code: added.code, values: added.values });
+      if (added.code === "curl.needs_consent") {
+        setConsentLater(later);
+      }
     }
   }
+
+  const consent: Consent | undefined =
+    consentLater === undefined
+      ? undefined
+      : {
+          disabled: !canStart,
+          allow: () => void send(consentLater, true),
+          cancel: () => {
+            setConsentLater(undefined);
+            setFailed(undefined);
+          },
+        };
 
   return (
     <Dialog
@@ -192,8 +239,8 @@ export function AddOne(): JSX.Element {
       footer={<Footer can={canStart} start={start} send={(later) => void send(later)} />}
     >
       {off && <Lost />}
-      <AddFailed failed={failed} quality={quality.failed} />
-      <LinkField link={link} ok={ok} off={off} focus={pasted === ""} set={setLink} />
+      <AddFailed failed={failed} quality={quality.failed} consent={consent} />
+      <LinkField link={link} ok={ok} off={off} focus={pasted === ""} set={editLink} />
       <Found probing={probing} go={next} busy={quality.busy} />
       <Where place={place} roots={roots} queues={queues} off={off} set={(change) => setPlace((now) => ({ ...now, ...change }))} />
       <MoreOptions

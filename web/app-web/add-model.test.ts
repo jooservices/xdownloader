@@ -163,3 +163,31 @@ test("curlFailure maps curl error codes and includes the option name for curl.in
     values: {},
   });
 });
+
+test("toDraft includes insecure_tls_consent only when consented for a cURL command", () => {
+  const command = "curl -k 'https://a.test/f'";
+  const withoutConsent = toDraft({ link: command, root: "r1", queue: "q1", more: NO_MORE, later: false });
+  expect(withoutConsent.insecure_tls_consent).toBeUndefined();
+
+  const withConsent = toDraft({
+    link: command,
+    root: "r1",
+    queue: "q1",
+    more: NO_MORE,
+    later: false,
+    insecureTlsConsent: true,
+  });
+  expect(withConsent).toMatchObject({ curl: command, insecure_tls_consent: true });
+  expect(withConsent.url).toBeUndefined();
+
+  const plainUrl = toDraft({
+    link: "https://a.test/f",
+    probe: make(),
+    root: "r1",
+    queue: "q1",
+    more: NO_MORE,
+    later: false,
+    insecureTlsConsent: true,
+  });
+  expect(plainUrl.insecure_tls_consent).toBeUndefined();
+});

@@ -151,6 +151,8 @@
   "add.failed_title": "Chưa thêm",
   "add.failed": "Không thêm được. Mã lỗi: {code}",
   "add.curl_invalid_option": "Lệnh cURL chứa tùy chọn không được hỗ trợ: {option}. Hãy bỏ tùy chọn đó rồi thử lại.",
+  "add.curl_consent_allow": "Cho phép riêng lượt tải này",
+  "add.curl_consent_cancel": "Hủy",
   "dup.title": "File này đã có",
   "dup.group": "Link trùng",
   "dup.open": "Mở file đã có",
