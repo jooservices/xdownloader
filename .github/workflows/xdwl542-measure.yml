@@ -29,3 +29,6 @@ jobs:
       - name: Run the new-tab test
         working-directory: web/extension
         run: npx playwright test new-tab -g "Edge" --repeat-each=10 --reporter=list
+      - name: Show the trace
+        if: always()
+        run: cat /tmp/xdwl542-trace.log

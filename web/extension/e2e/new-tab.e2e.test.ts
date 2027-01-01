@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ const extensionPath = resolve("dist/chrome-mv3");
 const BLOCK_POPUPS = 2;
 const t0 = Date.now();
 const trace = (message: string): void => {
-  console.log(`TRACE +${String(Date.now() - t0)}ms ${message}`);
+  appendFileSync("/tmp/xdwl542-trace.log", `TRACE +${String(Date.now() - t0)}ms ${message}\n`);
 };
 
 interface Rig {
@@ -81,6 +82,7 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
     const downloads: Download[] = [];
     const watch = (page: Page): void => {
       trace(`page watched ${page.url()}`);
+      void page.opener().then((opener) => trace(`page opener=${opener === null ? "none" : opener.url()}`));
       page.on("close", () => trace(`page closed ${page.url()}`));
       page.on("download", (file) => {
         trace(`download ${file.suggestedFilename()}`);
