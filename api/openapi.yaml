@@ -3474,6 +3474,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '409':
+          description: crawl.browser_missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '413':
           description: html.too_large
           content:
@@ -3507,6 +3513,9 @@ paths:
                 html:
                   type: string
                   description: The page as the browser has it. When present, links holds exactly one link, the address of that page, and the engine reads the files from this HTML instead of fetching the page. At most 5 MB.
+                javascript:
+                  type: boolean
+                  description: Run the scripts of the page before its links are read. With html it is link.invalid (field javascript). Without a browser on the computer of the engine the answer is crawl.browser_missing.
               additionalProperties: false
               required:
               - links

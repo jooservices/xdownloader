@@ -138,14 +138,33 @@ actions = ["close"]
 ["core.check_joint"]
 actions = ["report"]
 
+["crawl.browser_missing"]
+status = 409
+actions = ["open_settings"]
+
 ["crawl.invalid"]
 status = 422
 values = ["field"]
 actions = ["resume"]
 
+["crawl.js_crashed"]
+actions = ["resume"]
+
+["crawl.js_memory_limit"]
+values = ["limit_mib"]
+actions = ["resume"]
+
+["crawl.js_timeout"]
+values = ["seconds"]
+actions = ["resume"]
+
 ["crawl.missing"]
 status = 404
 actions = ["resume"]
+
+["crawl.sandbox_unavailable"]
+status = 503
+actions = ["report"]
 
 ["crawl.unreachable"]
 actions = ["resume"]
