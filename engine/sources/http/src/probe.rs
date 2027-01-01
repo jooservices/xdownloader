@@ -22,8 +22,8 @@ pub(crate) async fn probe(
     lane: &dyn Lane,
 ) -> Result<Probe, SourceError> {
     let fetched = source.fetch(req, "bytes=0-0", None, lane).await?;
-    let headers = fetched.response.headers();
-    let (size, resumable) = size_and_resume(fetched.response.status(), headers)?;
+    let headers = &fetched.answer.headers;
+    let (size, resumable) = size_and_resume(fetched.answer.status, headers)?;
     let item = Item {
         name: file_name(headers, fetched.url.as_str()),
         size,

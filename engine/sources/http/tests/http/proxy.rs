@@ -1,63 +1,11 @@
 //! HTTP source proxy routing: fixed proxy, bypass, redirects across bypass, and fail-closed.
-use std::sync::{Arc, Mutex};
-
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
 use xd_core::source::Source;
 use xd_net_kit::PROXY_OPTION;
 use xd_source_http::HttpSource;
 use xd_test_kit::{Act, FakeServer, TcpLane};
 
-use crate::common::{collect, only_item, open_with, permanent, request};
-
-async fn forward_one(stream: TcpStream, log: Arc<Mutex<Vec<String>>>) {
-    let mut reader = BufReader::new(stream);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
-        return;
-    }
-    let first = req_line.trim().to_owned();
-    log.lock().unwrap().push(first.clone());
-    let mut header_block = String::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
-            break;
-        }
-        header_block.push_str(&line);
-    }
-    let parts: Vec<&str> = first.split_whitespace().collect();
-    if parts.len() != 3 {
-        return;
-    }
-    let Some(rest) = parts[1].strip_prefix("http://") else {
-        return;
-    };
-    let (auth, path) = rest.find('/').map_or((rest, "/"), |idx| rest.split_at(idx));
-    let Ok(mut upstream) = TcpStream::connect(auth).await else {
-        return;
-    };
-    let head = format!("{} {path} {}\r\n{header_block}\r\n", parts[0], parts[2]);
-    if upstream.write_all(head.as_bytes()).await.is_err() {
-        return;
-    }
-    let mut client = reader.into_inner();
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
-}
-
-async fn start_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log_loop = Arc::clone(&log);
-    tokio::spawn(async move {
-        while let Ok((conn, _)) = listener.accept().await {
-            tokio::spawn(forward_one(conn, Arc::clone(&log_loop)));
-        }
-    });
-    (port, log)
-}
+use crate::common::{collect, only_item, open_with, permanent, request, start_proxy};
 
 #[tokio::test]
 async fn http_source_probe_and_open_use_fixed_proxy_ac1() {
