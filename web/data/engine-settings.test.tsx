@@ -87,6 +87,12 @@ test("an old revision is a conflict and the value is read again; other refusals 
   routes["PATCH /api/v1/modules/core/settings"] = () => replyProblem(422, "setting.invalid");
   await act(async () => void (saved = await result.current.save(11)));
   expect(saved).toEqual({ kind: "failed", code: "setting.invalid" });
+  routes["PATCH /api/v1/modules/core/settings"] = () => new Response(JSON.stringify({ type: "x", status: 422, code: "setting.invalid", values: { field: "tries" }, request_id: "r" }), {
+    status: 422,
+    headers: { "content-type": "application/problem+json" },
+  });
+  await act(async () => void (saved = await result.current.save(11)));
+  expect(saved).toEqual({ kind: "failed", code: "setting.invalid", values: { field: "tries" } });
   routes["PATCH /api/v1/modules/core/settings"] = () => Promise.reject(new TypeError("down"));
   await act(async () => void (saved = await result.current.save(11)));
   expect(saved).toEqual({ kind: "failed", code: "engine.unreachable" });

@@ -1,4 +1,4 @@
-import { ACCENTS, type Category, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution, type Root } from "@xdownloader/data";
+import { ACCENTS, type CaptureMiss, type CapturePolicy, type Category, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution, type Root } from "@xdownloader/data";
 
 type State = "running" | "queued" | "paused" | "done" | "failed" | "held";
 type Problem = "link_expired" | "refused" | "disk_full";
@@ -224,6 +224,30 @@ const settings: Record<string, Record<string, unknown>> = {
   media: { last: { height: 1080, codec: "h264", audio_only: false, audio_language: "en", subtitle_language: "vi", container: "mp4", from: null, to: null, cover: true, skip_sponsors: false, whole_playlist: false } },
 };
 
+export const sampleCapturePolicy: CapturePolicy = {
+  enabled: true,
+  types: ["zip", "rar", "7z", "exe", "msi", "iso", "mp4", "mkv", "mp3", "pdf"],
+  min_bytes: 512_000,
+  skip_sites: ["bank.vn", "mail.google.com"],
+  hidden_button_sites: [],
+  bypass_key: "alt",
+  private_windows: false,
+  take_inline: true,
+  clipboard: false,
+  update_rules: true,
+  site_rules: [],
+  revision: 7,
+};
+
+const sampleMissedCaptures: CaptureMiss[] = [{
+  at: "2026-12-31T00:02:00.000Z",
+  link: "https://files.example.test/check.zip",
+  page: "https://files.example.test/",
+  name: "tai-lieu.zip",
+  site: "files.example.test",
+  reason: "type",
+}];
+
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   const responseHeaders = new Headers(headers);
   responseHeaders.set("Content-Type", responseHeaders.get("Content-Type") ?? "application/json");
@@ -294,6 +318,8 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/downloads": listReply,
   "/api/v1/summary": summaryReply,
   "/api/v1/me/preferences": () => json(preferences),
+  "/api/v1/capture-policy": () => json(sampleCapturePolicy, 200, { ETag: `"${String(sampleCapturePolicy.revision)}"` }),
+  "/api/v1/captures/missed": () => json(sampleMissedCaptures),
   "/api/v1/modules": () => json(sampleModules()),
   "/api/v1/queues": () => json(sampleQueues()),
   "/api/v1/storage/roots": () => json(sampleRoots),

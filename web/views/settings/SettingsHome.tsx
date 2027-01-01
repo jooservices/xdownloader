@@ -49,6 +49,7 @@ function Body(p: { page: SettingsPage }): JSX.Element {
   return (
     <>
       <h2 className="set-title">{t(p.page.title)}</h2>
+      {p.page.id === "capture" && <p className="set-hint">{t("settings.capture.hint")}</p>}
       {p.page.groups.map((group) => (
         <Panel key={group.title} title={t(group.title)}>
           <div className="settings">
@@ -106,7 +107,7 @@ export function SettingsHome(): JSX.Element {
           <TextInput aria-label={t("settings.search")} placeholder={t("settings.search")} leftSection={<IconSearch size={17} />} value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
           <Groups here={page.id} off={off} shown={hits === null} go={go} />
         </div>
-        <div className="stack">{hits === null ? <Body page={page} /> : <Results hits={hits} off={off} open={(hit) => go(hit.page.id, hit.row?.id)} />}</div>
+        <div className={`stack${page.id === "capture" ? " capture-settings" : ""}`}>{hits === null ? <Body page={page} /> : <Results hits={hits} off={off} open={(hit) => go(hit.page.id, hit.row?.id)} />}</div>
       </div>
     </Page>
   );

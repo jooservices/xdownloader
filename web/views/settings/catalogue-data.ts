@@ -17,23 +17,6 @@ export interface PageDef {
 
 /** The settings of the design, one entry per page. The words are the ones of the sample data. */
 export const PAGE_DEFS: PageDef[] = [
-  { id: "capture", title: "settings.capture.title", words: ["settings.capture.t3","settings.capture.t10","settings.capture.t16","settings.capture.hint"], groups: [
-    { title: "settings.capture.t3", rows: [
-      ["settings.capture.t4", null, { kind: "switch", on: true }],
-      ["settings.capture.t5", null, { kind: "text", value: "zip, rar, 7z, exe, msi, iso, mp4, mkv, mp3, pdf", area: true }],
-      ["settings.capture.t6", null, { kind: "number", value: 512, unit: "settings.capture.t7" }],
-      ["settings.capture.t8", null, { kind: "switch", on: true }],
-      ["settings.capture.t9", null, { kind: "switch", on: false }],
-    ] },
-    { title: "settings.capture.t10", rows: [
-      ["settings.capture.t11", null, { kind: "text", value: "bank.vn\nmail.google.com", area: true }],
-      ["settings.capture.t12", null, { kind: "choice", options: ["settings.capture.t13", "settings.capture.t14", "settings.capture.t15"], value: 0 }],
-    ] },
-    { title: "settings.capture.t16", rows: [
-      ["settings.capture.t17", "settings.capture.t18", { kind: "switch", on: true }],
-      ["settings.capture.t19", null, { kind: "action", label: "settings.capture.t20" }],
-    ] },
-  ] },
   { id: "sites", title: "settings.sites.title", words: ["settings.sites.t2"], groups: [
     { title: "settings.sites.t2", rows: [
       ["settings.sites.t3", null, { kind: "text", value: "Mozilla/5.0" }],

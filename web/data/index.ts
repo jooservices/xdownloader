@@ -26,6 +26,8 @@ export { BATCH_LIMIT, expand as expandBatch, lines as batchLines } from "./batch
 export type { BatchError, BatchExpanded, BatchLine } from "./batch.ts";
 export { moduleTarget, queueTarget, useSetting } from "./engine-settings.ts";
 export type { Setting, SettingsTarget } from "./engine-settings.ts";
+export { capturePolicyTarget, readMissedCaptures } from "./capture-policy.ts";
+export type { CaptureMiss, CapturePolicy } from "./capture-policy.ts";
 export { createQueue, putQueueOrder, removeQueue, useQueueBoard } from "./queues.ts";
 export type { Board, QueueInput } from "./queues.ts";
 export { createCategory, deleteCategory, deleteTag, readCategories, readTags, updateCategory, useCategoryBoard, useTagBoard } from "./categories.ts";

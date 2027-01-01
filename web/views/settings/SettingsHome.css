@@ -1,4 +1,8 @@
 .set-title { margin: 0; font: 600 19px/1.35 var(--font-head); }
+.set-hint { margin: 2px 0 0; color: var(--ink-2); }
+.capture-missed { margin: 0; padding-left: 20px; }
+.capture-missed li + li { margin-top: 12px; }
+.capture-missed strong, .capture-missed span { display: block; }
 .set-nav { position: sticky; top: 0; }
 .hit { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .hit:hover { background: var(--raised); }
@@ -11,6 +15,11 @@
   .set-nav { position: static; }
   .set-nav nav { display: none; }
   .set-pick { display: block; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .set-nav .mantine-Input-input { min-height: 44px; }
+  .capture-settings .mantine-Input-input { min-height: 44px; }
+  .capture-settings .mantine-Switch-body { min-width: 44px; min-height: 44px; align-items: center; }
 }
 .set-none { color: var(--ink-2); margin: 0; }
 .set-nav nav { display: grid; gap: 2px; }
