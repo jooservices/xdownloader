@@ -1,0 +1,19 @@
+# Option B with a Docker secret. A file secret of Compose is a read-only mount at /run/secrets/<name>.
+# The paths come from run-matrix.sh through the environment; the file holds a random key made at run time.
+name: xdl-e3-9-2
+services:
+  engine:
+    image: ubuntu:24.04
+    user: "1000:1000"
+    command: sleep infinity
+    volumes:
+      - "${XDL_BIN}:/opt/vt:ro"
+      - "${XDL_DATA}:/data"
+    secrets:
+      - source: xdl_secrets_key
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
+secrets:
+  xdl_secrets_key:
+    file: "${XDL_KEYFILE}"
