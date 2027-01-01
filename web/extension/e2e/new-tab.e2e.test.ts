@@ -85,6 +85,9 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
         downloads.push(file);
       });
     };
+    context.on("console", (message) => {
+      if (message.text().includes("XDWL542")) trace(`console ${message.text()}`);
+    });
     context.pages().forEach(watch);
     context.on("page", watch);
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));

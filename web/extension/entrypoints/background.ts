@@ -71,11 +71,15 @@ void resumePending(extension).then((states) => {
   void caught.afterResume(confirmed);
 });
 
+console.log(`XDWL542 worker start ${String(Date.now())}`);
 listenForDownloads(extension, (item) => {
+  console.log(`XDWL542 created id=${String(item.id)} url=${item.url} state=${item.state}`);
   void caught.accept(item, async () => {
+    console.log(`XDWL542 handle start id=${String(item.id)}`);
     capturedCount += 1;
     // The count is stored before the handoff starts, so the handoff cannot disturb it.
     await chrome.storage.local.set({ lastDownloadId: item.id, capturedCount });
+    console.log(`XDWL542 stored count=${String(capturedCount)}`);
     return handle(item, extension, () => caught.cookieHelp(item), policyStore);
   });
 });

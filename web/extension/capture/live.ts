@@ -100,8 +100,11 @@ export function installCaught(deps: LiveDeps): CaughtLive {
   }
 
   async function accept(item: CaughtItem, handle: () => Promise<string>): Promise<void> {
-    if (await sessionSkip(item)) return;
+    const skipped = await sessionSkip(item);
+    console.log(`XDWL542 sessionSkip=${String(skipped)} id=${String(item.id)}`);
+    if (skipped) return;
     const state = await handle();
+    console.log(`XDWL542 handled state=${state}`);
     if (state !== "confirmed") return;
     await publish(item);
   }
