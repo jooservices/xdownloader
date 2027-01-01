@@ -5,6 +5,7 @@ mod daily;
 mod damaged;
 mod diary;
 mod direct;
+pub mod grabber;
 mod home;
 pub mod http;
 mod library;
@@ -228,7 +229,11 @@ pub fn preflight(home: &Path) -> Result<(), StartError> {
 /// The modules of the engine; a new module is one line here. The library module is added by
 /// [`serve`]: it needs the pool, the disk and the events.
 fn modules() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(direct::DirectModule), Arc::new(web::HttpModule)]
+    vec![
+        Arc::new(direct::DirectModule),
+        Arc::new(web::HttpModule),
+        Arc::new(grabber::GrabberModule),
+    ]
 }
 
 // 32 bytes from the keys that the system gives every `RandomState` when the process starts.

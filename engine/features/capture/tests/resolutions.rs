@@ -27,7 +27,8 @@ use xd_core::names::System;
 use xd_core::source::{Fit, Found, FoundKind, Purpose, Request, Resolver, SourceError};
 use xd_feature_capture::app::resolve::{
     HEAD_CONCURRENCY, ItemKind, KEEP_FOR, MAX_HEAD_PROBES, MAX_HTML_BYTES, MAX_PREVIEW_BYTES,
-    PageResolver, RESOLVE_TIMEOUT, Resolution, ResolutionState, Resolutions,
+    PageResolver, RESOLVE_TIMEOUT, Resolution, ResolutionState, Resolutions, wants_javascript,
+    with_javascript,
 };
 use xd_feature_capture::http::resolutions::{get, post, preview, routes};
 use xd_tool_kit::fits::Arch;
@@ -1386,4 +1387,130 @@ async fn preview_uses_resolution_proxy_and_reports_upstream_failures() {
         "{seen:?}"
     );
     proxy_task.abort();
+}
+
+/// A resolver with the id `javascript` that finds one file, for the route tests.
+struct ScriptedPage;
+
+#[async_trait]
+impl Resolver for ScriptedPage {
+    fn id(&self) -> &str {
+        "javascript"
+    }
+
+    fn fit(&self, req: &Request) -> Fit {
+        if wants_javascript(req) {
+            Fit::Exact
+        } else {
+            Fit::No
+        }
+    }
+
+    async fn expand(&self, req: &Request, _lane: &dyn Lane) -> Result<Vec<Found>, SourceError> {
+        let file = Request {
+            link: format!("{}/built-by-script.zip", req.link.trim_end_matches('/')),
+            ..Request::default()
+        };
+        Ok(vec![Found {
+            request: file,
+            name: "built-by-script.zip".into(),
+            size: Some(5),
+            kind: FoundKind::File,
+        }])
+    }
+}
+
+fn with_scripted_page() -> Arc<Resolutions> {
+    Arc::new(Resolutions::new(
+        vec![Arc::new(PageResolver), Arc::new(ScriptedPage)],
+        Arc::new(LocalLane),
+    ))
+}
+
+#[test]
+fn test_has_tells_whether_a_resolver_with_this_id_runs_xdwl_366() {
+    assert!(with_scripted_page().has("javascript"));
+    assert!(with_scripted_page().has("page"));
+    assert!(!make_resolutions(System::Linux, Arch::X64).has("javascript"));
+    assert!(!with_scripted_page().has("nothing"));
+}
+
+#[test]
+fn test_javascript_is_kept_in_the_options_next_to_the_page_xdwl_366() {
+    let plain = Request::default();
+    assert!(!wants_javascript(&plain));
+    let asked = with_javascript(plain);
+    assert_eq!(asked.options["javascript"], json!(true));
+    assert!(wants_javascript(&asked));
+    let mut off = Request::default();
+    off.options.insert("javascript".into(), json!(false));
+    assert!(!wants_javascript(&off));
+}
+
+#[tokio::test]
+async fn test_javascript_true_is_read_by_the_resolver_of_the_browser_xdwl_366() {
+    let service = with_scripted_page();
+    let body = json!({ "links": ["http://127.0.0.1:1/page"], "javascript": true });
+    let (_, _, Json(started)) = post(
+        Extension(Arc::clone(&service)),
+        Bytes::from(body.to_string()),
+    )
+    .await
+    .unwrap();
+    let done = wait_finished(&service, &started.id).await;
+    assert_eq!(done.state, ResolutionState::Done);
+    assert_eq!(done.items.len(), 1);
+    assert_eq!(done.items[0].name, "built-by-script.zip");
+}
+
+#[tokio::test]
+async fn test_javascript_false_or_absent_is_the_static_scan_of_today_xdwl_366() {
+    let page = "<a href=\"/static.zip\">s</a>";
+    let service = with_scripted_page();
+    for extra in [json!({}), json!({ "javascript": false })] {
+        let mut body = json!({ "links": ["http://127.0.0.1:1/page"], "html": page });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (_, _, Json(started)) = post(
+            Extension(Arc::clone(&service)),
+            Bytes::from(body.to_string()),
+        )
+        .await
+        .unwrap();
+        let done = wait_finished(&service, &started.id).await;
+        assert_eq!(done.items.len(), 1);
+        assert_ne!(done.items[0].name, "built-by-script.zip");
+    }
+}
+
+#[tokio::test]
+async fn test_javascript_with_html_is_link_invalid_on_the_field_javascript_xdwl_366() {
+    let service = with_scripted_page();
+    let body = json!({ "links": ["http://127.0.0.1:1/page"], "html": "<a href=\"/x\">x</a>", "javascript": true });
+    let refused = post(Extension(service), Bytes::from(body.to_string()))
+        .await
+        .expect_err("a page that the browser has is not run again");
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.code, "link.invalid");
+    assert_eq!(refused.values["field"], "javascript");
+}
+
+#[tokio::test]
+async fn test_javascript_without_a_browser_is_409_crawl_browser_missing_at_once_xdwl_366() {
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = json!({ "links": ["http://127.0.0.1:1/page"], "javascript": true });
+    let refused = post(Extension(service), Bytes::from(body.to_string()))
+        .await
+        .expect_err("no resolver with the id javascript");
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.code, "crawl.browser_missing");
+    // javascript false needs no browser.
+    let service = make_resolutions(System::Linux, Arch::X64);
+    let body = json!({ "links": ["http://127.0.0.1:1/page"], "javascript": false });
+    assert!(
+        post(Extension(service), Bytes::from(body.to_string()))
+            .await
+            .is_ok()
+    );
 }

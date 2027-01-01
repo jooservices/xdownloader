@@ -43,6 +43,6 @@ mod tests {
             ..Request::default()
         };
         assert_eq!(registry.source(&request).unwrap().id(), "http");
-        assert!(registry.failed.is_empty());
+        assert!(registry.failed.iter().all(|(id, _)| *id != "http"));
     }
 }

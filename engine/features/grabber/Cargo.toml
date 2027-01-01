@@ -1,0 +1,37 @@
+[package]
+name = "xd-feature-grabber"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Scans pages that build their links with JavaScript, in a browser the user already has"
+
+[[bin]]
+name = "xd-fake-browser"
+path = "tests/support/fake_browser.rs"
+test = false
+doc = false
+
+[dependencies]
+bytes = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = "1"
+serde = "1"
+serde_json = { version = "1", features = ["unbounded_depth"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect"] }
+url = "2"
+xd-core = { path = "../../core" }
+xd-net-kit = { path = "../../kits/net-kit" }
+xd-platform-os = { path = "../../platform/os" }
+
+[dev-dependencies]
+async-trait = "0.1"
+scraper = { version = "0.29", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[lints]
+workspace = true

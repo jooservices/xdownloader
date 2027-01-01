@@ -9,6 +9,7 @@ mod downloads;
 mod groups;
 mod guarded;
 mod insight;
+mod javascript;
 mod lists;
 mod local_auth;
 mod notifications;

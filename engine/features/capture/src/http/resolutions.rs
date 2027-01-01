@@ -20,7 +20,7 @@ use xd_api_kit::{Guarded, Problem, Role, Routes};
 use xd_core::source::{Purpose, Request};
 
 use crate::app::resolve::{
-    MAX_HTML_BYTES, PreviewError, Resolution, Resolutions, failure_of, with_html,
+    MAX_HTML_BYTES, PreviewError, Resolution, Resolutions, failure_of, with_html, with_javascript,
 };
 use crate::domain::input::Header;
 use crate::domain::link::well_formed;
@@ -42,6 +42,11 @@ pub struct ResolutionInput {
     /// fetch the page. At most 5 MB.
     #[schema(nullable = false)]
     pub html: Option<String>,
+    /// Run the scripts of the page before its links are read. Only for a page that the engine
+    /// loads itself: with `html` it is `link.invalid` (`field` = `javascript`). Without a browser
+    /// on the computer of the engine the answer is `crawl.browser_missing`.
+    #[schema(nullable = false)]
+    pub javascript: Option<bool>,
 }
 
 /// The largest request body: the page limit plus room for the JSON escapes around it.
@@ -49,6 +54,10 @@ const BODY_LIMIT: usize = 2 * MAX_HTML_BYTES + 64 * 1024;
 
 fn invalid() -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "link.invalid")
+}
+
+fn browser_missing() -> Problem {
+    Problem::new(StatusCode::CONFLICT, "crawl.browser_missing")
 }
 
 fn missing() -> Problem {
@@ -95,8 +104,15 @@ async fn coded_limit(response: Response) -> Response {
     response
 }
 
-fn parse(body: &[u8]) -> Result<Vec<Request>, Problem> {
+/// The javascript resolver of the engine exists only when the browser was found at the start.
+const JAVASCRIPT_RESOLVER: &str = "javascript";
+
+fn parse(body: &[u8], resolutions: &Resolutions) -> Result<Vec<Request>, Problem> {
     let input: ResolutionInput = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let javascript = input.javascript == Some(true);
+    if javascript && input.html.is_some() {
+        return Err(invalid().with("field", "javascript"));
+    }
     if input
         .html
         .as_ref()
@@ -109,6 +125,9 @@ fn parse(body: &[u8]) -> Result<Vec<Request>, Problem> {
     }
     if let Some(index) = input.links.iter().position(|link| !well_formed(link)) {
         return Err(invalid().with("index", index));
+    }
+    if javascript && !resolutions.has(JAVASCRIPT_RESOLVER) {
+        return Err(browser_missing());
     }
     let headers: Vec<(String, String)> = input
         .headers
@@ -131,6 +150,7 @@ fn parse(body: &[u8]) -> Result<Vec<Request>, Problem> {
             };
             match &html {
                 Some(html) => with_html(request, html),
+                None if javascript => with_javascript(request),
                 None => request,
             }
         })
@@ -144,6 +164,7 @@ fn parse(body: &[u8]) -> Result<Vec<Request>, Problem> {
     request_body = ResolutionInput,
     responses(
         (status = 202, description = "Accepted, still running", body = Resolution),
+        (status = 409, description = "crawl.browser_missing", body = Problem),
         (status = 413, description = "html.too_large", body = Problem),
         (status = 422, description = "link.invalid", body = Problem),
     )
@@ -152,7 +173,7 @@ pub async fn post(
     Extension(resolutions): Extension<Arc<Resolutions>>,
     body: Bytes,
 ) -> Result<(StatusCode, HeaderMap, Json<Resolution>), Problem> {
-    let requests = parse(&body)?;
+    let requests = parse(&body, &resolutions)?;
     let started = resolutions.start(requests);
     let mut headers = HeaderMap::new();
     let location = format!("/api/v1/resolutions/{}", started.id);

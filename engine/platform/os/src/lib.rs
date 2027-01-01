@@ -7,8 +7,10 @@ use xd_core::control::Failure;
 
 pub mod clipboard;
 pub mod fake;
+mod tree;
 
 pub use clipboard::Clipboard;
+pub use tree::{Process, Processes, SystemProcesses, kill_tree, processes, tree_memory_mib};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

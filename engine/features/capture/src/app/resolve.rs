@@ -229,6 +229,25 @@ pub fn with_html(mut request: Request, html: &str) -> Request {
     request
 }
 
+/// Key of [`Request::options`] that asks for the scripts of the page to run first.
+pub const JAVASCRIPT_OPTION: &str = "javascript";
+
+/// Marks `request` as a page that needs its scripts: the resolver with the id `javascript` reads
+/// it (when the engine has one) and the static scan of today does not.
+#[must_use]
+pub fn with_javascript(mut request: Request) -> Request {
+    request
+        .options
+        .insert(JAVASCRIPT_OPTION.to_owned(), serde_json::Value::Bool(true));
+    request
+}
+
+/// Whether the scripts of the page are asked to run.
+#[must_use]
+pub fn wants_javascript(request: &Request) -> bool {
+    request.options.get(JAVASCRIPT_OPTION) == Some(&serde_json::Value::Bool(true))
+}
+
 fn posted_html(request: &Request) -> Option<&str> {
     request.options.get(PAGE_OPTION)?.get("html")?.as_str()
 }
@@ -783,6 +802,12 @@ impl Resolutions {
             arch: current_arch(),
             entries: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Whether a resolver with this id runs in this engine.
+    #[must_use]
+    pub fn has(&self, id: &str) -> bool {
+        self.resolvers.iter().any(|resolver| resolver.id() == id)
     }
 
     /// Overrides the target `(system, arch)` used to mark `fits`.

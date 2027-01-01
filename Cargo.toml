@@ -9,6 +9,7 @@ members = [
     "engine/features/access",
     "engine/features/assist",
     "engine/features/capture",
+    "engine/features/grabber",
     "engine/features/schedule",
     "engine/features/insight",
     "engine/features/library",
