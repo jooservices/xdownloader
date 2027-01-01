@@ -69,9 +69,13 @@ async fn send_and_receive_one_kilobyte(lane: &dyn Lane, to: &Endpoint) {
 // Same cases as the shared lane suite (AC2).
 
 #[test]
-fn the_id_is_direct_and_the_lane_carries_tcp_only() {
+fn the_id_is_direct_and_the_system_chooses_the_card_ac3() {
     assert_eq!(DirectLane.id(), "direct");
-    assert!(DirectLane.binding().is_none());
+    let binding = DirectLane
+        .binding()
+        .expect("a source with own sockets may use it");
+    assert!(binding.device.is_none());
+    assert!(binding.address.is_none());
 }
 
 #[tokio::test]
