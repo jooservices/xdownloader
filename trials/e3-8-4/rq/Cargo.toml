@@ -1,0 +1,12 @@
+[package]
+name = "trial-rquickjs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+[[bin]]
+name = "rq"
+path = "src/main.rs"
+[dependencies]
+trial-common = { path = "../common" }
+rquickjs = { version = "=0.15.0", default-features = false }

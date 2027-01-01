@@ -1,0 +1,12 @@
+[package]
+name = "trial-wasmi"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+[[bin]]
+name = "wasmi-host"
+path = "src/main.rs"
+[dependencies]
+trial-common = { path = "../common" }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
