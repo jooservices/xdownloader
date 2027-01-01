@@ -37,29 +37,32 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
     context = await chromium.launchPersistentContext(profilePath, {
       channel: "chromium",
       headless: true,
-      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+      args: [
+        `--disable-extensions-except=${extensionPath}`,
+        `--load-extension=${extensionPath}`,
+        "--enable-logging=stderr",
+        
+      ],
     });
     trace("launched");
     context.on("console", (message) => {
       if (message.text().includes("XDWL549")) trace(`console ${message.text()}`);
     });
     const ctx = context;
-    const watchdog = setTimeout(() => {
+    const watchdog = setInterval(() => {
       void (async () => {
-        trace(`NO WORKER after 10s: serviceWorkers=${String(ctx.serviceWorkers().length)} pages=${ctx.pages().map((p) => p.url()).join(",")}`);
+        trace(`waiting: serviceWorkers=${String(ctx.serviceWorkers().length)} pages=${ctx.pages().map((p) => p.url()).join(",")}`);
         try {
-          const probe = await ctx.newPage();
-          await probe.goto("chrome://serviceworker-internals");
-          trace(`sw-internals ${(await probe.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 3000)}`);
-          await probe.goto("chrome://extensions");
-          trace(`extensions ${(await probe.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").slice(0, 1500)}`);
+          const probe = ctx.pages().find((p) => p.url() === "chrome://extensions") ?? (await ctx.newPage());
+          if (probe.url() !== "chrome://extensions") await probe.goto("chrome://extensions");
+          trace(`extensions ${await probe.evaluate(async () => JSON.stringify((await chrome.developerPrivate.getExtensionsInfo({})).map((e) => ({ s: e.state, v: e.views.map((v) => v.type) }))))}`);
         } catch (error) {
           trace(`probe failed ${String(error)}`);
         }
       })();
-    }, 10000);
+    }, 4000);
     const worker = await readyWorker(context);
-    clearTimeout(watchdog);
+    clearInterval(watchdog);
     trace("worker ready");
     await run(context, new URL(worker.url()).host, address.port);
   } finally {
