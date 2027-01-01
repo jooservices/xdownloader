@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_core::Stream;
 use std::{
+    future::Future,
     ops::Range,
     pin::Pin,
     sync::{
@@ -13,7 +14,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::sync::{Mutex as AsyncMutex, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 use xd_core::{
     control::{Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target},
     files::FileHandle,
@@ -53,17 +54,18 @@ struct StateOfServer {
     active: AtomicUsize,
     sent: AtomicU64,
     requested: Mutex<Vec<Range<u64>>>,
-    resume: tokio::sync::watch::Sender<bool>,
+    resumed: std::sync::atomic::AtomicBool,
+    resume: Arc<Notify>,
 }
 
 impl Default for StateOfServer {
     fn default() -> Self {
-        let (resume, _) = tokio::sync::watch::channel(false);
         Self {
             active: AtomicUsize::new(0),
             sent: AtomicU64::new(0),
             requested: Mutex::default(),
-            resume,
+            resumed: std::sync::atomic::AtomicBool::new(false),
+            resume: Arc::new(Notify::new()),
         }
     }
 }
@@ -73,6 +75,7 @@ struct SlowStream {
     end: u64,
     state: Arc<StateOfServer>,
     delay: Pin<Box<tokio::time::Sleep>>,
+    resume: Pin<Box<dyn Future<Output = ()> + Send>>,
     closed: bool,
 }
 
@@ -96,11 +99,40 @@ impl Stream for SlowStream {
         if self.delay.as_mut().poll(cx).is_pending() {
             return Poll::Pending;
         }
-        let count = (self.end - self.at).min(RANGE_SIZE);
+        let max_count = (self.end - self.at).min(RANGE_SIZE);
+        let mut count = self.state.reserve(max_count);
+        if count == 0 {
+            if self.resume.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            count = self.state.reserve(max_count);
+        }
         self.at += count;
-        self.state.sent.fetch_add(count, Ordering::SeqCst);
         self.delay = Box::pin(tokio::time::sleep(Duration::from_millis(10)));
         Poll::Ready(Some(Ok(Bytes::from(vec![7; count as usize]))))
+    }
+}
+
+impl StateOfServer {
+    fn reserve(&self, max_count: u64) -> u64 {
+        loop {
+            if self.resumed.load(Ordering::SeqCst) {
+                self.sent.fetch_add(max_count, Ordering::SeqCst);
+                return max_count;
+            }
+            let sent = self.sent.load(Ordering::SeqCst);
+            if sent >= SIZE / 2 {
+                return 0;
+            }
+            let count = max_count.min(SIZE / 2 - sent);
+            if self
+                .sent
+                .compare_exchange(sent, sent + count, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return count;
+            }
+        }
     }
 }
 
@@ -142,17 +174,12 @@ impl RangedSource for RangeServer {
     ) -> Result<Opened, SourceError> {
         self.0.requested.lock().unwrap().push(range.clone());
         self.0.active.fetch_add(1, Ordering::SeqCst);
-        if self.0.sent.load(Ordering::SeqCst) >= SIZE / 2 {
-            let mut resume = self.0.resume.subscribe();
-            if !*resume.borrow() {
-                let _ = resume.wait_for(|open| *open).await;
-            }
-        }
         let stream: ByteStream = Box::pin(SlowStream {
             at: range.start,
             end: range.end,
             state: self.0.clone(),
             delay: Box::pin(tokio::time::sleep(Duration::from_millis(10))),
+            resume: Box::pin(self.0.resume.clone().notified_owned()),
             closed: false,
         });
         Ok(Opened {
@@ -271,6 +298,7 @@ impl Work for PoolWork {
         let result = ConnectionPool::new(PoolConfig {
             default_connections: 8,
             min_split: RANGE_SIZE,
+            range_request_size: RANGE_SIZE,
             race_policy: RacePolicy {
                 minimum_time_remaining: Duration::from_secs(u64::MAX),
                 free_time_factor: u64::MAX,
@@ -403,7 +431,8 @@ async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_r
         "the server gate keeps the transfer at 50 percent until resize"
     );
     supervisor.resize("dl_test", Some(4)).await.unwrap();
-    state.resume.send_replace(true);
+    state.resumed.store(true, Ordering::SeqCst);
+    state.resume.notify_waiters();
 
     let four_open = tokio::time::timeout(Duration::from_secs(2), async {
         while state.active.load(Ordering::SeqCst) != 4 {
@@ -473,7 +502,8 @@ async fn ac1_pool_grows_from_four_to_eight_open_connections() {
     })
     .await
     .expect("the pool should grow to eight requests");
-    state.resume.send_replace(true);
+    state.resumed.store(true, Ordering::SeqCst);
+    state.resume.notify_waiters();
     tokio::time::timeout(Duration::from_secs(10), async {
         while supervisor.state("dl_test").await != Some(State::Completed) {
             tokio::time::sleep(Duration::from_millis(2)).await;

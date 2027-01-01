@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use tempfile::TempDir;
-use xd_core::planner::DEFAULT_MIN_SPLIT;
+use xd_core::worker::DEFAULT_RANGE_REQUEST_SIZE;
 
 use crate::rig::{Ending, Engine, Plan, Script, Setup, SourceKind, content};
 
@@ -81,7 +81,7 @@ async fn a_large_file_is_loaded_part_by_part() {
     assert!(
         ranges
             .iter()
-            .all(|range| range.end - range.start <= DEFAULT_MIN_SPLIT)
+            .all(|range| range.end - range.start <= DEFAULT_RANGE_REQUEST_SIZE)
     );
     assert_eq!(
         ranges

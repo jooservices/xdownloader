@@ -1,6 +1,8 @@
 //! Owns the workers for one file, schedules disjoint ranges, and applies live resize requests.
 
-use super::{AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, RaceCoordinator, Worker};
+use super::{
+    AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, DEFAULT_RANGE_REQUEST_SIZE, RaceCoordinator, Worker,
+};
 use crate::{
     control::{Failure, Stop},
     lane::Lane,
@@ -23,8 +25,10 @@ const CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 pub struct PoolConfig {
     /// Used when the plan asks for automatic connection selection.
     pub default_connections: u16,
-    /// The minimum planner split and the largest range a worker opens at one time.
+    /// Minimum range length the planner can split or consider for a race.
     pub min_split: u64,
+    /// The maximum number of bytes requested by one source open.
+    pub range_request_size: u64,
     /// Thresholds used by the planner when a free worker may race a slow range.
     pub race_policy: RacePolicy,
 }
@@ -34,8 +38,21 @@ impl Default for PoolConfig {
         Self {
             default_connections: DEFAULT_CONNECTIONS_PER_FILE,
             min_split: planner::DEFAULT_MIN_SPLIT,
+            range_request_size: DEFAULT_RANGE_REQUEST_SIZE,
             race_policy: RacePolicy::default(),
         }
+    }
+}
+
+impl PoolConfig {
+    fn validate(self) -> Result<(), SourceError> {
+        if !(1..=super::MAX_CONNECTIONS_PER_FILE).contains(&self.default_connections)
+            || self.min_split == 0
+            || self.range_request_size == 0
+        {
+            return Err(permanent("core.connections"));
+        }
+        Ok(())
     }
 }
 
@@ -91,8 +108,8 @@ impl ConnectionPool {
     /// Runs until all missing bytes are written or `stop` is received.
     ///
     /// A non-resumable source gets one worker and one request for the whole file. For resumable
-    /// sources, workers request at most `min_split` bytes at once; on resize each finishes its
-    /// current request, and only never-requested bytes return to the planner.
+    /// sources, workers request at most `range_request_size` bytes at once; on resize each finishes
+    /// its current request, and only never-requested bytes return to the planner.
     pub async fn run(
         &self,
         job: PoolJob,
@@ -109,11 +126,7 @@ impl ConnectionPool {
             resumable,
             progress,
         } = job;
-        if !(1..=super::MAX_CONNECTIONS_PER_FILE).contains(&self.config.default_connections)
-            || self.config.min_split == 0
-        {
-            return Err(permanent("core.connections"));
-        }
+        self.config.validate()?;
         let size = item.size.ok_or_else(|| permanent("source.size_unknown"))?;
         if !matches!(source.transfer(), Transfer::Ranged(_)) {
             return Err(permanent("source.unsupported"));
@@ -156,7 +169,7 @@ impl ConnectionPool {
             events_tx,
             attempts.clone(),
             if resumable {
-                self.config.min_split
+                self.config.range_request_size
             } else {
                 size
             },
@@ -169,6 +182,7 @@ impl ConnectionPool {
         let mut checkpoint_bytes = 0_u64;
         let mut checkpoint_since = Instant::now();
         let mut watching_updates = true;
+        let mut seed_workers = if resumable { desired } else { 0 };
 
         factory.spawn_to(desired, &mut workers);
 
@@ -181,6 +195,7 @@ impl ConnectionPool {
                         &mut race,
                         self.config,
                         free_speed(&speed_samples),
+                        &mut seed_workers,
                     )
                     .await?;
                 } else if let Some(id) = idle_worker(&workers)
@@ -529,6 +544,7 @@ async fn dispatch_planned(
     race: &mut RaceCoordinator,
     config: PoolConfig,
     free_speed: u64,
+    seed_workers: &mut u16,
 ) -> Result<(), SourceError> {
     loop {
         let Some(idle) = idle_worker(workers) else {
@@ -539,7 +555,12 @@ async fn dispatch_planned(
         }
         match planner::next(map, free_speed, config.min_split) {
             Next::Take(range) => {
-                let range = initial_prefix(map, config.min_split).unwrap_or(range);
+                let range = if *seed_workers > 0 {
+                    *seed_workers -= 1;
+                    initial_prefix(map, config.min_split).unwrap_or(range)
+                } else {
+                    minimum_take(map, range, config.min_split)
+                };
                 claim(map, range.clone(), idle)?;
                 dispatch(workers, idle, range, idle).await?;
             }
@@ -566,12 +587,21 @@ async fn dispatch_planned(
     }
 }
 
-fn initial_prefix(map: &[Piece], min_split: u64) -> Option<Range<u64>> {
-    if map.iter().any(|piece| piece.worker.is_some()) {
-        return None;
+fn minimum_take(map: &[Piece], range: Range<u64>, min_split: u64) -> Range<u64> {
+    if range.end.saturating_sub(range.start) >= min_split {
+        return range;
     }
+    let Some(piece) = map.iter().find(|piece| {
+        piece.worker.is_none() && piece.start <= range.start && range.end <= piece.end
+    }) else {
+        return range;
+    };
+    range.end.saturating_sub(min_split).max(piece.start)..range.end
+}
+
+fn initial_prefix(map: &[Piece], min_split: u64) -> Option<Range<u64>> {
     map.iter()
-        .find(|piece| piece.start < piece.end)
+        .find(|piece| piece.worker.is_none() && piece.start < piece.end)
         .map(|piece| piece.start..piece.start.saturating_add(min_split).min(piece.end))
 }
 
@@ -666,11 +696,13 @@ fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PoolConfig, desired_count, missing_pieces};
+    use super::{PoolConfig, desired_count, minimum_take, missing_pieces};
     use crate::{
-        planner::DEFAULT_MIN_SPLIT,
+        planner::{DEFAULT_MIN_SPLIT, Piece},
         resume::SavedPiece,
-        worker::{DEFAULT_CONNECTIONS_PER_FILE, MAX_CONNECTIONS_PER_FILE},
+        worker::{
+            DEFAULT_CONNECTIONS_PER_FILE, DEFAULT_RANGE_REQUEST_SIZE, MAX_CONNECTIONS_PER_FILE,
+        },
     };
 
     #[test]
@@ -678,6 +710,7 @@ mod tests {
         let config = PoolConfig::default();
         assert_eq!(config.default_connections, DEFAULT_CONNECTIONS_PER_FILE);
         assert_eq!(config.min_split, DEFAULT_MIN_SPLIT);
+        assert_eq!(config.range_request_size, DEFAULT_RANGE_REQUEST_SIZE);
     }
 
     #[test]
@@ -702,6 +735,38 @@ mod tests {
     }
 
     #[test]
+    fn invalid_pool_defaults_and_range_sizes_are_denied() {
+        let config = PoolConfig::default();
+        let invalid = [
+            PoolConfig {
+                default_connections: 0,
+                ..config
+            },
+            PoolConfig {
+                default_connections: MAX_CONNECTIONS_PER_FILE + 1,
+                ..config
+            },
+            PoolConfig {
+                min_split: 0,
+                ..config
+            },
+            PoolConfig {
+                range_request_size: 0,
+                ..config
+            },
+        ];
+        for config in invalid {
+            let error = config.validate().unwrap_err();
+            assert!(matches!(
+                error,
+                crate::source::SourceError::Permanent(ref failure)
+                    if failure.code == "core.connections"
+            ));
+        }
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn missing_piece_ranges_skip_saved_bytes_and_completed_pieces() {
         let saved = [
             SavedPiece {
@@ -719,5 +784,23 @@ mod tests {
         assert_eq!(missing.len(), 1);
         assert_eq!((missing[0].start, missing[0].end), (4, 10));
         assert!(missing_pieces(&[]).is_empty());
+    }
+
+    #[test]
+    fn planner_takes_are_at_least_the_configured_minimum_when_the_piece_allows_it() {
+        let map = vec![Piece {
+            start: 10,
+            end: 100,
+            done: 0,
+            worker: None,
+            bytes_per_sec: 0,
+        }];
+        assert_eq!(minimum_take(&map, 99..100, 20), 80..100);
+        assert_eq!(minimum_take(&map, 20..50, 20), 20..50);
+        let short = vec![Piece {
+            end: 15,
+            ..map[0].clone()
+        }];
+        assert_eq!(minimum_take(&short, 12..15, 20), 10..15);
     }
 }

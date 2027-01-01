@@ -3,8 +3,8 @@
 mod connections;
 mod pool;
 pub use connections::{
-    AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, MAX_CHUNK_BYTES, MAX_CONNECTIONS_PER_FILE,
-    MIN_CONNECTIONS_PER_FILE, Worker,
+    AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, DEFAULT_RANGE_REQUEST_SIZE, MAX_CHUNK_BYTES,
+    MAX_CONNECTIONS_PER_FILE, MIN_CONNECTIONS_PER_FILE, Worker,
 };
 pub use pool::{ConnectionPool, PoolConfig, PoolEnd, PoolJob, PoolResult};
 

@@ -26,6 +26,8 @@ pub const MAX_CONNECTIONS_PER_FILE: u16 = 32;
 pub const MIN_CONNECTIONS_PER_FILE: u16 = 1;
 /// The largest chunk sent to the writer.
 pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
+/// The largest source range request opened by a worker by default.
+pub const DEFAULT_RANGE_REQUEST_SIZE: u64 = 64 * 1024 * 1024;
 
 /// The attempt number shared by all live workers of one download.
 #[derive(Clone)]

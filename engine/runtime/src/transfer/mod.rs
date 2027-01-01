@@ -52,6 +52,7 @@ pub(crate) struct Transfer {
     files: Arc<dyn Files>,
     hub: Arc<ProgressHub>,
     log: Option<Arc<crate::Log>>,
+    pool_config: PoolConfig,
     live: Lock<HashMap<String, Shared>>,
 }
 
@@ -66,6 +67,7 @@ impl Transfer {
             files,
             hub,
             log: None,
+            pool_config: runtime_pool_config(),
             live: Lock::default(),
         }
     }
@@ -150,7 +152,7 @@ impl Transfer {
                 }
             }
         });
-        let result = ConnectionPool::new(PoolConfig::default())
+        let result = ConnectionPool::new(self.pool_config)
             .run(
                 PoolJob {
                     source,
@@ -172,6 +174,22 @@ impl Transfer {
             PoolEnd::Complete => Ended::Done,
             PoolEnd::Stopped => Ended::Stopped,
         })
+    }
+}
+
+fn runtime_pool_config() -> PoolConfig {
+    let config = PoolConfig::default();
+    let range_request_size = config
+        .min_split
+        .saturating_mul(u64::from(config.default_connections));
+    PoolConfig {
+        min_split: range_request_size,
+        range_request_size,
+        race_policy: xd_core::planner::RacePolicy {
+            minimum_time_remaining: std::time::Duration::MAX,
+            free_time_factor: u64::MAX,
+        },
+        ..config
     }
 }
 
@@ -286,8 +304,26 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use xd_core::control::{Desired, Plan, State, Target};
+    use xd_core::planner::DEFAULT_MIN_SPLIT;
     use xd_core::source::Request;
+    use xd_core::worker::DEFAULT_CONNECTIONS_PER_FILE;
     use xd_platform_files::DiskFiles;
+
+    #[test]
+    fn runtime_pool_config_keeps_eight_default_connections_and_tunable_splits() {
+        let config = runtime_pool_config();
+        assert_eq!(config.default_connections, DEFAULT_CONNECTIONS_PER_FILE);
+        assert_eq!(
+            config.min_split,
+            DEFAULT_MIN_SPLIT * u64::from(DEFAULT_CONNECTIONS_PER_FILE)
+        );
+        assert_eq!(config.range_request_size, config.min_split);
+        assert_eq!(
+            config.race_policy.minimum_time_remaining,
+            std::time::Duration::MAX
+        );
+        assert_eq!(config.race_policy.free_time_factor, u64::MAX);
+    }
 
     #[tokio::test]
     async fn publish_uses_default_ask_and_publish_with_passes_rule() {
