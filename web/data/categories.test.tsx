@@ -133,3 +133,8 @@ test("non-problem failures report an unavailable engine", async () => {
   handlers["DELETE /api/v1/tags/Linux"] = () => new Response(null, { status: 503 });
   expect(await deleteTag("Linux")).toEqual({ kind: "failed", code: "answer.empty" });
 });
+
+test("a refusal with values keeps the values", async () => {
+  handlers["POST /api/v1/categories"] = () => replyProblem(422, "category.invalid", { field: "name" });
+  expect(await createCategory({ name: "", extensions: [], sites: [], root: "", pattern: "", position: 0 })).toEqual({ kind: "failed", code: "category.invalid", values: { field: "name" } });
+});

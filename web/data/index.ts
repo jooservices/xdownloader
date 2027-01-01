@@ -34,6 +34,8 @@ export { createQueue, putQueueOrder, removeQueue, useQueueBoard } from "./queues
 export type { Board, QueueInput } from "./queues.ts";
 export { createCategory, deleteCategory, deleteTag, readCategories, readTags, updateCategory, useCategoryBoard, useTagBoard } from "./categories.ts";
 export type { Category, CategoryBoard, CategoryChange, CategoryInput, ListStatus, TagBoard } from "./categories.ts";
+export { addLinks, createCredential, createRemote, deleteRemote, readRemotes, readTree, updateRemote, useEntries, useRemoteBoard } from "./remotes.ts";
+export type { Added as AddedLinks, EntryFailure, Entries, Remote, RemoteChange, RemoteEntry, RemoteInput, Tree } from "./remotes.ts";
 export { createSavedFilter, deleteSavedFilter, updateSavedFilter, useTags } from "./filters.ts";
 export type { FilterSaved, SavedFilterChange, SavedFilterInput, Tag } from "./filters.ts";
 export { readResolution, startResolution, useAddResolvedFiles, useResolution } from "./resolutions.ts";

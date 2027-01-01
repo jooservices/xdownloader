@@ -9,7 +9,7 @@ export type CategoryInput = Pick<Category, "name" | "extensions" | "sites" | "ro
 export type CategoryChange = Partial<CategoryInput>;
 type Tag = components["schemas"]["Tag"];
 export type ListStatus = "loading" | "ready" | "failed";
-type RemoteList<T> = { status: ListStatus; items: T[]; reload(): void };
+export type EngineList<T> = { status: ListStatus; items: T[]; reload(): void };
 export type CategoryBoard = { status: ListStatus; categories: Category[]; reload(): void };
 export type TagBoard = { status: ListStatus; tags: Tag[]; reload(): void };
 
@@ -23,12 +23,13 @@ export async function readTags(): Promise<Tag[]> {
   return (await api.GET("/tags", { fetch: viaGlobal })).data ?? [];
 }
 
-async function mutate(request: () => Promise<{ response: Response }>): Promise<Saved> {
+export async function mutate(request: () => Promise<{ response: Response }>): Promise<Saved> {
   try {
     const reply = await request();
     return reply.response.ok ? { kind: "saved" } : { kind: "failed", code: "answer.empty" };
   } catch (error) {
-    return { kind: "failed", code: error instanceof ProblemError ? error.code : "engine.unreachable" };
+    if (!(error instanceof ProblemError)) return { kind: "failed", code: "engine.unreachable" };
+    return Object.keys(error.values).length > 0 ? { kind: "failed", code: error.code, values: error.values } : { kind: "failed", code: error.code };
   }
 }
 
@@ -44,7 +45,7 @@ export const deleteCategory = (id: string): Promise<Saved> =>
 export const deleteTag = (name: string): Promise<Saved> =>
   mutate(() => api.DELETE("/tags/{name}", { params: { path: { name } }, fetch: viaGlobal }));
 
-function useRemoteList<T>(read: () => Promise<T[]>): RemoteList<T> {
+export function useEngineList<T>(read: () => Promise<T[]>): EngineList<T> {
   const open = useConnection().state === "open";
   const [epoch, setEpoch] = useState(0);
   const [current, setCurrent] = useState<{ status: ListStatus; items: T[] }>({ status: "loading", items: [] });
@@ -61,11 +62,11 @@ function useRemoteList<T>(read: () => Promise<T[]>): RemoteList<T> {
 }
 
 export function useCategoryBoard(): CategoryBoard {
-  const list = useRemoteList(readCategories);
+  const list = useEngineList(readCategories);
   return { status: list.status, categories: list.items, reload: list.reload };
 }
 
 export function useTagBoard(): TagBoard {
-  const list = useRemoteList(readTags);
+  const list = useEngineList(readTags);
   return { status: list.status, tags: list.items, reload: list.reload };
 }
