@@ -4170,6 +4170,18 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          description: disk.failed, disk.denied, disk.folder_missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '507':
+          description: disk.full
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
       description: '`activity` is added in a later ticket.'
       requestBody:
         required: true
@@ -4235,6 +4247,12 @@ paths:
             schema:
               oneOf:
               - $ref: '#/components/schemas/ListFile'
+          text/csv:
+            schema:
+              type: string
+          text/plain:
+            schema:
+              type: string
   /imports/{id}/applications:
     post:
       operationId: postImportsByIdApplications
