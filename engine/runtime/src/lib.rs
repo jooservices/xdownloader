@@ -41,7 +41,7 @@ use xd_core::module::{Context, Module, Registry};
 use xd_core::supervisor::Supervisor;
 use xd_feature_library::Categories;
 use xd_platform_files::DiskFiles;
-use xd_platform_os::Os;
+use xd_platform_os::{Clipboard, Os};
 use xd_store_kit::StoreError;
 
 pub use home::{Env, Host, download_dir, home_dir, show};
@@ -395,9 +395,24 @@ pub struct Computer {
 /// Why it could not start; see [`StartError`].
 pub async fn serve(
     options: Options,
+    stop: Stop,
+    all: Vec<Arc<dyn Module>>,
+    computer: Computer,
+) -> Result<(), StartError> {
+    let clipboard: Arc<dyn Clipboard> = Arc::from(xd_platform_os::clipboard::system());
+    serve_with_clipboard(options, stop, all, computer, clipboard).await
+}
+
+/// [`serve`] with a caller-provided clipboard adapter (used by tests to inject a fake clipboard).
+///
+/// # Errors
+/// Why it could not start; see [`StartError`].
+pub async fn serve_with_clipboard(
+    options: Options,
     mut stop: Stop,
     mut all: Vec<Arc<dyn Module>>,
     computer: Computer,
+    clipboard: Arc<dyn Clipboard>,
 ) -> Result<(), StartError> {
     let Computer { os, folder } = computer;
     if let Some(dir) = options.web_dir.as_ref().filter(|dir| !http::complete(dir)) {
@@ -511,6 +526,12 @@ pub async fn serve(
         stop.clone(),
         challenges,
     ));
+    let clipboard = tokio::spawn(xd_feature_capture::app::clipboard::watch(
+        pool.clone(),
+        clipboard,
+        events.clone(),
+        stop.clone(),
+    ));
     let starts = tokio::spawn(turns.run(stop.clone()));
     let (live, feed) = live_feed(&pool, &stop, hub);
     let state = ApiState {
@@ -546,7 +567,7 @@ pub async fn serve(
     });
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
-    let _ = tokio::join!(copies, feed, starts, fallbacks, after);
+    let _ = tokio::join!(copies, feed, starts, fallbacks, clipboard, after);
     stop_modules(&registry, &ids).await;
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);

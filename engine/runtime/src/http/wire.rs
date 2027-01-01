@@ -283,7 +283,12 @@ pub struct ProbeIn {
 #[derive(Clone, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewDownload {
-    pub url: String,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub url: Option<String>,
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub curl: Option<String>,
     #[schema(value_type = String)]
     pub method: Option<String>,
     #[schema(value_type = Vec<Header>)]

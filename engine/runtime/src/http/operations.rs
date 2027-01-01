@@ -705,10 +705,23 @@ impl OperationBody {
 async fn built(links: Vec<NewDownload>, api: &ApiState, app: &App) -> Result<Vec<New>, Problem> {
     let mut all = Vec::new();
     for link in links {
-        let urls = super::batch::expand_urls(&link.url)?;
-        let group = super::batch::shared_group(&api.pool, &link.group, &urls, &link.url).await?;
-        for url in urls {
-            all.push(prepared(&link, &url, group.as_deref(), app).await?);
+        match (link.url.as_deref(), link.curl.as_deref()) {
+            (Some(raw_url), None) => {
+                let urls = super::batch::expand_urls(raw_url)?;
+                let group =
+                    super::batch::shared_group(&api.pool, &link.group, &urls, raw_url).await?;
+                for url in urls {
+                    all.push(prepared(&link, &url, group.as_deref(), app).await?);
+                }
+            }
+            (None, Some(command)) => {
+                let parsed = xd_feature_capture::domain::curl::parse(command)
+                    .map_err(super::problem::curl_error)?;
+                let new = link.build_from_curl(parsed).map_err(|_| invalid("links"))?;
+                app.allow(&new.target).await.map_err(|_| invalid("links"))?;
+                all.push(new);
+            }
+            _ => return Err(invalid("links")),
         }
     }
     Ok(all)
@@ -721,7 +734,7 @@ async fn prepared(
     app: &App,
 ) -> Result<New, Problem> {
     let mut one = link.clone();
-    one.url = url.to_owned();
+    one.url = Some(url.to_owned());
     app.adopt_resolution(&mut one);
     if let Some(group) = group {
         one.group = Some(group.to_owned());

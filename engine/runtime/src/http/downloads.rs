@@ -15,7 +15,7 @@ use xd_feature_library::{presence_of, result_of, save_text, text_of};
 
 use super::convert::{check_names, download};
 use super::filter::{ListQuery, core_limit};
-use super::problem::{control, invalid, missing, not_allowed};
+use super::problem::{control, curl_error, invalid, missing, not_allowed};
 use super::support::{keyed, parse};
 use super::wire::{Download, DownloadChange, DownloadPage, NewDownload, ProblemBody, Root};
 use super::{App, DEFAULT_ROOT, PREFIX};
@@ -120,9 +120,20 @@ async fn create(api: &ApiState, app: &App, body: &[u8]) -> Result<Response, Prob
 }
 
 async fn added(api: &ApiState, app: &App, new: &NewDownload) -> Result<String, Problem> {
-    let urls = super::batch::expand_urls(&new.url)?;
-    let group = super::batch::shared_group(&api.pool, &new.group, &urls, &new.url).await?;
-    let prepared = drafts(app, new, &urls, group.as_deref()).await?;
+    let prepared = match (new.url.as_deref(), new.curl.as_deref()) {
+        (Some(raw_url), None) => {
+            let urls = super::batch::expand_urls(raw_url)?;
+            let group = super::batch::shared_group(&api.pool, &new.group, &urls, raw_url).await?;
+            drafts(app, new, &urls, group.as_deref()).await?
+        }
+        (None, Some(command)) => {
+            let parsed = xd_feature_capture::domain::curl::parse(command).map_err(curl_error)?;
+            let made = new.clone().build_from_curl(parsed)?;
+            app.allow(&made.target).await?;
+            vec![made]
+        }
+        _ => return Err(invalid()),
+    };
     let mut first = None;
     for item in prepared {
         let id = api.downloads.add(item).await.map_err(control)?;
@@ -151,7 +162,7 @@ async fn one_download(
     group: Option<&str>,
 ) -> Result<New, Problem> {
     let mut copy = new.clone();
-    copy.url = url.to_owned();
+    copy.url = Some(url.to_owned());
     if let Some(group) = group {
         copy.group = Some(group.to_owned());
     }
@@ -171,7 +182,7 @@ async fn one_download(
     responses(
         (status = 201, description = "Created", body = Download),
         (status = 403, description = "gate.denied", body = ProblemBody),
-        (status = 422, description = "link.invalid, folder.not_allowed, batch.too_many, batch.line", body = ProblemBody),
+        (status = 422, description = "link.invalid, folder.not_allowed, batch.too_many, batch.line, curl.invalid, curl.file_refused, curl.needs_consent", body = ProblemBody),
     ),
 )]
 pub(super) async fn add(

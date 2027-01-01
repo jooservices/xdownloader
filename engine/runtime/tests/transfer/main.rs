@@ -3,6 +3,7 @@
 mod batch_rename;
 mod capture;
 mod categories;
+mod clipboard_curl;
 mod flow;
 mod insight;
 mod page_headers;
