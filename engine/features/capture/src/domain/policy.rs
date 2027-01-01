@@ -192,7 +192,9 @@ pub struct CapturePolicy {
     pub take_inline: bool,
     /// Whether clipboard watching is enabled.
     pub clipboard: bool,
-    /// Whether signed site rules update automatically.
+    /// Whether the engine fetches a newer signed rule file once a day. Off: nothing is fetched and the
+    /// rules that are already in use stay in use. A file that is refused is only logged, with the code
+    /// `rules.signature`, `rules.invalid`, `rules.revoked`, `rules.expired`, `rules.old` or `rules.unavailable`.
     pub update_rules: bool,
     /// Per-site overrides.
     pub site_rules: Vec<CaptureRule>,
@@ -439,9 +441,16 @@ fn seen_host(seen: &Seen) -> String {
     }
 }
 
-fn check_effective(policy: &Policy, host: &str, seen: &Seen) -> Decision {
+fn check_effective(policy: &Policy, signed: &[CaptureRule], host: &str, seen: &Seen) -> Decision {
     let rule = (!host.is_empty())
-        .then(|| policy.site_rules.iter().find(|r| on_site(host, &r.site)))
+        .then(|| {
+            let mine = |rule: &&CaptureRule| on_site(host, &rule.site);
+            policy
+                .site_rules
+                .iter()
+                .find(mine)
+                .or_else(|| signed.iter().find(mine))
+        })
         .flatten();
     let take_inline = rule.map_or(policy.take_inline, |r| r.take_inline);
     if seen.inline && !take_inline {
@@ -470,6 +479,16 @@ fn check_effective(policy: &Policy, host: &str, seen: &Seen) -> Decision {
 /// `small`. A download without a known size passes the `small` check.
 #[must_use]
 pub fn decide(policy: &Policy, seen: &Seen) -> Decision {
+    decide_with(policy, &[], seen)
+}
+
+/// [`decide`] with the verified rules of the signed rule file as a third input.
+///
+/// For the site of the link the first match wins: the rules of the user in
+/// `policy.site_rules`, then `signed`, then the global values of the policy. `update_rules` only
+/// stops the fetching of a new file; the signed rules that are in use are always read.
+#[must_use]
+pub fn decide_with(policy: &Policy, signed: &[CaptureRule], seen: &Seen) -> Decision {
     if !policy.enabled {
         return Decision::Leave {
             reason: Reason::Off,
@@ -496,7 +515,7 @@ pub fn decide(policy: &Policy, seen: &Seen) -> Decision {
             reason: Reason::Site,
         };
     }
-    check_effective(policy, &host, seen)
+    check_effective(policy, signed, &host, seen)
 }
 
 /// True when `raw` is a non-empty site pattern without whitespace or control characters.

@@ -15,9 +15,11 @@ use xd_store_kit::{Pool, append};
 
 pub use xd_platform_os::clipboard::Clipboard;
 
+use crate::app::rules::RuleBook;
 use crate::domain::link::well_formed;
 use crate::domain::policy::{
-    CapturePolicy, Decision, POLICY_CHANGED_EVENT, Policy, decide, seen_from_capture,
+    CapturePolicy, CaptureRule, Decision, POLICY_CHANGED_EVENT, Policy, decide_with,
+    seen_from_capture,
 };
 use crate::store;
 
@@ -47,6 +49,17 @@ fn has_extension(name: &str) -> bool {
 /// returning the trimmed link when it differs from `last` and passes [`decide`].
 #[must_use]
 pub fn offer(text: &str, last: &str, policy: &Policy) -> Option<String> {
+    offer_with(text, last, policy, &[])
+}
+
+/// [`offer`] under the signed site rules `signed` as well.
+#[must_use]
+pub fn offer_with(
+    text: &str,
+    last: &str,
+    policy: &Policy,
+    signed: &[CaptureRule],
+) -> Option<String> {
     if !policy.clipboard {
         return None;
     }
@@ -58,7 +71,7 @@ pub fn offer(text: &str, last: &str, policy: &Policy) -> Option<String> {
     if !has_extension(&seen.name) {
         return None;
     }
-    (decide(policy, &seen) == Decision::Take).then(|| link.to_owned())
+    (decide_with(policy, signed, &seen) == Decision::Take).then(|| link.to_owned())
 }
 
 /// Builds the `capture.clipboard` module event carrying `link`.
@@ -102,6 +115,7 @@ async fn poll_once(
     clipboard: &dyn Clipboard,
     events: &Events,
     policy: &Policy,
+    book: &RuleBook,
     last: &mut String,
 ) {
     if !policy.clipboard {
@@ -110,7 +124,7 @@ async fn poll_once(
     let Some(text) = clipboard.text().await else {
         return;
     };
-    let offered = offer(&text, last, policy);
+    let offered = offer_with(&text, last, policy, &book.rules());
     drop(text);
     if let Some(link) = offered {
         let event = clipboard_event(&link);
@@ -139,7 +153,18 @@ pub fn watch(
     pool: Pool,
     clipboard: Arc<dyn Clipboard>,
     events: Events,
+    stop: Stop,
+) -> impl Future<Output = ()> + Send {
+    watch_with(pool, clipboard, events, stop, Arc::new(RuleBook::empty()))
+}
+
+/// [`watch`] that reads the signed site rules of `book` at every decision.
+pub fn watch_with(
+    pool: Pool,
+    clipboard: Arc<dyn Clipboard>,
+    events: Events,
     mut stop: Stop,
+    book: Arc<RuleBook>,
 ) -> impl Future<Output = ()> + Send {
     let mut rx = events.0.subscribe();
     async move {
@@ -152,7 +177,7 @@ pub fn watch(
                 () = stop.wait() => return,
                 received = rx.recv() => apply_event(&pool, received, &mut policy).await,
                 _ = ticker.tick() => {
-                    poll_once(&pool, clipboard.as_ref(), &events, &policy, &mut last).await;
+                    poll_once(&pool, clipboard.as_ref(), &events, &policy, &book, &mut last).await;
                 }
             }
         }

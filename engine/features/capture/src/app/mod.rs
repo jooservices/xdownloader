@@ -7,3 +7,4 @@ pub mod clipboard;
 pub mod fallback;
 pub mod policy;
 pub mod resolve;
+pub mod rules;

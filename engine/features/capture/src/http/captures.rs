@@ -13,9 +13,10 @@ use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes};
 use crate::app::captures::{Dropped, Offer, drop_capture, look, offer};
 use crate::app::challenge::{Challenges, Never};
 use crate::app::policy::{MissedStore, current as current_policy};
+use crate::app::rules::RuleBook;
 use crate::domain::capture::Capture;
 use crate::domain::input::{CaptureInput, key_of};
-use crate::domain::policy::{Decision, decide};
+use crate::domain::policy::{Decision, decide_with};
 
 fn missing() -> Problem {
     Problem::new(StatusCode::NOT_FOUND, "capture.missing")
@@ -27,6 +28,13 @@ fn invalid(field: &str) -> Problem {
 
 /// Clock returning milliseconds since 1970 UTC.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// What the decision of `POST /captures` reads and writes besides the policy.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    missed: Arc<MissedStore>,
+    book: Arc<RuleBook>,
+}
 
 /// How the routes find out that a server wants a human check.
 pub type Looking = Arc<dyn Challenges>;
@@ -76,18 +84,19 @@ pub(crate) async fn post(
     State(api): State<ApiState>,
     Extension(clock): Extension<Clock>,
     Extension(challenges): Extension<Looking>,
-    Extension(missed): Extension<Arc<MissedStore>>,
+    Extension(shared): Extension<Shared>,
     actor: Actor,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Capture>), Problem> {
     let input: CaptureInput = serde_json::from_slice(&body).map_err(|_| invalid("body"))?;
+    let Shared { missed, book } = shared;
     let check = input.policy_seen();
     let new = input.into_new(&actor.user).map_err(invalid)?;
     let at = clock();
     if let Some((seen, page)) = check {
         let policy = current_policy(&api.pool).await?.into_policy();
-        if let Decision::Leave { reason } = decide(&policy, &seen) {
+        if let Decision::Leave { reason } = decide_with(&policy, &book.rules(), &seen) {
             missed.record_refused(&seen.link, &page, &seen.name, &seen.site, reason, at);
             return Err(Offer::Refused(reason.name().to_owned()).into());
         }
@@ -178,12 +187,22 @@ pub fn routes_looking(clock: Clock, challenges: Looking) -> Guarded {
 
 /// The routes using `clock`, `challenges`, and a shared [`MissedStore`] for policy refusals.
 pub fn routes_full(clock: Clock, challenges: Looking, missed: Arc<MissedStore>) -> Guarded {
+    routes_ruled(clock, challenges, missed, Arc::new(RuleBook::empty()))
+}
+
+/// [`routes_full`] with the [`RuleBook`] of signed site rules that every decision reads.
+pub fn routes_ruled(
+    clock: Clock,
+    challenges: Looking,
+    missed: Arc<MissedStore>,
+    book: Arc<RuleBook>,
+) -> Guarded {
     let router = OpenApiRouter::new()
         .routes(routes!(post))
         .routes(routes!(get, delete))
         .layer(Extension(clock))
         .layer(Extension(challenges))
-        .layer(Extension(missed));
+        .layer(Extension(Shared { missed, book }));
     Guarded {
         routes: Routes {
             module: "capture",

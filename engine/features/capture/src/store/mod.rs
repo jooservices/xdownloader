@@ -1,5 +1,5 @@
 //! The tables `capture_item` and `capture_fallback`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -15,11 +15,12 @@ use crate::domain::capture::{Capture, State};
 use crate::domain::challenge::HUMAN_CHECK;
 use crate::domain::fallback::{Try, full_request};
 use crate::domain::policy::{CapturePolicy, Policy, policy_changed_event};
+use crate::domain::rules::Stored;
 
 /// The name of the module and the prefix of its tables.
 pub const MODULE: &str = "capture";
 
-pub(crate) const MIGRATIONS: [Migration; 3] = [
+pub(crate) const MIGRATIONS: [Migration; 4] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -44,6 +45,16 @@ pub(crate) const MIGRATIONS: [Migration; 3] = [
               id INTEGER PRIMARY KEY CHECK (id = 1), \
               policy_json TEXT NOT NULL, \
               revision INTEGER NOT NULL)",
+    },
+    Migration {
+        module: MODULE,
+        version: 4,
+        sql: "CREATE TABLE capture_rules(\
+              id INTEGER PRIMARY KEY CHECK (id = 1), \
+              sequence INTEGER NOT NULL, \
+              body BLOB NOT NULL, \
+              signature TEXT NOT NULL); \
+              CREATE TABLE capture_rules_revoked(key_id TEXT PRIMARY KEY)",
     },
 ];
 
@@ -612,6 +623,74 @@ pub(crate) async fn save_policy(
         let event = policy_changed_event(&shown);
         append(tx, &event)?;
         Ok(PolicyWrite::Saved(shown, event))
+    })
+    .await
+}
+
+/// The last good rule file and the keys that are revoked.
+pub(crate) struct RuleRow {
+    pub(crate) stored: Stored,
+    pub(crate) signature: String,
+}
+
+fn read_rules(conn: &rusqlite::Connection) -> Result<RuleRow, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT sequence, body, signature FROM capture_rules WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let mut statement = conn.prepare("SELECT key_id FROM capture_rules_revoked")?;
+    let revoked = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let (sequence, body, signature) = match row {
+        Some((sequence, body, signature)) => (u64::try_from(sequence).ok(), body, signature),
+        None => (None, Vec::new(), String::new()),
+    };
+    Ok(RuleRow {
+        stored: Stored {
+            sequence,
+            body,
+            revoked,
+        },
+        signature,
+    })
+}
+
+/// What the tables `capture_rules` and `capture_rules_revoked` hold.
+pub(crate) async fn load_rules(pool: &Pool) -> Result<RuleRow, StoreError> {
+    pool.read(read_rules).await
+}
+
+/// The file in use, in one transaction: its bytes, its signature, its sequence and the new revoked ids.
+pub(crate) async fn save_rules(
+    pool: &Pool,
+    sequence: u64,
+    body: Vec<u8>,
+    signature: String,
+    revoked: Vec<String>,
+) -> Result<(), StoreError> {
+    let sequence = i64::try_from(sequence).map_err(|e| StoreError::Damaged(e.to_string()))?;
+    pool.write(move |tx| {
+        tx.execute(
+            "INSERT OR REPLACE INTO capture_rules(id, sequence, body, signature) VALUES (1, ?1, ?2, ?3)",
+            params![sequence, body, signature],
+        )?;
+        for id in revoked {
+            tx.execute(
+                "INSERT OR IGNORE INTO capture_rules_revoked(key_id) VALUES (?1)",
+                params![id],
+            )?;
+        }
+        Ok(())
     })
     .await
 }

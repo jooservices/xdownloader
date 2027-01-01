@@ -9,3 +9,4 @@ pub mod link;
 pub mod links;
 pub mod policy;
 pub mod relink;
+pub mod rules;
