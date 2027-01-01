@@ -17,18 +17,6 @@
 .browse-delete { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .browse-delete p { margin: 0; color: var(--ink-2); font-size: 13.5px; }
 .browse-delete-button { color: var(--bad); }
-/* kit.css lacks the media line before its phone-card rules for .rows, so they apply at every width: a table is restored here above the phone width. */
-@media (min-width: 761px) {
-  .browse-rows .rows { display: table; }
-  .browse-rows .rows thead { display: table-header-group; position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
-  .browse-rows .rows tbody { display: table-row-group; }
-  .browse-rows .rows tr { display: table-row; padding: 0; }
-  .browse-rows .rows td, .browse-rows .rows td:first-child { display: table-cell; padding: 9px 12px; border-bottom: 1px solid var(--line); font-weight: 400; }
-  .browse-rows .rows td:first-child { padding-left: 18px; }
-  .browse-rows .rows tr:last-child td { border-bottom: 0; }
-  .browse-rows .rows td:not(:first-child)::before { content: none; }
-  .browse-rows .rows td:empty { display: table-cell; }
-}
 @media (max-width: 760px) {
   .browse-by { grid-template-columns: minmax(0, 1fr); }
   .browse-rows .rows td:nth-child(n) { text-align: right; }
