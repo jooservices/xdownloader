@@ -1,0 +1,9 @@
+{
+  "name": "xd-trial-jsdom",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "jsdom": "31.3.0"
+  }
+}
