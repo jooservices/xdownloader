@@ -18,8 +18,8 @@ function manifest(browser) {
     permissions: ["downloads", "nativeMessaging", "storage", "contextMenus", "scripting", "activeTab"],
     optional_permissions:
       browser === "firefox"
-        ? ["cookies", "webRequest", "webRequestBlocking", "proxy", "clipboardRead"]
-        : ["cookies", "webRequest", "proxy", "clipboardRead"],
+        ? ["cookies", "webRequest", "webRequestBlocking", "proxy", "clipboardRead", "tabs"]
+        : ["cookies", "webRequest", "proxy", "clipboardRead", "tabs"],
     optional_host_permissions: ["<all_urls>"],
     content_scripts: [
       {

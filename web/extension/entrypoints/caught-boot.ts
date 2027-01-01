@@ -1,5 +1,6 @@
 import { languageOf, schemeOf } from "../capture/notice.ts";
 import { RESCAN_COMMAND } from "../capture/rescan.ts";
+import { answerMenuMessage } from "../capture/menus.ts";
 import { askEngineOrigin, relayRescan, relayVerify } from "../capture/relay.ts";
 import { startCaught, type NoticeEnv } from "./caught.content.tsx";
 
@@ -40,6 +41,11 @@ function rescanRelay(): void {
     },
   });
 }
+
+// The background asks for the links of the selection and the HTML of the page, and shows notices.
+chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+  answerMenuMessage(message, document, respond);
+});
 
 relay();
 rescanRelay();
