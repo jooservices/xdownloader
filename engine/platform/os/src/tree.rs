@@ -14,19 +14,15 @@ pub struct Process {
     pub command: String,
 }
 
-fn snapshot() -> io::Result<sysinfo::System> {
+/// The processes of the computer and what `kind` asks of each. The threads that Linux lists next to
+/// them are never read: the list is taken often (every 250 ms by the memory watchdog) and must stay cheap.
+fn snapshot(kind: ProcessRefreshKind) -> io::Result<sysinfo::System> {
     let mut system = sysinfo::System::new().map_err(io::Error::other)?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_memory()
-            .with_cmd(UpdateKind::Always),
-    );
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.without_tasks());
     Ok(system)
 }
 
-/// The processes of the list, without the threads that Linux lists next to them.
+/// The processes of the list, without any thread that the system lists next to them.
 fn real(system: &sysinfo::System) -> impl Iterator<Item = (&Pid, &sysinfo::Process)> {
     system
         .processes()
@@ -85,7 +81,7 @@ fn physical_bytes(_pid: Pid, fallback: u64) -> u64 {
 /// The sum of the resident sizes is not used: pages that processes share would count once for each.
 #[must_use]
 pub fn tree_memory_mib(pid: u32) -> Option<u64> {
-    let system = snapshot().ok()?;
+    let system = snapshot(ProcessRefreshKind::nothing().with_memory()).ok()?;
     let tree = members(&system, pid);
     if tree.is_empty() {
         return None;
@@ -103,7 +99,7 @@ pub fn tree_memory_mib(pid: u32) -> Option<u64> {
 /// Every process of the computer that this user may see, with its command line.
 #[must_use]
 pub fn processes() -> Vec<Process> {
-    let Ok(system) = snapshot() else {
+    let Ok(system) = snapshot(ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always)) else {
         return Vec::new();
     };
     real(&system)
@@ -127,7 +123,7 @@ pub fn processes() -> Vec<Process> {
 /// # Errors
 /// The system refused to end a process, or `taskkill` could not run.
 pub fn kill_tree(pid: u32) -> io::Result<()> {
-    let system = snapshot()?;
+    let system = snapshot(ProcessRefreshKind::nothing())?;
     let tree: Vec<u32> = members(&system, pid)
         .iter()
         .map(|member| member.as_u32())

@@ -6,7 +6,7 @@ use std::env;
 use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 use std::thread::sleep;
 use std::time::Duration;
@@ -38,7 +38,7 @@ fn main() {
 
 /// Writes the file with the port like a browser, accepts the socket of the DevTools and then ends
 /// (`crash`) or never answers (`hang`), with two children that sleep.
-fn serve(arguments: &[String], home: &PathBuf, hang: bool) {
+fn serve(arguments: &[String], home: &Path, hang: bool) {
     let profile = arguments
         .iter()
         .find_map(|argument| argument.strip_prefix("--user-data-dir="))

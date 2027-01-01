@@ -2,3 +2,13 @@
 # No time limit of any kind: owner rule 2026-12-25, nothing in CI or CD ends a test or a job by the clock.
 [profile.default]
 fail-fast = false
+
+# A real browser (XDWL-366) is a heavy program, and some tests check the time it takes to stop a
+# page (3 to 6 seconds, 20 to 25 seconds). They run one at a time so that the other browsers and
+# the other tests do not make those times longer. This is no time limit: nothing is ended by the clock.
+[test-groups.browser]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = '(package(xd-feature-grabber) & binary(scan)) | (package(xd-runtime) & test(/javascript|grabber::/))'
+test-group = 'browser'

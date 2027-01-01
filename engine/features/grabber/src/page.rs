@@ -396,7 +396,7 @@ fn write_element(node: &Value, out: &mut String) {
     let attributes: Vec<&str> = children(node, "attributes")
         .filter_map(Value::as_str)
         .collect();
-    for pair in attributes.chunks_exact(2) {
+    for pair in attributes.as_chunks::<2>().0 {
         let _ = write!(out, " {}=\"", pair[0]);
         escape(pair[1], true, out);
         out.push('"');

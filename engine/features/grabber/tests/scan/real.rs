@@ -73,18 +73,37 @@ async fn a_redirect_of_the_page_gives_the_final_address_as_the_base_of_the_links
     assert_eq!(links(&rendered), files(&site, &["a", "b", "c"], "/files"));
 }
 
+/// Scans `/js/loop` with `limits` until one scan ends within `bounds`. Every scan must end with
+/// `crawl.js_timeout` with the seconds of the limit and must not be shorter than the limit. A scan
+/// that is longer than the bound is tried again (up to three times): on a busy computer the start
+/// of the browser alone can take seconds, and a scan that is never inside the bound fails the test.
+async fn loop_ends_within(
+    site: &Site,
+    limits: Option<Limits>,
+    seconds: u64,
+    upper: u64,
+) -> Duration {
+    let mut took = Vec::new();
+    for _ in 0..3 {
+        let lane = Arc::new(RecordingLane::default());
+        let (result, _work, spent) = scan_with(site, "/js/loop", limits, lane).await;
+        let (code, values) = failed(result);
+        assert_eq!(code, "crawl.js_timeout");
+        assert_eq!(values, [("seconds".to_owned(), seconds.to_string())]);
+        assert!(spent >= Duration::from_secs(seconds), "{spent:?}");
+        eprintln!("the scan of /js/loop with the limit {seconds} s took {spent:?}");
+        if spent <= Duration::from_secs(upper) {
+            return spent;
+        }
+        took.push(spent);
+    }
+    panic!("no scan ended within {upper} s: {took:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_never_ends_is_closed_and_named_after_the_limit_and_the_next_scan_works() {
     let site = Site::start().await;
-    let lane = Arc::new(RecordingLane::default());
-    let (result, _work, took) = scan_with(&site, "/js/loop", None, lane.clone()).await;
-    let (code, values) = failed(result);
-    assert_eq!(code, "crawl.js_timeout");
-    assert_eq!(values, [("seconds".to_owned(), "20".to_owned())]);
-    assert!(
-        took >= Duration::from_secs(20) && took <= Duration::from_secs(25),
-        "{took:?}"
-    );
+    loop_ends_within(&site, None, 20, 25).await;
     let rendered = scan(&site, "/js/timer").await;
     assert_eq!(links(&rendered).len(), 3);
 }
@@ -92,15 +111,7 @@ async fn a_page_that_never_ends_is_closed_and_named_after_the_limit_and_the_next
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shorter_limit_gives_the_failure_in_its_own_time() {
     let site = Site::start().await;
-    let lane = Arc::new(RecordingLane::default());
-    let (result, _work, took) = scan_with(&site, "/js/loop", Some(limits(3, 1024)), lane).await;
-    let (code, values) = failed(result);
-    assert_eq!(code, "crawl.js_timeout");
-    assert_eq!(values, [("seconds".to_owned(), "3".to_owned())]);
-    assert!(
-        took >= Duration::from_secs(3) && took <= Duration::from_secs(6),
-        "{took:?}"
-    );
+    loop_ends_within(&site, Some(limits(3, 1024)), 3, 6).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

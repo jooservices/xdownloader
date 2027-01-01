@@ -13,7 +13,7 @@ mod page;
 mod proxy;
 mod watchdog;
 
-use crate::cdp::Cdp;
+use crate::cdp::{Cdp, Event};
 use crate::launch::{Browser, Profile};
 use crate::proxy::{Origin, Proxy};
 use crate::watchdog::Verdict;
@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep_until, timeout};
 use url::Url;
 use xd_core::control::Failure;
@@ -201,16 +202,8 @@ impl Scanner {
         proxy: &Proxy,
         link: &Url,
     ) -> Result<page::Read, SourceError> {
-        let (cdp, mut events) = timeout(START, Cdp::connect(browser.socket()))
-            .await
-            .map_err(|_| crashed())?
-            .map_err(|_| crashed())?;
-        let tab = timeout(START, page::prepare(&cdp))
-            .await
-            .map_err(|_| crashed())?
-            .map_err(|_| crashed())?;
+        let (cdp, mut events, tab) = open_page(browser.socket()).await?;
         let limits = self.limits;
-        let deadline = Instant::now() + limits.page;
         let pid = browser.pid();
         let over = async {
             match watchdog::watch(Arc::clone(&self.processes), pid, limits.memory_mib).await {
@@ -224,7 +217,7 @@ impl Scanner {
             biased;
             () = over => Err(failure("crawl.js_memory_limit").with_value("limit_mib", limits.memory_mib)),
             read = reading => read,
-            () = sleep_until(deadline) => Err(failure("crawl.js_timeout").with_value("seconds", limits.page.as_secs())),
+            () = sleep_until(Instant::now() + limits.page) => Err(failure("crawl.js_timeout").with_value("seconds", limits.page.as_secs())),
             () = browser.exited() => Err(crashed()),
         };
         if outcome.is_ok() {
@@ -237,6 +230,21 @@ impl Scanner {
         }
         outcome
     }
+}
+
+/// Connects to the socket of the browser and makes the page, within the time to start.
+async fn open_page(
+    socket: &str,
+) -> Result<(Cdp, UnboundedReceiver<Event>, page::Tab), SourceError> {
+    let (cdp, events) = timeout(START, Cdp::connect(socket))
+        .await
+        .map_err(|_| crashed())?
+        .map_err(|_| crashed())?;
+    let tab = timeout(START, page::prepare(&cdp))
+        .await
+        .map_err(|_| crashed())?
+        .map_err(|_| crashed())?;
+    Ok((cdp, events, tab))
 }
 
 /// A coded failure that carries a value, as the catalogue words it.

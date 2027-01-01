@@ -225,20 +225,23 @@ mod tests {
     }
 
     #[test]
-    fn answers_and_events_are_sorted_and_bad_messages_end_the_connection() {
+    fn an_answer_goes_to_the_call_that_waits_for_it_and_an_unknown_one_is_dropped() {
         let pending = Pending::default();
-        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (events_tx, _events) = mpsc::unbounded_channel();
         let (tx, mut waiting) = oneshot::channel();
         pending.lock().unwrap().insert(7, tx);
         assert!(sort(r#"{"id":7,"result":{"a":1}}"#, &pending, &events_tx));
         assert_eq!(waiting.try_recv().unwrap().unwrap(), json!({"a": 1}));
         assert!(sort(r#"{"id":8,"result":{}}"#, &pending, &events_tx));
         assert!(sort(r#"{"nothing":1}"#, &pending, &events_tx));
-        assert!(sort(
-            r#"{"method":"Page.loadEventFired","params":{"t":1},"sessionId":"s"}"#,
-            &pending,
-            &events_tx
-        ));
+    }
+
+    #[test]
+    fn an_event_goes_to_the_listener_and_bad_messages_end_the_connection() {
+        let pending = Pending::default();
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let with_session = r#"{"method":"Page.loadEventFired","params":{"t":1},"sessionId":"s"}"#;
+        assert!(sort(with_session, &pending, &events_tx));
         let event = events.try_recv().unwrap();
         assert_eq!(
             (event.method.as_str(), event.session.as_deref()),
