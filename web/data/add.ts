@@ -13,7 +13,9 @@ export type Probing =
   | { state: "ready"; probe: Probe }
   | { state: "failed"; code: string };
 export type Opened = { kind: "opened" } | { kind: "failed"; code: string };
-export type Added = { kind: "added"; download: Download } | { kind: "failed"; code: string };
+export type Added =
+  | { kind: "added"; download: Download }
+  | { kind: "failed"; code: string; values?: Record<string, string> };
 
 export const WAIT_MS = 400;
 export const UNREACHABLE = "engine.unreachable";
@@ -22,6 +24,15 @@ const viaGlobal = (request: Request) => globalThis.fetch(request);
 
 function codeOf(error: unknown): string {
   return error instanceof ProblemError ? error.code : UNREACHABLE;
+}
+
+function failedOf(error: unknown): Extract<Added, { kind: "failed" }> {
+  if (error instanceof ProblemError) {
+    return Object.keys(error.values).length > 0
+      ? { kind: "failed", code: error.code, values: error.values }
+      : { kind: "failed", code: error.code };
+  }
+  return { kind: "failed", code: UNREACHABLE };
 }
 
 async function ask(url: string): Promise<Probing> {
@@ -72,7 +83,7 @@ export function useAdd(): (draft: NewDownload, key: string, tags?: string[]) => 
       }
       return { kind: "added", download: reply.data };
     } catch (error) {
-      return { kind: "failed", code: codeOf(error) };
+      return failedOf(error);
     }
   }, []);
 }
@@ -100,7 +111,7 @@ export function useOpenExisting(): (id: string) => Promise<Opened> {
       globalThis.open(URL.createObjectURL(reply.data as Blob), "_blank", "noopener");
       return { kind: "opened" };
     } catch (error) {
-      return { kind: "failed", code: codeOf(error) };
+      return failedOf(error);
     }
   }, []);
 }

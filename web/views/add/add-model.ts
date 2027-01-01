@@ -1,15 +1,42 @@
 import type { NewDownload, Probe, Queue, Resolution, Root } from "@xdownloader/data";
+import { describeError } from "@xdownloader/design/errors";
+import type { Key, Values } from "@xdownloader/design/i18n";
 import { mediaItems } from "./video-quality-model.ts";
 
 export type Kind = "video" | "audio" | "image" | "document" | "program" | "archive" | "other";
 export type Step = "none" | "pick" | "quality" | "torrent" | "duplicate";
 
 const LINK = /^(https?|s?ftp|magnet):/i;
+const CURL = /^curl(?:\.exe)?(?:\s|$)/i;
+const CURL_ERRORS = new Set(["curl.invalid", "curl.file_refused", "curl.needs_consent"]);
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 const LOCALES = { vi: "vi-VN", en: "en-US" } as const;
 
-// A cURL command is read by XDWL-298; until then only a plain link starts a check.
 export const isLink = (text: string): boolean => LINK.test(text.trim());
+export const isCurl = (text: string): boolean => CURL.test(text.trim());
+export const isAccepted = (text: string): boolean => isLink(text) || isCurl(text);
+
+export function addPath(path: string, link: string): string {
+  if (path === "") {
+    return "/downloads";
+  }
+  const text = link.trim();
+  return isCurl(text) ? `/downloads/add/${path}` : `/downloads/add/${path}?link=${encodeURIComponent(text)}`;
+}
+
+export type FailureText = { title: Key; text: Key; values: Values };
+
+export function curlFailure(code: string, values?: Record<string, string>): FailureText | undefined {
+  if (!CURL_ERRORS.has(code)) {
+    return undefined;
+  }
+  const found = describeError(code, values);
+  const option = code === "curl.invalid" ? values?.option : undefined;
+  if (option !== undefined && option !== "") {
+    return { title: found.entry.title, text: "add.curl_invalid_option", values: { option } };
+  }
+  return { title: found.entry.title, text: found.entry.text, values: found.values };
+}
 
 export type More = {
   name: string;
@@ -71,7 +98,7 @@ export function sizeText(bytes: number, language: keyof typeof LOCALES): string 
   return `${number} ${UNITS[unit]}`;
 }
 
-type Want = { link: string; probe: Probe; root: string; queue: string; more: More; later: boolean };
+type Want = { link: string; probe?: Probe | undefined; root: string; queue: string; more: More; later: boolean };
 
 function extrasOf(more: More): NewDownload["extras"] {
   if (more.lane === "" && more.checksum === "" && !more.inOrder) {
@@ -92,12 +119,23 @@ function extrasOf(more: More): NewDownload["extras"] {
   };
 }
 
+function sourceOf(text: string, probe: Probe | undefined): NewDownload {
+  const base: NewDownload = isCurl(text) ? { curl: text } : { url: text };
+  return probe === undefined ? base : { ...base, draft: probe.draft };
+}
+
+function targetOf(root: string, rawName: string, probe: Probe | undefined): NewDownload["target"] {
+  if (root === "") {
+    return undefined;
+  }
+  const name = rawName.trim();
+  return { root, folder: "", name: name === "" || name === probe?.name ? null : name };
+}
+
 export function toDraft(want: Want): NewDownload {
   const { more, probe } = want;
-  const name = more.name.trim();
   const draft: NewDownload = {
-    url: want.link.trim(),
-    draft: probe.draft,
+    ...sourceOf(want.link.trim(), probe),
     desired_state: want.later ? "paused" : "running",
     plan: {
       connections: more.connections > 0 ? more.connections : null,
@@ -106,8 +144,9 @@ export function toDraft(want: Want): NewDownload {
       priority: 0,
     },
   };
-  if (want.root !== "") {
-    draft.target = { root: want.root, folder: "", name: name === "" || name === probe.name ? null : name };
+  const target = targetOf(want.root, more.name, probe);
+  if (target !== undefined) {
+    draft.target = target;
   }
   const extras = extrasOf(more);
   return extras === undefined ? draft : { ...draft, extras };

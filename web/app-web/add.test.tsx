@@ -362,3 +362,109 @@ test("a failed resolution without a reason gets a general code", async () => {
   const { resolveLink } = await import("../views/add/quality-step.ts");
   expect(await resolveLink(LINK)).toEqual({ state: "failed", code: "resolution.failed" });
 });
+
+const SECRET = "top-secret-bearer-token";
+const CURL_CMD = `curl 'https://example.test/archive.zip' -H 'Authorization: Bearer ${SECRET}'`;
+
+test("AC1 a pasted cURL command is sent as curl without url and never shows or logs headers", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const user = userEvent.setup();
+    const router = await opened("/downloads/add");
+    await user.click(field());
+    await user.paste(CURL_CMD);
+    expect(screen.queryByText("Chưa phải link tải được")).toBeNull();
+    expect(engine.probes).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Tải ngay" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+    expect(engine.created).toHaveLength(1);
+    expect(engine.created[0]?.body).toMatchObject({
+      curl: CURL_CMD,
+      desired_state: "running",
+      target: { root: "r1", folder: "", name: null },
+      plan: { queue: "q1", connections: null, priority: 0 },
+    });
+    expect(engine.created[0]?.body).not.toHaveProperty("url");
+    expect(engine.created[0]?.body).not.toHaveProperty("draft");
+    expect(log).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(err).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+    warn.mockRestore();
+    err.mockRestore();
+  }
+});
+
+test("AC2 curl.needs_consent from the fake engine shows the refusal plainly and adds nothing", async () => {
+  const user = userEvent.setup();
+  const router = await opened("/downloads/add");
+  const insecure = `curl -k 'https://example.test/file.bin' -H 'Authorization: Bearer ${SECRET}'`;
+  engine.creating(() => replyProblem(422, "curl.needs_consent"));
+  await user.click(field());
+  await user.paste(insecure);
+  await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+  expect(await screen.findByText("Cần xác nhận bỏ qua chứng chỉ TLS")).toBeTruthy();
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("-k hoặc --insecure");
+  expect(alert.textContent).not.toContain(SECRET);
+  expect(router.state.location.pathname).toBe("/downloads/add");
+  expect(engine.created).toHaveLength(1);
+  expect(engine.created[0]?.body).toMatchObject({ curl: insecure });
+});
+
+test("curl.invalid shows the unsupported option name from the problem detail without leaking headers", async () => {
+  const user = userEvent.setup();
+  const router = await opened("/downloads/add");
+  const bad = `curl --ftp-ssl 'https://example.test/file.bin' -H 'Cookie: sid=${SECRET}'`;
+  engine.creating(() => replyProblem(422, "curl.invalid", { option: "--ftp-ssl" }));
+  await user.click(field());
+  await user.paste(bad);
+  await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+  expect(await screen.findByText("Lệnh cURL không hợp lệ")).toBeTruthy();
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("--ftp-ssl");
+  expect(alert.textContent).not.toContain(SECRET);
+  expect(router.state.location.pathname).toBe("/downloads/add");
+});
+
+test("curl.invalid without an option and curl.file_refused show their plain messages", async () => {
+  const user = userEvent.setup();
+  await opened("/downloads/add");
+  engine.creating(() => replyProblem(422, "curl.invalid"));
+  await user.click(field());
+  await user.paste("curl 'https://example.test/unclosed");
+  await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+  expect(await screen.findByText("Lệnh cURL không hợp lệ")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("không phải lệnh cURL được hỗ trợ");
+  engine.creating(() => replyProblem(422, "curl.file_refused"));
+  await user.click(screen.getByRole("button", { name: "Tải ngay" }));
+  expect(await screen.findByText("Từ chối tùy chọn đọc tệp của cURL")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("đọc tệp trên máy");
+});
+
+test("a pasted cURL for a media link sends curl without breaking the quality step or leaking into navigation", async () => {
+  const user = userEvent.setup();
+  const router = await opened("/downloads/add");
+  const mediaCurl = `curl.exe "https://media.example.test/watch/bunny" -H "Cookie: sid=${SECRET}"`;
+  await user.click(field());
+  await user.paste(mediaCurl);
+  await new Promise((done) => setTimeout(done, WAIT_MS + 50));
+  expect(engine.probes).toHaveLength(0);
+  expect(engine.resolves).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "Thêm hàng loạt" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads/add/many"));
+  expect(router.state.location.search).toBe("");
+  await router.navigate("/downloads/add");
+  await dialog();
+  await user.click(field());
+  await user.paste(mediaCurl);
+  await user.click(screen.getByRole("button", { name: "Để tải sau" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/downloads"));
+  expect(engine.created).toHaveLength(1);
+  expect(engine.created[0]?.body).toMatchObject({ curl: mediaCurl, desired_state: "paused" });
+  expect(engine.created[0]?.body).not.toHaveProperty("url");
+});

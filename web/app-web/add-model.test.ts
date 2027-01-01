@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { NO_MORE, isLink, kindOf, pickQueue, pickRoot, qualityStep, sizeText, stepOf, toDraft } from "../views/add/add-model.ts";
+import { NO_MORE, addPath, curlFailure, isAccepted, isCurl, isLink, kindOf, pickQueue, pickRoot, qualityStep, sizeText, stepOf, toDraft } from "../views/add/add-model.ts";
 import { probe } from "../data/testkit.ts";
 
 const make = (extra: Record<string, unknown> = {}) => probe(extra) as never;
@@ -91,4 +91,75 @@ test("qualityStep adds one quality as it is and asks for any other count", () =>
   expect(qualityStep(of([item("media", 720), item("media", 1080), item("media", 480)]))).toBe("ask");
   expect(qualityStep(of([item("file", 0)]))).toBe("ask");
   expect(qualityStep(of([]))).toBe("ask");
+});
+
+test("isCurl detects text starting with curl or curl.exe as a word, and isAccepted allows links or cURL", () => {
+  expect(
+    ["curl 'https://a.test/x'", "  CURL https://a.test/x", 'curl.exe "https://a.test/x"', "curl\nhttps://a.test/x", "curl"].map(isCurl),
+  ).toEqual([true, true, true, true, true]);
+  expect(["", "https://a.test/x", "https://curl.se/x", "curly https://a.test/x", "curl-foo https://a.test/x", "hello"].map(isCurl)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+  expect(["https://a.test/x", "curl 'https://a.test/x'", "curly"].map(isAccepted)).toEqual([true, true, false]);
+});
+
+test("addPath omits the query string for cURL commands so headers never enter the URL", () => {
+  expect(addPath("", "https://a.test/x")).toBe("/downloads");
+  expect(addPath("many", " https://a.test/x ")).toBe("/downloads/add/many?link=https%3A%2F%2Fa.test%2Fx");
+  expect(addPath("many", "curl 'https://a.test/x' -H 'Authorization: Bearer s'")).toBe("/downloads/add/many");
+});
+
+test("toDraft sends curl instead of url without a probe draft for pasted cURL commands", () => {
+  const command = "curl 'https://a.test/f' -H 'Cookie: sid=1'";
+  const draft = toDraft({ link: `  ${command}  `, root: "r1", queue: "q1", more: NO_MORE, later: false });
+  expect(draft).toEqual({
+    curl: command,
+    desired_state: "running",
+    plan: { connections: null, bytes_per_sec: null, queue: "q1", priority: 0 },
+    target: { root: "r1", folder: "", name: null },
+  });
+  expect(draft.url).toBeUndefined();
+  expect(draft.draft).toBeUndefined();
+  const named = toDraft({ link: command, root: "r1", queue: "", more: { ...NO_MORE, name: "saved.bin" }, later: true });
+  expect(named.target).toEqual({ root: "r1", folder: "", name: "saved.bin" });
+  expect(named.desired_state).toBe("paused");
+});
+
+test("curlFailure maps curl error codes and includes the option name for curl.invalid when present", () => {
+  expect(curlFailure("file.exists")).toBeUndefined();
+  expect(curlFailure("curl.invalid", { option: "--ftp-ssl" })).toEqual({
+    title: "error.curl.invalid.title",
+    text: "add.curl_invalid_option",
+    values: { option: "--ftp-ssl" },
+  });
+  expect(curlFailure("curl.invalid")).toEqual({
+    title: "error.curl.invalid.title",
+    text: "error.curl.invalid.text",
+    values: {},
+  });
+  expect(curlFailure("curl.invalid", {})).toEqual({
+    title: "error.curl.invalid.title",
+    text: "error.curl.invalid.text",
+    values: {},
+  });
+  expect(curlFailure("curl.invalid", { option: "" })).toEqual({
+    title: "error.curl.invalid.title",
+    text: "error.curl.invalid.text",
+    values: { option: "" },
+  });
+  expect(curlFailure("curl.file_refused")).toEqual({
+    title: "error.curl.file_refused.title",
+    text: "error.curl.file_refused.text",
+    values: {},
+  });
+  expect(curlFailure("curl.needs_consent")).toEqual({
+    title: "error.curl.needs_consent.title",
+    text: "error.curl.needs_consent.text",
+    values: {},
+  });
 });

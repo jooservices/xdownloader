@@ -139,6 +139,30 @@ test("a refusal gives its code, a lost engine gives engine.unreachable, an empty
   expect(into.current).toEqual({ kind: "failed", code: "answer.empty" });
 });
 
+function CurlAdder(p: { curl: string; into: { current: Added | undefined } }) {
+  const add = useAdd();
+  return <button onClick={() => void add({ curl: p.curl }, "key-curl").then((r) => (p.into.current = r))}>go</button>;
+}
+
+test("a cURL draft posts curl without url and keeps problem detail values on refusal", async () => {
+  const engine = startEngine();
+  const into: { current: Added | undefined } = { current: undefined };
+  const command = "curl 'https://x.test/f' -H 'Authorization: Bearer secret'";
+  render(<CurlAdder curl={command} into={into} />);
+  await press();
+  expect(engine.created).toEqual([{ key: "key-curl", body: { curl: command } }]);
+  expect(into.current).toMatchObject({ kind: "added", download: { id: "new" } });
+  engine.creating(() => replyProblem(422, "curl.invalid", { option: "--ftp-ssl" }));
+  await press();
+  expect(into.current).toEqual({ kind: "failed", code: "curl.invalid", values: { option: "--ftp-ssl" } });
+  engine.creating(() => replyProblem(422, "curl.needs_consent"));
+  await press();
+  expect(into.current).toEqual({ kind: "failed", code: "curl.needs_consent" });
+  engine.creating(() => replyProblem(422, "curl.file_refused"));
+  await press();
+  expect(into.current).toEqual({ kind: "failed", code: "curl.file_refused" });
+});
+
 function Lists() {
   return (
     <p>

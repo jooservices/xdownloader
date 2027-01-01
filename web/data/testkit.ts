@@ -23,8 +23,8 @@ export type Body = Record<string, unknown>;
 export type Reply = Response | Promise<Response>;
 export const replyJson = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-export const replyProblem = (status: number, code = `test.${status}`): Response =>
-  new Response(JSON.stringify({ type: "x", status, code, values: {}, request_id: "r" }), {
+export const replyProblem = (status: number, code = `test.${status}`, values: Record<string, string> = {}): Response =>
+  new Response(JSON.stringify({ type: "x", status, code, values, request_id: "r" }), {
     status,
     headers: { "content-type": "application/problem+json" },
   });

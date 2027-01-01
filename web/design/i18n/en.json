@@ -150,6 +150,7 @@
   "add.now": "Download now",
   "add.failed_title": "Not added",
   "add.failed": "Could not add. Error code: {code}",
+  "add.curl_invalid_option": "This cURL command uses an unsupported option: {option}. Remove that option and try again.",
   "dup.title": "You already have this file",
   "dup.group": "Same link",
   "dup.open": "Open the existing file",
