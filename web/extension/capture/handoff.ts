@@ -1,5 +1,6 @@
 import { BridgeError, createBridge, type Bridge, type HostPort } from "../bridge/port.ts";
 import type { Browser } from "../browsers/index.ts";
+import { markOwnCancel } from "./cancels.ts";
 import { offerDownload, type Capture } from "./offer.ts";
 import { contextFor } from "./context.ts";
 import { fileWhenDone, type FinishedPolicy } from "./finished.ts";
@@ -68,6 +69,7 @@ async function saveEntry(entry: HandoffEntry): Promise<void> {
 }
 
 async function cancelBrowser(downloads: Browser["downloads"], id: number): Promise<void> {
+  markOwnCancel(id);
   await downloads.cancel(id).catch(() => undefined);
   await downloads.removeFile(id).catch(() => undefined);
   await downloads.erase({ id }).catch(() => undefined);

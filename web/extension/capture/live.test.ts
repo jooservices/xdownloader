@@ -97,6 +97,7 @@ function rig(
   area: SessionArea | undefined,
   call?: Caller["call"],
   engineOrigin: () => string | undefined = () => undefined,
+  extra: Partial<LiveDeps> = {},
 ): Rig {
   const hub = new Hub();
   const calls: string[] = [];
@@ -133,6 +134,7 @@ function rig(
       new Promise((resolve) => {
         gates.push(resolve);
       }),
+    ...extra,
   };
   return {
     live: installCaught(deps),
@@ -356,6 +358,18 @@ describe("notice wiring", () => {
     expect(box.downloaded).toEqual(["https://files.example/a.zip"]);
     expect(area.data[SKIP_KEY]).toEqual(["https://files.example/a.zip"]);
     expect(page.sent.some((message) => message.type === "hide" && message.downloadId === "dl_1")).toBe(true);
+    page.disconnect();
+    box.release();
+  });
+
+  it("tells onBrowserChosen the link when the user picks the browser", async () => {
+    const chosen: string[] = [];
+    const box = rig(memory({ "handoff:7": { captureId: "cap_1" } }), undefined, () => undefined, { onBrowserChosen: (link) => void chosen.push(link) });
+    const page = new Port("caught", { tab: { id: 4 } });
+    box.hub.connect(page);
+    await confirmed(box, page);
+    await page.receive({ type: "browser", downloadId: "dl_1" });
+    expect(chosen).toEqual(["https://files.example/a.zip"]);
     page.disconnect();
     box.release();
   });

@@ -5,6 +5,7 @@ import { watchOnce } from "../capture/finished.ts";
 import { contextFor } from "../capture/context.ts";
 import { watchForms, type FormSessionArea, type FormTools } from "../capture/form.ts";
 import { inlineOfferKey, watchInline, type InlineOffer, type InlineTools } from "../capture/inline.ts";
+import { isOwnCancel, recordCancel, watchUserCancels, type CancelArea } from "../capture/cancels.ts";
 import { createPolicyStore, type PolicyStorageArea } from "../capture/policy.ts";
 import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
@@ -47,6 +48,7 @@ const caught = installCaught({
   activeTab: () => chrome.tabs.query({ active: true, currentWindow: true }),
   onConnect: chrome.runtime.onConnect,
   onBypass: (keys) => policyStore.noteModifier(keys),
+  onBrowserChosen: (link) => void recordCancel(readLocal(), link, Date.now()),
   now: () => Date.now(),
   wait: (ms) =>
     new Promise((resolve) => {
@@ -82,6 +84,13 @@ listenForDownloads(extension, (item) => {
 
 watchOnce(extension, (item) => {
   void handle(item, extension, undefined, policyStore);
+});
+
+watchUserCancels({
+  downloads: chrome.downloads,
+  area: (): CancelArea | undefined => readLocal(),
+  ours: isOwnCancel,
+  now: () => Date.now(),
 });
 
 const inlineTools: InlineTools = {

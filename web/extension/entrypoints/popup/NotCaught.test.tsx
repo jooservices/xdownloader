@@ -6,6 +6,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_POLICY, ENGINE_OFF_STORAGE_KEY, type CaptureMiss, type CapturePolicy } from "../../capture/policy.ts";
 import { BridgeError } from "../../bridge/port.ts";
+import { CANCELS_KEY, REFUSED_KEY } from "../../capture/cancels.ts";
 import { NotCaught } from "./NotCaught.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -56,8 +57,9 @@ let chromeApi: {
   i18n: { getUILanguage: () => string };
   tabs: { query: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
   runtime: { sendMessage: ReturnType<typeof vi.fn>; openOptionsPage: ReturnType<typeof vi.fn> };
-  storage: { session: { get: ReturnType<typeof vi.fn> } };
+  storage: { session: { get: ReturnType<typeof vi.fn> }; local: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> } };
 };
+let localData: Record<string, unknown>;
 
 function getReply(path: string): unknown {
   if (path === "/capture-policy") {
@@ -115,6 +117,7 @@ beforeEach(() => {
   });
   mocks.headersFor.mockResolvedValue([{ name: "Referer", value: "https://files.test/" }]);
   mocks.captureKey.mockResolvedValue("capture-key");
+  localData = {};
   chromeApi = {
     i18n: { getUILanguage: () => "vi" },
     tabs: {
@@ -122,7 +125,13 @@ beforeEach(() => {
       create: vi.fn(async () => ({ id: 9 })),
     },
     runtime: { sendMessage: vi.fn(async () => ({ origin: "http://127.0.0.1:17480" })), openOptionsPage: vi.fn() },
-    storage: { session: { get: vi.fn(async () => ({ [ENGINE_OFF_STORAGE_KEY]: [engineOff] })) } },
+    storage: {
+      session: { get: vi.fn(async () => ({ [ENGINE_OFF_STORAGE_KEY]: [engineOff] })) },
+      local: {
+        get: vi.fn(async (key: string) => ({ [key]: localData[key] })),
+        set: vi.fn(async (items: Record<string, unknown>) => void Object.assign(localData, items)),
+      },
+    },
   };
   vi.stubGlobal("chrome", chromeApi);
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
@@ -506,4 +515,97 @@ describe("V69 missed captures", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Không thể kết nối tới app");
     expect(screen.getByRole("button", { name: "Mở app" })).toBeEnabled();
   }, 15_000);
+});
+
+describe("V69 offer to skip a site after two cancels", () => {
+  const two = (site = "bank.test") => [{ site, at: Date.now() - 1_000 }, { site, at: Date.now() - 2_000 }];
+
+  beforeEach(() => {
+    policy = { ...policy, skip_sites: [] };
+  });
+
+  it("AC1 asks after two cancels and Đừng bắt nữa adds the site to skip_sites", async () => {
+    localData[CANCELS_KEY] = two();
+    render(<NotCaught />);
+    await ready();
+    expect(screen.getByRole("region", { name: /bank\.test/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Đừng bắt nữa" }));
+
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith(
+      "PATCH",
+      "/capture-policy",
+      { skip_sites: ["bank.test"] },
+      [["If-Match", '"7"']],
+    ));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument());
+  });
+
+  it("AC1 remembers a no, so the box does not come back", async () => {
+    localData[CANCELS_KEY] = two();
+    const first = render(<NotCaught />);
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Giữ bắt" }));
+    await waitFor(() => expect(localData[REFUSED_KEY]).toEqual(["bank.test"]));
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+    first.unmount();
+
+    render(<NotCaught />);
+    await ready();
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+    expect(mocks.call).not.toHaveBeenCalledWith("PATCH", expect.anything(), expect.anything(), expect.anything());
+  });
+
+  it("AC2 does not offer again when two more cancels happen after a no", async () => {
+    localData[REFUSED_KEY] = ["bank.test"];
+    localData[CANCELS_KEY] = two();
+    render(<NotCaught />);
+    await ready();
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer for one cancel, old cancels, another site or a site already skipped", async () => {
+    localData[CANCELS_KEY] = [{ site: "bank.test", at: Date.now() }, ...two("other.test"), { site: "bank.test", at: Date.now() - 11 * 60_000 }];
+    const view = render(<NotCaught />);
+    await ready();
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+    view.unmount();
+
+    localData[CANCELS_KEY] = two();
+    policy = { ...policy, skip_sites: ["bank.test"] };
+    render(<NotCaught />);
+    await ready();
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+  });
+
+  it("does not offer when the engine cannot be reached", async () => {
+    localData[CANCELS_KEY] = two();
+    failRequests = true;
+    render(<NotCaught />);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Đừng bắt nữa" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the box and shows the error when saving the skip fails", async () => {
+    localData[CANCELS_KEY] = two();
+    patchFailure = new Error("nope");
+    render(<NotCaught />);
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Đừng bắt nữa" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Không lưu được thay đổi");
+    expect(screen.getByRole("button", { name: "Đừng bắt nữa" })).toBeInTheDocument();
+  });
+
+  it("speaks English and works without local storage", async () => {
+    chromeApi.i18n.getUILanguage = () => "en";
+    localData[CANCELS_KEY] = two();
+    const view = render(<NotCaught />);
+    await screen.findByRole("button", { name: "Stop capturing" });
+    expect(screen.getByRole("button", { name: "Keep capturing" })).toBeInTheDocument();
+    view.unmount();
+
+    vi.stubGlobal("chrome", { ...chromeApi, storage: { session: chromeApi.storage.session } });
+    render(<NotCaught />);
+    await screen.findByText("Not captured in the last 10 minutes");
+    expect(screen.queryByRole("button", { name: "Stop capturing" })).not.toBeInTheDocument();
+  });
 });

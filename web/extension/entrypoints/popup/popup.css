@@ -239,3 +239,19 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+.skip-offer {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
+.skip-offer p {
+  margin: 0 0 8px;
+}
+
+.skip-offer-actions {
+  display: flex;
+  gap: 8px;
+}

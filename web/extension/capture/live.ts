@@ -47,6 +47,8 @@ export interface LiveDeps {
   activeTab(): Promise<Array<{ id?: number | undefined }>>;
   onConnect: { addListener(listener: (port: LivePort) => void): void };
   onBypass?(keys: ModifierKeys): void;
+  /** The user chose "Để trình duyệt tải" for this link. */
+  onBrowserChosen?(link: string): void;
   now(): number;
   wait(ms: number): Promise<void>;
 }
@@ -156,6 +158,7 @@ export function installCaught(deps: LiveDeps): CaughtLive {
     const area = deps.session();
     if (area === undefined) return;
     busy.add(downloadId);
+    deps.onBrowserChosen?.(row.facts.link);
     try {
       const next = await returnToBrowser(row.hand, {
         call: deps.call,
