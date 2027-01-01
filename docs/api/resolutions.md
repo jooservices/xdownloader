@@ -31,3 +31,16 @@ curl -X POST -H "Authorization: Bearer $XDL_KEY" -H "Content-Type: application/j
 2. The background finds the tab whose address is `page_url` (the fragment is ignored; the tab the user looks at wins). It needs the optional host permission for the page; without it, or when the tab is closed, nothing happens.
 3. The tab is scrolled to the bottom again and again until its height stops growing (there is no time limit; a page that never ends is out of scope), then put back where the user left it.
 4. The HTML of the tab is sent with `POST /resolutions` as described above, and V24 opens on the new resolution.
+
+## From the context menu of the browser extension
+
+The menu of the right mouse button sends its links with `POST /resolutions` and opens V24 (`/downloads/add/files?id=…`) on the answer:
+
+| Entry | Links sent |
+|---|---|
+| Tải link này / Tải ảnh này | the one link or image address, with the browser headers of the page (`Referer`, and cookies only with the cookie permission) |
+| Tải link trong phần chọn | the anchors and the written `http(s)` addresses of the marked text, each once (no headers) |
+| Tải mọi link trên trang | the address of the page as `links` and the page as the browser has it as `html`; the address alone when the tab cannot be read |
+| Tải link từ mọi tab | the address of every open `http(s)` tab, each once; private windows only from a private window |
+
+An empty list is not sent; the tab shows "Không có link nào trong phần chọn" (selection) or "Không có link nào để tải". The entry for all tabs needs the optional `tabs` permission: it is checked with `permissions.contains` and asked for inside the click when missing.

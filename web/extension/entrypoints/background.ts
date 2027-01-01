@@ -11,6 +11,7 @@ import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
 import { headersFor } from "../capture/context.ts";
 import { answerEngineOrigin } from "../capture/relay.ts";
+import { NOTICE_COMMAND, menus, registerMenus, runMenu, type MenuTools } from "../capture/menus.ts";
 import { SETTLE_MS, answerRescan, scrollToEnd, type RescanTools } from "../capture/rescan.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
@@ -206,4 +207,32 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   const row = message as { type?: unknown; downloadId?: unknown };
   if (row.type !== VERIFY_COMMAND || typeof row.downloadId !== "string") return;
   void heldDownload(row.downloadId).then((held) => (held === null ? undefined : verify(held, challengeTools)));
+});
+
+// The context menu: one entry each for a link, an image, a selection, the page and all tabs.
+const menuTools: MenuTools = {
+  has: (permission) => chrome.permissions.contains({ permissions: [permission] }),
+  request: (permission) => chrome.permissions.request({ permissions: [permission] }),
+  create: (entry) => {
+    chrome.contextMenus.create(entry as chrome.contextMenus.CreateProperties);
+  },
+  tabs: () => chrome.tabs.query({}),
+  askPage: (tabId, query) => chrome.tabs.sendMessage(tabId, query),
+  tell: async (tabId, text) => {
+    await chrome.tabs.sendMessage(tabId, { type: NOTICE_COMMAND, text });
+  },
+  call: (method, path, body) => bridge.call(method, path, body),
+  headers: headersFor,
+  open: (url) => {
+    void chrome.tabs.create({ url });
+  },
+  engineOrigin: () => bridge.engineOrigin(),
+};
+
+// The worker starts many times; the entries are made again each time, so none is doubled.
+void chrome.contextMenus.removeAll().then(() => registerMenus(menuTools));
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  const kind = menus.find((name) => name === info.menuItemId);
+  if (kind !== undefined) void runMenu(kind, info, tab ?? {}, menuTools);
 });
