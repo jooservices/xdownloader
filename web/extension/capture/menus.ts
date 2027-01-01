@@ -146,6 +146,9 @@ export interface MenuTools {
   log?(code: string): void;
 }
 
+/** The subset of menu tools needed to execute one menu action (everything except registering menu items). */
+export type RunMenuTools = Omit<MenuTools, "create">;
+
 type Body = { links: string[]; headers?: Header[]; html?: string };
 type Plan = { body: Body } | { say: string };
 
@@ -156,7 +159,7 @@ export async function registerMenus(tools: MenuTools): Promise<boolean> {
   return true;
 }
 
-async function oneLink(link: string | undefined, info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+async function oneLink(link: string | undefined, info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   const links = uniqueLinks([link ?? ""]);
   const [first] = links;
   if (first === undefined) return { say: NOTHING_TO_DOWNLOAD };
@@ -165,20 +168,20 @@ async function oneLink(link: string | undefined, info: ClickFacts, tab: TabFacts
   return { body: headers.length > 0 ? { links, headers } : { links } };
 }
 
-async function askTab(tab: TabFacts, what: "selection" | "html" | "images", tools: MenuTools): Promise<Record<string, unknown>> {
+async function askTab(tab: TabFacts, what: "selection" | "html" | "images", tools: RunMenuTools): Promise<Record<string, unknown>> {
   if (tab.id === undefined) return {};
   const answer = await tools.askPage(tab.id, { type: PAGE_QUERY, what }).catch(() => undefined);
   return (answer ?? {}) as Record<string, unknown>;
 }
 
-async function ofSelection(info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+async function ofSelection(info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   const answer = await askTab(tab, "selection", tools);
   const fromPage = Array.isArray(answer.links) ? uniqueLinks(answer.links.filter((row): row is string => typeof row === "string")) : [];
   const links = fromPage.length > 0 ? fromPage : uniqueLinks(textLinks(info.selectionText ?? ""));
   return links.length === 0 ? { say: NO_LINKS_IN_SELECTION } : { body: { links } };
 }
 
-async function ofPage(info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+async function ofPage(info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   const links = uniqueLinks([info.pageUrl ?? tab.url ?? ""]);
   if (links.length === 0) return { say: NOTHING_TO_DOWNLOAD };
   const answer = await askTab(tab, "html", tools);
@@ -201,7 +204,7 @@ function parsePageImage(row: unknown): PageImage | undefined {
   return result;
 }
 
-async function ofImages(info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+async function ofImages(info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   const links = uniqueLinks([info.pageUrl ?? tab.url ?? ""]);
   if (links.length === 0) return { say: NOTHING_TO_DOWNLOAD };
   const answer = await askTab(tab, "images", tools);
@@ -216,18 +219,18 @@ async function ofImages(info: ClickFacts, tab: TabFacts, tools: MenuTools): Prom
   return { body: { links, html: imagesHtml(resolved, title) } };
 }
 
-async function mayListTabs(tools: MenuTools): Promise<boolean> {
+async function mayListTabs(tools: RunMenuTools): Promise<boolean> {
   return (await tools.has("tabs")) || tools.request("tabs");
 }
 
-async function ofTabs(tab: TabFacts, tools: MenuTools): Promise<Plan> {
+async function ofTabs(tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   if (!(await mayListTabs(tools))) return { say: NO_TABS_PERMISSION };
   const open = await tools.tabs().catch((): TabFacts[] => []);
   const links = uniqueLinks(open.filter((row) => (row.incognito === true) === (tab.incognito === true)).map((row) => row.url ?? ""));
   return links.length === 0 ? { say: NOTHING_TO_DOWNLOAD } : { body: { links } };
 }
 
-function plan(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<Plan> {
+function plan(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<Plan> {
   if (kind === "link") return oneLink(info.linkUrl, info, tab, tools);
   if (kind === "image") return oneLink(info.srcUrl, info, tab, tools);
   if (kind === "selection") return ofSelection(info, tab, tools);
@@ -236,7 +239,7 @@ function plan(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: MenuTools)
   return ofTabs(tab, tools);
 }
 
-async function say(tab: TabFacts, text: string, tools: MenuTools): Promise<void> {
+async function say(tab: TabFacts, text: string, tools: RunMenuTools): Promise<void> {
   if (tab.id !== undefined) await tools.tell(tab.id, text).catch(() => undefined);
 }
 
@@ -244,7 +247,7 @@ async function say(tab: TabFacts, text: string, tools: MenuTools): Promise<void>
  * Sends what a menu entry chose to the engine with POST /resolutions (the path of the rescan of V24)
  * and opens V24 on the answer. A list that is empty, a refusal or an engine that is off is said in the tab.
  */
-export async function runMenu(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: MenuTools): Promise<void> {
+export async function runMenu(kind: MenuKind, info: ClickFacts, tab: TabFacts, tools: RunMenuTools): Promise<void> {
   const chosen = await plan(kind, info, tab, tools);
   if ("say" in chosen) return say(tab, chosen.say, tools);
   const made = await tools.call<{ id?: unknown }>("POST", "/resolutions", chosen.body).catch(() => undefined);
