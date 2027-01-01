@@ -20,6 +20,8 @@ export { readModuleSettings, readModules, useModuleSettings, useModules } from "
 export type { Module, ModuleSettings } from "./modules.ts";
 export { useDownloadLog } from "./log.ts";
 export type { LogEntry } from "./log.ts";
+export { downloadContentUrl, patchDownloadFiles, readDownloadFiles, useDownloadFiles } from "./files.ts";
+export type { FileEntry } from "./files.ts";
 export { expand } from "./pattern.ts";
 export type { Expanded, Words } from "./pattern.ts";
 export { BATCH_LIMIT, expand as expandBatch, lines as batchLines } from "./batch.ts";

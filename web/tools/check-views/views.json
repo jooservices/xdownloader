@@ -9,7 +9,7 @@
   "V17": { "path": "/downloads/dl_3/log" },
   "V18": { "path": "/downloads/dl_0/menu" },
   "V19": { "path": "/downloads/dl_0/settings" },
-  "V20": { "path": "/downloads/dl_3/preview" },
+  "V20": { "path": "/downloads/dl_3/preview", "ready": "[data-preview-ready='true']" },
   "V21": { "path": "/downloads/columns", "ready": "[role=switch]" },
   "V22": { "path": "/downloads/add" },
   "V23": { "path": "/downloads/add/many?sample=1", "ready": "[role=dialog]" },
