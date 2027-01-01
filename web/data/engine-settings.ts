@@ -115,7 +115,9 @@ async function write(target: SettingsTarget, field: string, next: unknown): Prom
       await refresh(target);
       return { kind: "conflict" };
     }
-    return { kind: "failed", code: error instanceof ProblemError ? error.code : "engine.unreachable" };
+    return error instanceof ProblemError
+      ? { kind: "failed", code: error.code, ...(Object.keys(error.values).length > 0 && { values: error.values }) }
+      : { kind: "failed", code: "engine.unreachable" };
   }
   await refresh(target);
   return { kind: "saved" };

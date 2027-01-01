@@ -6,7 +6,10 @@ export type Download = components["schemas"]["Download"];
 export type Progress = components["schemas"]["Progress"];
 export type Event = components["schemas"]["Event"];
 export type DownloadChange = components["schemas"]["DownloadChange"];
-export type Saved = { kind: "saved" } | { kind: "conflict" } | { kind: "failed"; code: string };
+export type Saved =
+  | { kind: "saved" }
+  | { kind: "conflict" }
+  | { kind: "failed"; code: string; values?: Record<string, string> };
 export type Connection = "open" | "offline" | "engine_stopped" | "signed_out" | "other_version";
 
 const viaGlobal = (request: Request) => globalThis.fetch(request);

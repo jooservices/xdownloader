@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { store } from "../data/store.ts";
 import { replyJson, startEngine, stubRequest } from "../data/testkit.ts";
+import { Control } from "../views/settings/Control.tsx";
 import { Providers } from "./providers.tsx";
 import { routes } from "./routes.tsx";
 
@@ -14,6 +15,24 @@ stubRequest();
 
 beforeEach(() => {
   startEngine().listing(() => replyJson({ items: [], next: null, total: 0 }));
+  const policy = {
+    enabled: true, types: ["zip", "rar"], min_bytes: 512_000, skip_sites: [], hidden_button_sites: [], bypass_key: "alt",
+    private_windows: false, take_inline: true, clipboard: false, update_rules: true, site_rules: [], revision: 1,
+  };
+  const engine = globalThis.fetch;
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/v1/capture-policy" && request.method === "GET") {
+      const response = replyJson(policy);
+      response.headers.set("ETag", '"1"');
+      return response;
+    }
+    if (path === "/api/v1/capture-policy" && request.method === "PATCH") {
+      Object.assign(policy, await request.json());
+      return replyJson(policy);
+    }
+    return engine(request);
+  });
   store.setConnection("open");
 });
 
@@ -124,7 +143,7 @@ test("switch, number, text and choice controls are drawn and keep what is typed"
   expect(screen.getByRole("textbox", { name: "Bỏ qua file nhỏ hơn" })).toBeTruthy();
   expect(screen.getByLabelText("Phím bỏ qua một lần", { selector: "input" })).toBeTruthy();
   await user.click(screen.getByRole("switch", { name: "Bắt download của trình duyệt" }));
-  expect(screen.getByRole("switch", { name: "Bắt download của trình duyệt" })).not.toBeChecked();
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Bắt download của trình duyệt" })).not.toBeChecked());
   cleanup();
   open("/settings/sites");
   expect(screen.getByRole("textbox", { name: "User-Agent" })).toHaveValue("Mozilla/5.0");
@@ -141,6 +160,9 @@ test("a choice of two is a segmented control, an area is a text area, an action 
   cleanup();
   open("/settings/about");
   expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
+  cleanup();
+  render(<Providers><Control name="settings.capture.t11" spec={{ kind: "text", value: "bank.vn\nmail.google.com", area: true }} /></Providers>);
+  expect(screen.getByRole("textbox", { name: "Danh sách" }).tagName).toBe("TEXTAREA");
 });
 
 test("a note is a tag and a secret is a password field", () => {
