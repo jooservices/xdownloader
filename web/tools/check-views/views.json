@@ -25,5 +25,6 @@
   "V49": { "path": "/settings/downloads" },
   "V50": { "path": "/settings/capture", "ready": "[aria-label='Loại file']" },
   "V66": { "path": "/popup-media.html", "host": "extension", "ready": ".media-row" },
+  "V67": { "path": "/player-button.html", "host": "extension", "ready": ".on-player" },
   "V69": { "path": "/popup.html", "host": "extension", "ready": ".missed-row" }
 }
