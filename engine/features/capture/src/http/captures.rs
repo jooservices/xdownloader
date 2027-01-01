@@ -12,8 +12,10 @@ use xd_api_kit::{Actor, ApiState, Guarded, Problem, Role, Routes};
 
 use crate::app::captures::{Dropped, Offer, drop_capture, look, offer};
 use crate::app::challenge::{Challenges, Never};
+use crate::app::policy::{MissedStore, current as current_policy};
 use crate::domain::capture::Capture;
 use crate::domain::input::{CaptureInput, key_of};
+use crate::domain::policy::{Decision, decide};
 
 fn missing() -> Problem {
     Problem::new(StatusCode::NOT_FOUND, "capture.missing")
@@ -74,17 +76,27 @@ pub(crate) async fn post(
     State(api): State<ApiState>,
     Extension(clock): Extension<Clock>,
     Extension(challenges): Extension<Looking>,
+    Extension(missed): Extension<Arc<MissedStore>>,
     actor: Actor,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Capture>), Problem> {
     let input: CaptureInput = serde_json::from_slice(&body).map_err(|_| invalid("body"))?;
+    let check = input.policy_seen();
     let new = input.into_new(&actor.user).map_err(invalid)?;
+    let at = clock();
+    if let Some((seen, page)) = check {
+        let policy = current_policy(&api.pool).await?.into_policy();
+        if let Decision::Leave { reason } = decide(&policy, &seen) {
+            missed.record_refused(&seen.link, &page, &seen.name, &seen.site, reason, at);
+            return Err(Offer::Refused(reason.name().to_owned()).into());
+        }
+    }
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .map_or_else(|| key_of(&new.request), str::to_owned);
-    let made = offer(&api.pool, api.downloads.as_ref(), &key, new, clock()).await?;
+    let made = offer(&api.pool, api.downloads.as_ref(), &key, new, at).await?;
     let shown = look(
         &api.pool,
         api.downloads.as_ref(),
@@ -161,11 +173,17 @@ pub fn routes_checking(challenges: Looking) -> Guarded {
 
 /// The routes using `clock` for the duplicate-click window and `challenges` to see a human check.
 pub fn routes_looking(clock: Clock, challenges: Looking) -> Guarded {
+    routes_full(clock, challenges, Arc::new(MissedStore::new()))
+}
+
+/// The routes using `clock`, `challenges`, and a shared [`MissedStore`] for policy refusals.
+pub fn routes_full(clock: Clock, challenges: Looking, missed: Arc<MissedStore>) -> Guarded {
     let router = OpenApiRouter::new()
         .routes(routes!(post))
         .routes(routes!(get, delete))
         .layer(Extension(clock))
-        .layer(Extension(challenges));
+        .layer(Extension(challenges))
+        .layer(Extension(missed));
     Guarded {
         routes: Routes {
             module: "capture",

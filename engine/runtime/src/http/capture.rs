@@ -1,5 +1,6 @@
 //! The capture feature mounted in the engine: browser clicks, page resolutions and link checks.
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::sync::RwLock;
 use xd_api_kit::Routes;
@@ -8,9 +9,17 @@ use xd_core::module::Registry;
 use xd_core::source::{Resolver, Source};
 use xd_feature_capture::app::alive::Checker;
 use xd_feature_capture::app::challenge::{Challenges, Looker};
+use xd_feature_capture::app::policy::MissedStore;
 use xd_feature_capture::app::resolve::{PageResolver, Resolutions};
 use xd_lane_direct::DirectLane;
 use xd_store_kit::{Pool, StoreError};
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
 
 struct Parts {
     sources: Vec<Arc<dyn Source>>,
@@ -84,8 +93,15 @@ pub async fn mount_with(
     let Parts { sources, lane, .. } = parts(registry).await;
     let looker = Arc::new(Looker::new(Arc::clone(&lane)));
     let checker = Arc::new(Checker::new(sources, lane));
+    let clock: xd_feature_capture::http::captures::Clock = Arc::new(now_ms);
+    let missed = Arc::new(MissedStore::new());
     Ok(xd_api_kit::guard(vec![
-        xd_feature_capture::http::captures::routes_checking(looker),
+        xd_feature_capture::http::captures::routes_full(
+            Arc::clone(&clock),
+            looker,
+            Arc::clone(&missed),
+        ),
+        xd_feature_capture::http::policy::routes_with(clock, missed),
         xd_feature_capture::http::resolutions::routes(resolutions),
         xd_feature_capture::http::link_checks::routes(checker),
     ]))

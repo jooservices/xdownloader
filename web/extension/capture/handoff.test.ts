@@ -14,10 +14,12 @@ import {
   next,
   resumePending,
   type HandoffEntry,
+  type HandoffPolicy,
   type Signal,
   type State,
 } from "./handoff.ts";
 import type { Capture } from "./offer.ts";
+import { DEFAULT_POLICY, type CaptureMiss } from "./policy.ts";
 
 type Handler<A extends unknown[]> = (...args: A) => void;
 type DownloadState = "in_progress" | "interrupted" | "complete";
@@ -700,5 +702,105 @@ describe("handoff integration and edge cases", () => {
     });
     expect(await resumePending(fake.browser)).toEqual(new Map());
     expect(await handle(downloadItem({ id: 61 }), fake.browser)).toBe("confirmed");
+  });
+
+  it("asks policy before pausing, reports leaves and cookie misses, and records engine_off", async () => {
+    createSessionMock();
+    const misses: CaptureMiss[] = [];
+    const engineOff: Omit<CaptureMiss, "reason">[] = [];
+    const policy: HandoffPolicy = {
+      current: async () => ({ ...DEFAULT_POLICY, min_bytes: 5_000_000, skip_sites: ["bank.vn"] }),
+      reportMiss: async (miss) => void misses.push(miss),
+      recordEngineOff: async (miss) => void engineOff.push(miss),
+      isKeyHeld: () => false,
+    };
+
+    const host = createFakeHost({ helloEngine: "0.1.0" });
+    const fake = createFakeBrowser({ connectHost: host.connectHost });
+
+    // Small file (2 MB < 5 MB) is left without pausing or calling POST /captures.
+    expect(
+      await handle(
+        downloadItem({ id: 70, fileSize: 2_000_000, filename: "", referrer: undefined, incognito: undefined }),
+        fake.browser,
+        undefined,
+        policy,
+      ),
+    ).toBe("returned");
+    expect(fake.downloads.pause).not.toHaveBeenCalled();
+    expect(host.calls).toHaveLength(0);
+    expect(misses[0]?.reason).toBe("small");
+
+    // 403 error from POST /captures is not treated as engine_off.
+    const errorHost = createFakeHost({
+      helloEngine: "0.1.0",
+      onPost: () => ({ status: 403, body: { code: "capture.refused" } }),
+    });
+    const errorBrowser = createFakeBrowser({ connectHost: errorHost.connectHost });
+    expect(await handle(downloadItem({ id: 77, fileSize: 6_000_000 }), errorBrowser.browser, undefined, policy)).toBe("returned");
+    expect(engineOff).toHaveLength(0);
+
+    // Skipped site (bank.vn) is left without pausing or calling POST /captures.
+    expect(
+      await handle(
+        downloadItem({ id: 71, url: "https://bank.vn/doc.zip", finalUrl: "https://bank.vn/doc.zip", fileSize: 0 }),
+        fake.browser,
+        undefined,
+        policy,
+      ),
+    ).toBe("returned");
+    expect(misses[1]?.reason).toBe("site");
+
+    // Blob without referrer hits referrer fallback in browser_then_file path.
+    expect(
+      await handle(
+        downloadItem({ id: 74, url: "blob:https://bank.vn/doc", finalUrl: "blob:https://bank.vn/doc", referrer: undefined, fileSize: 6_000_000 }),
+        fake.browser,
+        undefined,
+        policy,
+      ),
+    ).toBe("returned");
+
+    // Engine off when policy says take records engine_off in session.
+    const deadHost = createFakeHost({ disconnectOnHello: true });
+    const deadBrowser = createFakeBrowser({ connectHost: deadHost.connectHost });
+    expect(await handle(downloadItem({ id: 72, fileSize: 6_000_000 }), deadBrowser.browser, undefined, policy)).toBe("returned");
+    expect(engineOff).toHaveLength(1);
+    expect(engineOff[0]?.name).toBe("archive.zip");
+
+    // Refused capture without cookie permission reports cookie miss and calls cookie help.
+    const refusedHost = createFakeHost({
+      helloEngine: "0.1.0",
+      onPost: () => ({ status: 201, body: { id: "cap_c", state: "refused", download_id: null, reason: "source.refused" } }),
+    });
+    const refusedBrowser = createFakeBrowser({ connectHost: refusedHost.connectHost });
+    const help = vi.fn(async () => {
+      throw new Error("tab closed");
+    });
+    expect(await handle(downloadItem({ id: 73, fileSize: 6_000_000 }), refusedBrowser.browser, help, policy)).toBe("returned");
+    expect(help).toHaveBeenCalledOnce();
+    expect(misses.at(-1)?.reason).toBe("cookie");
+
+    // Refused capture WITH cookie permission skips cookie help and cookie miss.
+    vi.stubGlobal("chrome", {
+      permissions: { contains: vi.fn(async () => true) },
+      cookies: { getAll: vi.fn(async () => []) },
+      proxy: { settings: { get: vi.fn(async () => ({ levelOfControl: "controllable_by_this_extension", value: { mode: "direct" } })) } },
+      storage: { session: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } },
+    });
+    const help2 = vi.fn();
+    expect(await handle(downloadItem({ id: 75, fileSize: 6_000_000 }), refusedBrowser.browser, help2, policy)).toBe("returned");
+    expect(help2).not.toHaveBeenCalled();
+
+    // Resumed pending entry that gets refused has no refusal context.
+    createSessionMock({
+      "handoff:76": { id: 76, captureId: "cap_ref_resumed", state: "offered", deadline: Date.now() + 5000 } satisfies HandoffEntry,
+    });
+    const resumedRefHost = createFakeHost({
+      helloEngine: "0.1.0",
+      onGet: (id) => ({ status: 200, body: { id, state: "refused", download_id: null, reason: "source.refused" } }),
+    });
+    const resumedRefBrowser = createFakeBrowser({ connectHost: resumedRefHost.connectHost });
+    expect((await resumePending(resumedRefBrowser.browser)).get(76)).toBe("returned");
   });
 });

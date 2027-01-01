@@ -198,7 +198,14 @@ export function startCaught(link: PageLink, env: NoticeEnv, doc: Document): Shad
   const root = createRoot(mount);
   const deliver = queue(link);
   root.render(<CaughtApp link={link} env={env} bind={deliver.bind} />);
+  const onClick = (event: MouseEvent): void => {
+    if (event.altKey || event.ctrlKey || event.shiftKey) {
+      link.postMessage({ type: "bypass", alt: event.altKey, ctrl: event.ctrlKey, shift: event.shiftKey });
+    }
+  };
+  doc.addEventListener("click", onClick, true);
   link.onDisconnect.addListener(() => {
+    doc.removeEventListener("click", onClick, true);
     root.unmount();
     host.remove();
   });

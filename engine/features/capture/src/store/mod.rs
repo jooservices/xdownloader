@@ -13,11 +13,12 @@ use xd_store_kit::{Migration, Pool, StoreError, append};
 use crate::domain::capture::{Capture, State};
 use crate::domain::challenge::HUMAN_CHECK;
 use crate::domain::fallback::{Try, full_request};
+use crate::domain::policy::{CapturePolicy, Policy, policy_changed_event};
 
 /// The name of the module and the prefix of its tables.
 pub const MODULE: &str = "capture";
 
-pub(crate) const MIGRATIONS: [Migration; 2] = [
+pub(crate) const MIGRATIONS: [Migration; 3] = [
     Migration {
         module: MODULE,
         version: 1,
@@ -34,6 +35,14 @@ pub(crate) const MIGRATIONS: [Migration; 2] = [
               pending TEXT, \
               retry_json TEXT); \
               CREATE INDEX capture_item_download ON capture_item(download_id)",
+    },
+    Migration {
+        module: MODULE,
+        version: 3,
+        sql: "CREATE TABLE capture_policy(\
+              id INTEGER PRIMARY KEY CHECK (id = 1), \
+              policy_json TEXT NOT NULL, \
+              revision INTEGER NOT NULL)",
     },
 ];
 
@@ -528,6 +537,74 @@ pub(crate) async fn remove_if(
             params![id, expected],
         )?;
         Ok(changed == 1)
+    })
+    .await
+}
+
+fn read_policy_row(conn: &rusqlite::Connection) -> Result<CapturePolicy, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT policy_json, revision FROM capture_policy WHERE id = 1",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    let Some((json, rev)) = row else {
+        return Ok(CapturePolicy::from_policy(Policy::default(), 1));
+    };
+    let policy: Policy =
+        serde_json::from_str(&json).map_err(|error| StoreError::Damaged(error.to_string()))?;
+    let revision = u64::try_from(rev)
+        .ok()
+        .filter(|&r| r >= 1)
+        .ok_or_else(|| StoreError::Damaged(format!("capture_policy has revision {rev}")))?;
+    Ok(CapturePolicy::from_policy(policy, revision))
+}
+
+/// Reads the persisted capture policy, or returns the V50 defaults at revision 1.
+pub(crate) async fn load_policy(pool: &Pool) -> Result<CapturePolicy, StoreError> {
+    pool.read(read_policy_row).await
+}
+
+/// Outcome of atomically updating `capture_policy`.
+pub(crate) enum PolicyWrite {
+    /// Updated and outbox event appended in the same transaction.
+    Saved(CapturePolicy, Event),
+    /// The caller's `If-Match` revision did not match the stored revision.
+    Conflict,
+    /// The resulting policy failed validation on this field.
+    Invalid(&'static str),
+}
+
+/// Atomically checks `expected` revision, transforms the stored policy, persists it, and appends
+/// `capture.policy_changed` to the outbox in the same transaction.
+pub(crate) async fn save_policy(
+    pool: &Pool,
+    expected: u64,
+    apply: impl FnOnce(Policy) -> Result<Policy, &'static str> + Send + 'static,
+) -> Result<PolicyWrite, StoreError> {
+    pool.write(move |tx| {
+        let current = read_policy_row(tx)?;
+        if current.revision != expected {
+            return Ok(PolicyWrite::Conflict);
+        }
+        let next = match apply(current.into_policy()) {
+            Ok(policy) => policy,
+            Err(field) => return Ok(PolicyWrite::Invalid(field)),
+        };
+        let next_revision = expected.saturating_add(1);
+        let json = encode_json(&next)?;
+        let rev_i64 = i64::try_from(next_revision)
+            .map_err(|_| StoreError::Damaged("revision overflow".to_owned()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO capture_policy(id, policy_json, revision) \
+             VALUES (1, ?1, ?2)",
+            params![json, rev_i64],
+        )?;
+        let shown = CapturePolicy::from_policy(next, next_revision);
+        let event = policy_changed_event(&shown);
+        append(tx, &event)?;
+        Ok(PolicyWrite::Saved(shown, event))
     })
     .await
 }

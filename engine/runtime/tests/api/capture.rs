@@ -57,6 +57,8 @@ async fn mounted_capture_routes_match_openapi_yaml() {
     for path in [
         "/api/v1/captures",
         "/api/v1/captures/{id}",
+        "/api/v1/captures/missed",
+        "/api/v1/capture-policy",
         "/api/v1/resolutions",
         "/api/v1/resolutions/{id}",
         "/api/v1/link-checks",
@@ -77,7 +79,7 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
         &router,
         Method::POST,
         "/api/v1/captures",
-        Some(capture_payload("https://example.test/a.bin")),
+        Some(capture_payload("https://example.test/a.zip")),
         "alice",
         Role::Viewer,
         Via::Web,
@@ -89,7 +91,7 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
         &router,
         Method::POST,
         "/api/v1/captures",
-        Some(capture_payload("https://example.test/a.bin")),
+        Some(capture_payload("https://example.test/a.zip")),
         "bob",
         Role::Member,
         Via::Extension,
@@ -187,6 +189,77 @@ async fn roles_are_enforced_on_mounted_capture_routes() {
     assert_eq!(checked.status, StatusCode::OK, "{}", checked.body);
     assert_eq!(checked.body[0]["alive"], true);
     assert_eq!(checked.body[0]["size"], 1000);
+
+    let read_policy = send_as(
+        &router,
+        Method::GET,
+        "/api/v1/capture-policy",
+        None,
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    assert_eq!(read_policy.status, StatusCode::OK, "{}", read_policy.body);
+
+    let refused_patch = send_as(
+        &router,
+        Method::PATCH,
+        "/api/v1/capture-policy",
+        Some(Bytes::from(json!({ "enabled": false }).to_string())),
+        "bob",
+        Role::Member,
+        Via::Web,
+    )
+    .await;
+    refused_patch.problem(403, "access.denied");
+
+    let read_missed = send_as(
+        &router,
+        Method::GET,
+        "/api/v1/captures/missed",
+        None,
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    assert_eq!(read_missed.status, StatusCode::OK, "{}", read_missed.body);
+
+    let miss_body = Bytes::from(
+        json!({
+            "at": "2026-12-31T00:00:00Z",
+            "link": "https://example.test/a.txt",
+            "page": "",
+            "name": "a.txt",
+            "site": "example.test",
+            "reason": "type"
+        })
+        .to_string(),
+    );
+    let refused_miss = send_as(
+        &router,
+        Method::POST,
+        "/api/v1/captures/missed",
+        Some(miss_body.clone()),
+        "alice",
+        Role::Viewer,
+        Via::Web,
+    )
+    .await;
+    refused_miss.problem(403, "access.denied");
+
+    let ok_miss = send_as(
+        &router,
+        Method::POST,
+        "/api/v1/captures/missed",
+        Some(miss_body),
+        "bob",
+        Role::Member,
+        Via::Extension,
+    )
+    .await;
+    assert_eq!(ok_miss.status, StatusCode::NO_CONTENT, "{}", ok_miss.body);
 }
 
 const HTML_PAGE: &str = "http://127.0.0.1:9/library/page";

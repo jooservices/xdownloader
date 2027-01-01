@@ -6,9 +6,16 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION, type HostPort } from "../bridge/port.ts";
 import type { Browser } from "../browsers/index.ts";
-import { handle } from "./handoff.ts";
+import { handle, type HandoffPolicy } from "./handoff.ts";
 import { captureKey } from "./key.ts";
 import { finishedInput, hadData, knownOnce, linkOf, route } from "./kinds.ts";
+import { DEFAULT_POLICY, type CaptureMiss, type CapturePolicy } from "./policy.ts";
+
+const ALLOW_ALL: HandoffPolicy = {
+  current: async (): Promise<CapturePolicy> => ({ ...DEFAULT_POLICY, types: ["*"], min_bytes: 0, private_windows: true }),
+  reportMiss: async () => undefined,
+  recordEngineOff: async () => undefined,
+};
 
 type Handler<A extends unknown[]> = (...args: A) => void;
 type DownloadState = "in_progress" | "interrupted" | "complete";
@@ -248,7 +255,7 @@ describe("page files and one-time links", () => {
         state: "in_progress",
       });
 
-      expect(await handle(item, fake.browser, help)).toBe("returned");
+      expect(await handle(item, fake.browser, help, ALLOW_ALL)).toBe("returned");
       expect(fake.downloads.pause).not.toHaveBeenCalled();
       expect(fake.downloads.cancel).not.toHaveBeenCalled();
       expect(host.calls).toHaveLength(0);
@@ -297,14 +304,14 @@ describe("page files and one-time links", () => {
       state: "complete",
     });
 
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     expect(host.calls).toHaveLength(1);
     expect(listed(host.calls[0]?.body)).toEqual({ name: "note.txt", state: "completed", category: "Tài liệu", size: 5 });
     expect(fake.downloads.onChanged.removeListener).toHaveBeenCalled();
     expect(fake.downloads.pause).not.toHaveBeenCalled();
     expect(fake.downloads.cancel).not.toHaveBeenCalled();
 
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     expect(host.calls).toHaveLength(1);
   });
 
@@ -320,7 +327,7 @@ describe("page files and one-time links", () => {
       state: "complete",
     });
 
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     expect(host.calls[0]?.body).toMatchObject({
       name: "report.csv",
       finished: { path: "C:/Users/me/Downloads/report.csv", size: 4 },
@@ -337,7 +344,7 @@ describe("page files and one-time links", () => {
       filename: "/downloads/empty.csv",
       fileSize: 0,
       state: "complete",
-    }), fake.browser);
+    }), fake.browser, undefined, ALLOW_ALL);
     expect(host.calls[0]?.body).toMatchObject({ finished: { size: 0 }, name: "empty.csv" });
   });
 
@@ -358,7 +365,7 @@ describe("page files and one-time links", () => {
       filename: "/tmp/report.csv",
       fileSize: 4,
       ...overrides,
-    }), fake.browser);
+    }), fake.browser, undefined, ALLOW_ALL);
     expect(result).toBe("returned");
     expect(host.calls).toHaveLength(0);
   });
@@ -374,7 +381,7 @@ describe("page files and one-time links", () => {
       filename: "/downloads/report.csv",
       fileSize: 4,
       state: "complete",
-    }), throwing.browser);
+    }), throwing.browser, undefined, ALLOW_ALL);
     expect(thrown.calls[0]?.body).toMatchObject({ name: "report.csv", finished: { path: "/downloads/report.csv", size: 4 } });
 
     const empty = createHost();
@@ -387,7 +394,7 @@ describe("page files and one-time links", () => {
       filename: "/downloads/note.txt",
       fileSize: 2,
       state: "complete",
-    }), missing.browser);
+    }), missing.browser, undefined, ALLOW_ALL);
     expect(empty.calls[0]?.body).toMatchObject({ name: "note.txt", finished: { size: 2 } });
   });
 
@@ -402,7 +409,7 @@ describe("page files and one-time links", () => {
       fileSize: 4,
       state: "in_progress",
     });
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     fake.emit({ id: 7, state: { current: "complete" } });
     fake.emit({ id: 28240 });
     fake.emit({ id: 28240, state: { current: "in_progress" } });
@@ -423,7 +430,7 @@ describe("page files and one-time links", () => {
       filename: "/downloads/report.csv",
       fileSize: 4,
       state: "in_progress",
-    }), fake.browser);
+    }), fake.browser, undefined, ALLOW_ALL);
     fake.emit({ id: 28241, state: { current: "interrupted" } });
     fake.emit({ id: 28241, state: { current: "complete" } });
     await waitForCalls(host.calls, 1);
@@ -446,10 +453,10 @@ describe("page files and one-time links", () => {
       fileSize: 4,
       state: "complete",
     });
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     expect(host.calls).toHaveLength(1);
     status = 201;
-    expect(await handle(item, fake.browser)).toBe("returned");
+    expect(await handle(item, fake.browser, undefined, ALLOW_ALL)).toBe("returned");
     expect(host.calls).toHaveLength(2);
   });
 
@@ -494,7 +501,7 @@ describe("page files and one-time links", () => {
 
       expect(first.status).toBe(200);
       expect(second.status).toBe(403);
-      expect(await handle(item, fake.browser, help)).toBe("returned");
+      expect(await handle(item, fake.browser, help, ALLOW_ALL)).toBe("returned");
       expect(hits).toBeLessThanOrEqual(2);
       expect(hits).toBe(2);
       expect(await readFile(filePath)).toEqual(first.body);
@@ -520,5 +527,94 @@ describe("page files and one-time links", () => {
       await rm(dir, { recursive: true, force: true });
       await closeServer(server);
     }
+  });
+
+  it("asks capture policy for blob and once files, reports misses, and records engine_off", async () => {
+    const misses: CaptureMiss[] = [];
+    const engineOff: Omit<CaptureMiss, "reason">[] = [];
+
+    const host = createHost();
+    const fake = createBrowser(host.connectHost, "complete");
+    const restricted: HandoffPolicy = {
+      current: async () => ({ ...DEFAULT_POLICY, enabled: false }),
+      reportMiss: async (miss) => {
+        misses.push(miss);
+      },
+      recordEngineOff: async (miss) => {
+        engineOff.push(miss);
+      },
+    };
+    await handle(download({
+      id: 28260,
+      url: "blob:https://shop.test/off",
+      finalUrl: "blob:https://shop.test/off",
+      filename: "/downloads/a.zip",
+      fileSize: 1_000_000,
+      state: "complete",
+    }), fake.browser, undefined, restricted);
+    expect(host.calls).toHaveLength(0);
+    expect(misses[0]?.reason).toBe("off");
+
+    const skipOnce: HandoffPolicy = {
+      current: async () => ({ ...DEFAULT_POLICY, skip_sites: ["bank.vn"], min_bytes: 0 }),
+      reportMiss: async (miss) => {
+        misses.push(miss);
+      },
+      recordEngineOff: async () => undefined,
+    };
+    await handle(download({
+      id: 28261,
+      url: "https://bank.vn/once.zip",
+      finalUrl: "https://bank.vn/once.zip",
+      filename: "/downloads/once.zip",
+      fileSize: 100,
+      bytesReceived: 100,
+      state: "interrupted",
+      error: "SERVER_FORBIDDEN",
+    }), fake.browser, undefined, skipOnce);
+    expect(host.calls).toHaveLength(0);
+    expect(misses.at(-1)?.reason).toBe("once");
+
+    const sizeChecked: HandoffPolicy = {
+      current: async () => ({ ...DEFAULT_POLICY, types: ["*"], min_bytes: 500 }),
+      reportMiss: async (miss) => {
+        misses.push(miss);
+      },
+      recordEngineOff: async () => undefined,
+    };
+    const fake2 = createBrowser(host.connectHost, "in_progress");
+    const pendingItem = download({
+      id: 28262,
+      url: "blob:https://shop.test/tiny",
+      finalUrl: "blob:https://shop.test/tiny",
+      filename: "/downloads/tiny.zip",
+      fileSize: -1,
+      state: "in_progress",
+    });
+    await handle(pendingItem, fake2.browser, undefined, sizeChecked);
+    fake2.downloads.search.mockResolvedValue([{ ...pendingItem, fileSize: 10, state: "complete" }]);
+    fake2.emit({ id: 28262, state: { current: "complete" } });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(host.calls).toHaveLength(0);
+    expect(misses.at(-1)?.reason).toBe("small");
+
+    const deadHost = () => {
+      const port = new FakePort((raw, p) => {
+        const msg = raw as { type: string };
+        if (msg.type === "hello") queueMicrotask(() => p.close());
+      });
+      return port as unknown as chrome.runtime.Port;
+    };
+    const fake3 = createBrowser(deadHost, "complete");
+    await handle(download({
+      id: 28263,
+      url: "blob:https://shop.test/offline",
+      finalUrl: "blob:https://shop.test/offline",
+      filename: "/downloads/offline.zip",
+      fileSize: 1_000_000,
+      state: "complete",
+    }), fake3.browser, undefined, { ...ALLOW_ALL, recordEngineOff: async (miss) => void engineOff.push(miss) });
+    expect(engineOff).toHaveLength(1);
+    expect(engineOff[0]?.name).toBe("offline.zip");
   });
 });

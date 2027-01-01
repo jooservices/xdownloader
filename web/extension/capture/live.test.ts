@@ -692,4 +692,26 @@ describe("notice wiring", () => {
     expect(downloaded).toEqual(["https://files.example/a.zip"]);
     gates.shift()?.();
   });
+
+  it("forwards bypass modifier clicks to onBypass", async () => {
+    const hub = new Hub();
+    const seen: unknown[] = [];
+    installCaught({
+      call: async () => undefined as never,
+      engineOrigin: () => undefined,
+      session: () => undefined,
+      download: async () => 1,
+      open: () => undefined,
+      activeTab: async () => [],
+      onConnect: hub,
+      onBypass: (keys) => void seen.push(keys),
+      now: () => 1_000,
+      wait: () => new Promise(() => undefined),
+    });
+    const page = new Port("caught", { tab: { id: 9 } });
+    hub.connect(page);
+    await page.receive({ type: "bypass", alt: true, ctrl: false, shift: false });
+    await page.receive({ type: "bypass", alt: "bad", ctrl: false, shift: false });
+    expect(seen).toEqual([{ alt: true, ctrl: false, shift: false }]);
+  });
 });

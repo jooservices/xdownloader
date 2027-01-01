@@ -1,3 +1,4 @@
+import type { ModifierKeys } from "./policy.ts";
 import {
   HEALTH_GAP_MS,
   type Caller,
@@ -45,6 +46,7 @@ export interface LiveDeps {
   open(url: string): void;
   activeTab(): Promise<Array<{ id?: number | undefined }>>;
   onConnect: { addListener(listener: (port: LivePort) => void): void };
+  onBypass?(keys: ModifierKeys): void;
   now(): number;
   wait(ms: number): Promise<void>;
 }
@@ -68,7 +70,10 @@ interface PageRecord {
   port: LivePort;
 }
 
-type PageWire = { type: "ready"; href: string } | { type: "view" | "browser"; downloadId: string };
+type PageWire =
+  | { type: "ready"; href: string }
+  | { type: "view" | "browser"; downloadId: string }
+  | ({ type: "bypass" } & ModifierKeys);
 
 export function installCaught(deps: LiveDeps): CaughtLive {
   const pages = new Map<number, PageRecord>();
@@ -131,6 +136,10 @@ export function installCaught(deps: LiveDeps): CaughtLive {
     if (parsed.type === "ready") {
       pages.set(tabId, { href: parsed.href, port });
       flush(tabId, port);
+      return;
+    }
+    if (parsed.type === "bypass") {
+      deps.onBypass?.({ alt: parsed.alt, ctrl: parsed.ctrl, shift: parsed.shift });
       return;
     }
     if (parsed.type === "view") {
@@ -258,10 +267,16 @@ function kept(next: HandState): HandState {
   };
 }
 
+function parseBypass(row: Record<string, unknown>): PageWire | null {
+  if (typeof row.alt !== "boolean" || typeof row.ctrl !== "boolean" || typeof row.shift !== "boolean") return null;
+  return { type: "bypass", alt: row.alt, ctrl: row.ctrl, shift: row.shift };
+}
+
 function parsePage(message: unknown): PageWire | null {
   if (typeof message !== "object" || message === null) return null;
   const row = message as Record<string, unknown>;
   if (row.type === "ready" && typeof row.href === "string") return { type: "ready", href: row.href };
+  if (row.type === "bypass") return parseBypass(row);
   if (isCommand(row.type) && typeof row.downloadId === "string") return { type: row.type, downloadId: row.downloadId };
   return null;
 }

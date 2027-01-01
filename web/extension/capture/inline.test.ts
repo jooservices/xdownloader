@@ -355,5 +355,15 @@ describe("watchInline", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(failed.offers).toEqual([]);
+
+    const misses: string[] = [];
+    const bypassed = rig({ browser: "firefox" });
+    bypassed.tools.keyHeld = () => true;
+    bypassed.tools.reportMiss = async (miss) => {
+      misses.push(miss.reason);
+    };
+    await watchInline(bypassed.tools);
+    await expect(bypassed.fire(response())).resolves.toEqual({});
+    expect(misses).toEqual(["key"]);
   });
 });

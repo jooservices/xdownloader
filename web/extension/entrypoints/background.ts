@@ -4,7 +4,8 @@ import { handle, resumePending } from "../capture/handoff.ts";
 import { watchOnce } from "../capture/finished.ts";
 import { contextFor } from "../capture/context.ts";
 import { watchForms, type FormSessionArea, type FormTools } from "../capture/form.ts";
-import { inlineOfferKey, watchInline, type CapturePolicy, type InlineOffer, type InlineTools } from "../capture/inline.ts";
+import { inlineOfferKey, watchInline, type InlineOffer, type InlineTools } from "../capture/inline.ts";
+import { createPolicyStore, type PolicyStorageArea } from "../capture/policy.ts";
 import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
 import { headersFor } from "../capture/context.ts";
@@ -17,6 +18,24 @@ const extension = createBrowser(__BROWSER__, chrome);
 const bridge = createBridge(() => extension.connectHost() as unknown as HostPort);
 let capturedCount = 0;
 
+function readLocal(): PolicyStorageArea | undefined {
+  const area = globalThis.chrome?.storage?.local;
+  if (area === undefined) return undefined;
+  return {
+    get: (keys) => area.get(keys),
+    set: (items) => area.set(items),
+  };
+}
+
+const policyStore = createPolicyStore({
+  call: (method, path, body) => bridge.call(method, path, body),
+  listen: (kinds, onEvent) => bridge.listen(kinds, onEvent),
+  local: readLocal,
+  session: readSession,
+});
+
+void policyStore.sync();
+
 const caught = installCaught({
   call: (method, path, body, headers) => bridge.call(method, path, body, headers),
   engineOrigin: () => bridge.engineOrigin(),
@@ -27,6 +46,7 @@ const caught = installCaught({
   },
   activeTab: () => chrome.tabs.query({ active: true, currentWindow: true }),
   onConnect: chrome.runtime.onConnect,
+  onBypass: (keys) => policyStore.noteModifier(keys),
   now: () => Date.now(),
   wait: (ms) =>
     new Promise((resolve) => {
@@ -56,19 +76,21 @@ listenForDownloads(extension, (item) => {
     capturedCount += 1;
     // The count is stored before the handoff starts, so the handoff cannot disturb it.
     await chrome.storage.local.set({ lastDownloadId: item.id, capturedCount });
-    return handle(item, extension, () => caught.cookieHelp(item));
+    return handle(item, extension, () => caught.cookieHelp(item), policyStore);
   });
 });
 
 watchOnce(extension, (item) => {
-  void handle(item, extension);
+  void handle(item, extension, undefined, policyStore);
 });
 
 const inlineTools: InlineTools = {
   browser: __BROWSER__,
   permissions: chrome.permissions,
   webRequest: () => globalThis.chrome?.webRequest as unknown as ReturnType<InlineTools["webRequest"]>,
-  policy: () => bridge.call<CapturePolicy>("GET", "/capture-policy"),
+  policy: () => policyStore.current(),
+  reportMiss: (miss) => policyStore.reportMiss(miss),
+  keyHeld: (key) => policyStore.isKeyHeld(key),
   download: (url) => chrome.downloads.download({ url }),
   offer: async (offer: InlineOffer) => {
     const session = chrome.storage.session;
@@ -98,6 +120,10 @@ const formTools: FormTools = {
   },
   context: contextFor,
   call: (method, path, body, headers) => bridge.call(method, path, body, headers),
+  policy: () => policyStore.current(),
+  reportMiss: (miss) => policyStore.reportMiss(miss),
+  recordEngineOff: (miss) => policyStore.recordEngineOff(miss),
+  keyHeld: (key) => policyStore.isKeyHeld(key),
 };
 
 chrome.permissions.onAdded.addListener((added) => {
