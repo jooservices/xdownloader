@@ -1,0 +1,30 @@
+.preview-view { display: grid; gap: 14px; max-width: 980px; padding: 0 24px 48px; }
+.preview-view > * { min-width: 0; }
+.preview-media { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 5px; background: var(--scale-dark-8); object-fit: contain; }
+.preview-audio { display: block; width: 100%; min-height: 44px; }
+.preview-unavailable { display: grid; place-items: center; min-height: 360px; aspect-ratio: 16 / 9; border-radius: 5px; background: var(--scale-dark-8); color: var(--scale-dark-0); font-size: 16px; }
+.preview-archive { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.preview-rows { max-height: 340px; overflow: auto; }
+.preview-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 2px 12px; border-bottom: 1px solid var(--line); }
+.preview-row:last-child { border-bottom: 0; }
+.preview-row .mantine-Checkbox-root { flex: 1; min-width: 0; }
+.preview-row .mantine-Checkbox-label { overflow-wrap: anywhere; }
+.preview-select-all { justify-content: space-between; background: var(--raised); }
+.preview-count, .preview-size { flex: none; color: var(--ink-2); white-space: nowrap; }
+.preview-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.preview-total { color: var(--ink-2); }
+.preview-loading { display: grid; gap: 14px; max-width: 980px; padding: 0 24px 48px; }
+.preview-loading span { display: block; height: 96px; border-radius: 6px; background: var(--track); }
+.preview-loading span:first-child { height: 660px; }
+@media (max-width: 760px), (pointer: coarse) {
+  .preview-view, .preview-loading { padding: 0 16px 40px; }
+  .preview-unavailable { min-height: 210px; }
+  .preview-archive .mantine-Checkbox-inner { width: 44px; height: 44px; }
+  .preview-archive .mantine-Checkbox-input { width: 44px; height: 44px; border-color: var(--surface); background: var(--surface); }
+  .preview-archive .mantine-Checkbox-input:checked, .preview-archive .mantine-Checkbox-input[data-indeterminate] { border-color: var(--surface); background: var(--surface); }
+  .preview-archive .mantine-Checkbox-input:disabled { border-color: var(--surface); background: var(--surface); }
+  .preview-archive .mantine-Checkbox-inner::before { position: absolute; inset: 0; width: 20px; height: 20px; margin: auto; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); content: ""; pointer-events: none; }
+  .preview-archive .mantine-Checkbox-inner:has(.mantine-Checkbox-input:checked, .mantine-Checkbox-input[data-indeterminate])::before { border-color: var(--accent); background: var(--accent); }
+  .preview-archive .mantine-Checkbox-inner:has(.mantine-Checkbox-input:disabled)::before { border-color: var(--line); background: var(--ground); }
+  .preview-archive .mantine-Checkbox-icon { width: 20px; }
+}

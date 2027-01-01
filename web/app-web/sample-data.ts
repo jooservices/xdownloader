@@ -248,6 +248,14 @@ const sampleMissedCaptures: CaptureMiss[] = [{
   reason: "type",
 }];
 
+const sampleArchiveFiles = [
+  { path: "Da Lat 2", size: 3_100_000_000, selected: false, done: 0, encrypted: false },
+  { path: "Da Lat 2/IMG_2041.CR3", size: 31_200_000, selected: true, done: 0, encrypted: false },
+  { path: "Da Lat 2/IMG_2042.CR3", size: 30_800_000, selected: true, done: 0, encrypted: false },
+  { path: "Da Lat 2/Video cong chieu.mov", size: 1_400_000_000, selected: false, done: 0, encrypted: false },
+  { path: "Da Lat 2/Ghi chu.txt", size: 2_000_000, selected: false, done: 0, encrypted: false },
+];
+
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   const responseHeaders = new Headers(headers);
   responseHeaders.set("Content-Type", responseHeaders.get("Content-Type") ?? "application/json");
@@ -298,7 +306,7 @@ function sampleModules(): Module[] {
 }
 
 function capabilitiesReply(): Response {
-  return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams", "tags"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
+  return json({ version: "sample", api: "v1", modules: Object.keys(settings), capabilities: ["system.open", "media.streams", "files.partial", "tags"], conflicts: [], local: true, user: { name: "Sample", role: "admin" } });
 }
 
 function listReply(url: URL): Response {
@@ -333,21 +341,39 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/resolutions/res_video_sample": () => json(sampleVideoResolution),
 };
 
-/** Answers API reads locally with the sample values from the design file. */
-export function sampleResponse(request: Request): Response {
-  const url = new URL(request.url);
-  const path = url.pathname;
-  if (request.method !== "GET") return new Response(null, { status: 405 });
-  const fixed = fixedRoutes[path];
-  if (fixed !== undefined) return fixed(url);
-  const module = /^\/api\/v1\/modules\/([^/]+)\/settings$/.exec(path);
-  const moduleId = module?.[1];
+function archiveFilesResponse(request: Request, path: string): Response | Promise<Response> | undefined {
+  if (path !== "/api/v1/downloads/dl_3/files") return undefined;
+  if (request.method === "PATCH") {
+    return request.json().then((raw) => {
+      const body = raw as { paths: string[]; selected: boolean };
+      return json(sampleArchiveFiles.map((entry) => (body.paths.includes(entry.path) ? { ...entry, selected: body.selected } : entry)));
+    });
+  }
+  return request.method === "GET" ? json(sampleArchiveFiles) : undefined;
+}
+
+function contentResponse(url: URL): Response | undefined {
+  if (!/^\/api\/v1\/downloads\/[^/]+\/content$/.test(url.pathname)) return undefined;
+  const type = url.searchParams.get("path")?.endsWith(".mov") ? "video/quicktime" : "application/octet-stream";
+  return new Response(new Uint8Array(), { headers: { "Content-Type": type, "Accept-Ranges": "bytes" } });
+}
+
+function dynamicSampleResponse(url: URL): Response | undefined {
+  const moduleId = /^\/api\/v1\/modules\/([^/]+)\/settings$/.exec(url.pathname)?.[1];
   if (moduleId !== undefined) return settingsReply(moduleId);
-  const log = /^\/api\/v1\/downloads\/([^/]+)\/log$/.exec(path);
-  const logId = log?.[1];
+  const logId = /^\/api\/v1\/downloads\/([^/]+)\/log$/.exec(url.pathname)?.[1];
   if (logId !== undefined) return logReply(logId);
-  const download = /^\/api\/v1\/downloads\/([^/]+)$/.exec(path);
-  const downloadId = download?.[1];
-  if (downloadId !== undefined) return detailReply(downloadId);
-  return new Response(null, { status: 404 });
+  const downloadId = /^\/api\/v1\/downloads\/([^/]+)$/.exec(url.pathname)?.[1];
+  return downloadId === undefined ? undefined : detailReply(downloadId);
+}
+
+/** Answers API reads locally with the sample values from the design file. */
+export function sampleResponse(request: Request): Response | Promise<Response> {
+  const url = new URL(request.url);
+  const files = archiveFilesResponse(request, url.pathname);
+  if (files !== undefined) return files;
+  if (request.method !== "GET") return new Response(null, { status: 405 });
+  const fixed = fixedRoutes[url.pathname];
+  if (fixed !== undefined) return fixed(url);
+  return contentResponse(url) ?? dynamicSampleResponse(url) ?? new Response(null, { status: 404 });
 }

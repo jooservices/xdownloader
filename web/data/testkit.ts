@@ -1,5 +1,8 @@
 import { vi } from "vitest";
+import type { components } from "../api-client/schema.ts";
 import type { Download, Progress } from "./store.ts";
+
+type FileEntry = components["schemas"]["FileEntry"];
 
 export type Answer = "stream" | "down" | number;
 export type Call = { path: string; lastId: string | null; query: string };
@@ -109,6 +112,9 @@ export function startEngine() {
   const openingAnswers: Answer[] = [];
   const contents: string[] = [];
   const contentAnswers: Answer[] = [];
+  const files = new Map<string, FileEntry[]>();
+  const filePatches: { id: string; body: Record<string, unknown> }[] = [];
+  const fileAnswers: Answer[] = [];
   const operations: Body[] = [];
   const groups: Body[] = [];
   const linkChecks: Body[] = [];
@@ -129,6 +135,8 @@ export function startEngine() {
   let onCheckLinks: (body: Body) => Reply = (body) => replyJson(((body.links as string[] | undefined) ?? []).map((link) => ({ link, alive: null, size: null, code: null })));
   let onReverse: (id: string) => Reply = (id) => replyJson(operation({ ids: [id] }), 202);
   let onList: ((url: URL) => Response) | undefined;
+  let onFilesRead: ((id: string) => Reply) | undefined;
+  let onFilesWrite: ((id: string, body: Record<string, unknown>) => Reply) | undefined;
   let version = "1.0.0";
   let capabilities: string[] = [];
   let capabilitiesStatus = 200;
@@ -182,6 +190,31 @@ export function startEngine() {
       throw new TypeError("no answer");
     }
     return typeof answer === "number" ? problem(answer) : new Response("bytes", { status: 200, headers: { "content-type": "application/octet-stream" } });
+  }
+
+  async function readFiles(id: string): Promise<Response> {
+    const scripted = fileAnswers.shift();
+    if (scripted === "down") throw new TypeError("no answer");
+    if (typeof scripted === "number") return replyProblem(scripted, scripted === 422 ? "zip.damaged" : `test.${scripted}`);
+    if (onFilesRead !== undefined) return await onFilesRead(id);
+    const held = files.get(id);
+    return held === undefined ? replyProblem(404, "file.missing") : json(held);
+  }
+
+  async function writeFiles(id: string, request: Request): Promise<Response> {
+    const body = (await request.json()) as Record<string, unknown>;
+    filePatches.push({ id, body });
+    if (onFilesWrite !== undefined) return await onFilesWrite(id, body);
+    const scripted = fileAnswers.shift();
+    if (scripted === "down") throw new TypeError("no answer");
+    if (typeof scripted === "number") return replyProblem(scripted, scripted === 409 ? "files.fixed" : `test.${scripted}`);
+    const held = files.get(id);
+    if (held === undefined) return replyProblem(404, "file.missing");
+    const paths = body.paths as string[];
+    const selected = body.selected as boolean;
+    const next = held.map((entry) => (paths.includes(entry.path) ? { ...entry, selected } : entry));
+    files.set(id, next);
+    return json(next);
   }
 
   function log(url: URL, id: string): Response {
@@ -313,6 +346,10 @@ export function startEngine() {
     if (fromModule !== undefined) {
       return fromModule;
     }
+    const archive = /^\/api\/v1\/downloads\/(.+)\/files$/.exec(url.pathname)?.[1];
+    if (archive !== undefined) {
+      return request.method === "PATCH" ? writeFiles(archive, request) : readFiles(archive);
+    }
     const one = /^\/api\/v1\/downloads\/(.+)$/.exec(url.pathname)?.[1];
     if (request.method === "PATCH" && one !== undefined) {
       return patch(one, request.headers.get("if-match"), (await request.json()) as Record<string, unknown>);
@@ -338,6 +375,9 @@ export function startEngine() {
     openingAnswers,
     contents,
     contentAnswers,
+    files,
+    filePatches,
+    fileAnswers,
     operations,
     groups,
     linkChecks,
@@ -357,6 +397,8 @@ export function startEngine() {
     probing: (fn: (body: Body) => Reply) => void (onProbe = fn),
     creating: (fn: (body: Body) => Reply) => void (onCreate = fn),
     listing: (fn: (url: URL) => Response) => void (onList = fn),
+    readingFiles: (fn: (id: string) => Reply) => void (onFilesRead = fn),
+    writingFiles: (fn: (id: string, body: Record<string, unknown>) => Reply) => void (onFilesWrite = fn),
     script: (...next: Answer[]) => void answers.push(...next),
     setCapabilityList: (list: string[]) => void (capabilities = list),
     setVersion: (v: string) => void (version = v),
