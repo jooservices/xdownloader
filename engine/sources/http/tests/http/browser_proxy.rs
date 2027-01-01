@@ -34,44 +34,48 @@ async fn socks5_proxy(method: u8) -> (u16, Arc<Mutex<Vec<String>>>) {
 }
 
 async fn socks5_session(mut client: TcpStream, method: u8, seen: Arc<Mutex<Vec<String>>>) {
-    let mut greeting = [0_u8; 2];
-    if client.read_exact(&mut greeting).await.is_err() {
+    if !greeted(&mut client, method).await || method != 0 {
         return;
     }
-    let mut methods = vec![0_u8; usize::from(greeting[1])];
-    if client.read_exact(&mut methods).await.is_err()
-        || client.write_all(&[5, method]).await.is_err()
-        || method != 0
-    {
+    let Some(target) = asked_for(&mut client).await else {
         return;
-    }
-    let mut head = [0_u8; 4];
-    if client.read_exact(&mut head).await.is_err() {
-        return;
-    }
-    let host = match head[3] {
-        1 => {
-            let mut ip = [0_u8; 4];
-            let _ = client.read_exact(&mut ip).await;
-            std::net::Ipv4Addr::from(ip).to_string()
-        }
-        _ => {
-            let mut size = [0_u8; 1];
-            let _ = client.read_exact(&mut size).await;
-            let mut name = vec![0_u8; usize::from(size[0])];
-            let _ = client.read_exact(&mut name).await;
-            String::from_utf8_lossy(&name).into_owned()
-        }
     };
-    let mut port = [0_u8; 2];
-    let _ = client.read_exact(&mut port).await;
-    let target = format!("{host}:{}", u16::from_be_bytes(port));
     seen.lock().unwrap().push(target.clone());
     let Ok(mut upstream) = TcpStream::connect(target).await else {
         return;
     };
     let _ = client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+/// Reads the greeting and answers with the method chosen.
+async fn greeted(client: &mut TcpStream, method: u8) -> bool {
+    let mut greeting = [0_u8; 2];
+    if client.read_exact(&mut greeting).await.is_err() {
+        return false;
+    }
+    let mut methods = vec![0_u8; usize::from(greeting[1])];
+    client.read_exact(&mut methods).await.is_ok() && client.write_all(&[5, method]).await.is_ok()
+}
+
+/// Reads the request and returns `host:port`, for an address or for a name.
+async fn asked_for(client: &mut TcpStream) -> Option<String> {
+    let mut head = [0_u8; 4];
+    client.read_exact(&mut head).await.ok()?;
+    let host = if head[3] == 1 {
+        let mut ip = [0_u8; 4];
+        client.read_exact(&mut ip).await.ok()?;
+        std::net::Ipv4Addr::from(ip).to_string()
+    } else {
+        let mut size = [0_u8; 1];
+        client.read_exact(&mut size).await.ok()?;
+        let mut name = vec![0_u8; usize::from(size[0])];
+        client.read_exact(&mut name).await.ok()?;
+        String::from_utf8_lossy(&name).into_owned()
+    };
+    let mut port = [0_u8; 2];
+    client.read_exact(&mut port).await.ok()?;
+    Some(format!("{host}:{}", u16::from_be_bytes(port)))
 }
 
 async fn server() -> FakeServer {
