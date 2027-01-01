@@ -4,12 +4,16 @@ use async_trait::async_trait;
 use keyring_core::{Entry, Error};
 use xd_core::control::{Secret, SecretError, Secrets};
 
+pub mod file;
 pub mod linux;
 pub mod macos;
 pub mod memory;
+pub mod owner;
 pub mod windows;
 
+pub use file::{KeyFileVault, parse_hex_key};
 pub use memory::MemoryVault;
+pub use owner::owner_only;
 
 #[cfg(target_os = "linux")]
 use linux as system;
