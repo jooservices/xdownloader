@@ -433,18 +433,68 @@ pub async fn serve_with_clipboard(
     .await
 }
 
+/// Injectable dependencies for [`serve_inner`].
+struct RuntimeParts {
+    clipboard: Arc<dyn Clipboard>,
+    clock: Clock,
+    secrets: Arc<dyn Secrets>,
+}
+
+/// [`serve`] with a caller-provided secret store (used by tests to inject `KeyFileVault`).
+///
+/// # Errors
+/// Why it could not start; see [`StartError`].
+pub async fn serve_with_secrets(
+    options: Options,
+    stop: Stop,
+    all: Vec<Arc<dyn Module>>,
+    computer: Computer,
+    secrets: Arc<dyn Secrets>,
+) -> Result<(), StartError> {
+    let parts = RuntimeParts {
+        clipboard: Arc::from(xd_platform_os::clipboard::system()),
+        clock: Arc::new(commands::now_ms),
+        secrets,
+    };
+    serve_inner(options, stop, all, computer, parts).await
+}
+
 /// [`serve`] with a caller-provided clipboard adapter and clock (used by tests for deterministic time).
 ///
 /// # Errors
 /// Why it could not start; see [`StartError`].
 pub async fn serve_with_clock(
     options: Options,
-    mut stop: Stop,
-    mut all: Vec<Arc<dyn Module>>,
+    stop: Stop,
+    all: Vec<Arc<dyn Module>>,
     computer: Computer,
     clipboard: Arc<dyn Clipboard>,
     clock: Clock,
 ) -> Result<(), StartError> {
+    let secrets = secrets::build(
+        secrets::secrets_choice(&|name| std::env::var(name).ok()),
+        &options.home,
+    );
+    let parts = RuntimeParts {
+        clipboard,
+        clock,
+        secrets,
+    };
+    serve_inner(options, stop, all, computer, parts).await
+}
+
+async fn serve_inner(
+    options: Options,
+    mut stop: Stop,
+    mut all: Vec<Arc<dyn Module>>,
+    computer: Computer,
+    parts: RuntimeParts,
+) -> Result<(), StartError> {
+    let RuntimeParts {
+        clipboard,
+        clock,
+        secrets,
+    } = parts;
     let Computer { os, folder } = computer;
     if let Some(dir) = options.web_dir.as_ref().filter(|dir| !http::complete(dir)) {
         return Err(StartError::WebDir(dir.clone()));
@@ -471,10 +521,6 @@ pub async fn serve_with_clock(
     checksum::register(&mut all);
     let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
     let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
-    let secrets = secrets::build(
-        secrets::secrets_choice(&|name| std::env::var(name).ok()),
-        &options.home,
-    );
     let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let library_settings = settings.watch(xd_feature_library::MODULE);
@@ -512,7 +558,7 @@ pub async fn serve_with_clock(
     let app = Arc::new(
         download_app(
             &registry,
-            cx.files,
+            cx.files.clone(),
             &folder,
             desk,
             supervisor.clone(),
@@ -544,16 +590,8 @@ pub async fn serve_with_clock(
         log: log.clone(),
         clock: Arc::new(daily::system_clock),
     };
-    let features = feature_routes(
-        &pool,
-        &registry,
-        cx.downloads.clone(),
-        &ids,
-        files,
-        resolutions,
-        app.clone(),
-    )
-    .await?;
+    let features =
+        feature_routes(&pool, &registry, &cx, &ids, files, resolutions, app.clone()).await?;
     let copies = tokio::spawn(daily.run(stop.clone()));
     let after = tokio::spawn(runner.listen(stop.clone()));
     // Subscribe and reconcile waiting captures before starting the scheduler so no early failure
@@ -650,7 +688,7 @@ fn download_app(
 async fn feature_routes(
     pool: &xd_store_kit::Pool,
     registry: &RwLock<Registry>,
-    downloads: Arc<dyn Downloads>,
+    cx: &Context,
     ids: &[&str],
     files: Arc<DiskFiles>,
     resolutions: Arc<xd_feature_capture::app::resolve::Resolutions>,
@@ -658,13 +696,18 @@ async fn feature_routes(
 ) -> Result<Vec<xd_api_kit::Routes>, StartError> {
     let mut routes = http::insight(
         pool,
-        downloads,
+        cx.downloads.clone(),
         ids.iter().map(|id| (*id).to_owned()).collect(),
     )
     .await
     .map_err(StartError::Store)?;
     routes.extend(
         http::capture_with(pool, registry, resolutions)
+            .await
+            .map_err(StartError::Store)?,
+    );
+    routes.extend(
+        http::credentials(pool, cx.secrets.clone())
             .await
             .map_err(StartError::Store)?,
     );
@@ -1160,7 +1203,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let downloads: Arc<dyn Downloads> = Arc::new(unready::stubs::NoDownloads);
+        let (cx, _settings) = test_context(&Events(broadcast::channel(1).0));
         let files = disk(&dir.path().join("downloads")).unwrap();
         let registry = RwLock::new(Registry::default());
         let resolutions = http::resolutions(&registry).await;
@@ -1176,7 +1219,7 @@ mod tests {
             dir.path(),
             desk,
         ));
-        let err = feature_routes(&pool, &registry, downloads, &[], files, resolutions, app)
+        let err = feature_routes(&pool, &registry, &cx, &[], files, resolutions, app)
             .await
             .err()
             .expect("newer insight schema");
