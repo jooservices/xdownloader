@@ -5,7 +5,9 @@ import { build } from "vite";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const names = process.argv.slice(2);
-const targets = names.length > 0 ? names : ["chrome", "edge", "firefox"];
+// "preview" builds only the pages that tools open as plain pages (dist/preview); no name builds every browser and the preview.
+const previewOnly = names.length === 1 && names[0] === "preview";
+const targets = previewOnly ? [] : names.length > 0 ? names : ["chrome", "edge", "firefox"];
 
 function manifest(browser) {
   return {
@@ -67,21 +69,24 @@ for (const browser of targets) {
 
 const previewDir = resolve(here, "dist/preview");
 await buildBundle(previewDir, resolve(here, "entrypoints/caught-preview.tsx"), "caught-preview.js", true);
-await writeFile(
-  resolve(previewDir, "index.html"),
-  `<!doctype html>
+await writeFile(resolve(previewDir, "index.html"), previewPage("V68", "caught-preview", false));
+await buildBundle(previewDir, resolve(here, "entrypoints/popup-preview.tsx"), "popup-preview.js", false);
+await writeFile(resolve(previewDir, "popup.html"), previewPage("V69", "popup-preview", true));
+
+function previewPage(title, name, popup) {
+  return `<!doctype html>
 <html lang="vi">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>V68</title>
+    <title>${title}</title>${popup ? `\n    <link rel="stylesheet" href="./${name}.css" />` : ""}
   </head>
-  <body>
-    <script src="./caught-preview.js"></script>
+  <body>${popup ? '\n    <div id="app"></div>' : ""}
+    <script src="./${name}.js"></script>
   </body>
 </html>
-`,
-);
+`;
+}
 
 async function buildBundle(outDir, input, fileName, emptyOutDir) {
   await build({
@@ -103,7 +108,8 @@ async function buildBundle(outDir, input, fileName, emptyOutDir) {
           format: "iife",
           inlineDynamicImports: true,
           entryFileNames: fileName,
-          assetFileNames: "assets/[name]-[hash][extname]",
+          // The one stylesheet of a bundle is named after it, so that its page can link it.
+          assetFileNames: (asset) => (asset.names.some((name) => name.endsWith(".css")) ? fileName.replace(/\.js$/, ".css") : "assets/[name]-[hash][extname]"),
         },
       },
     },

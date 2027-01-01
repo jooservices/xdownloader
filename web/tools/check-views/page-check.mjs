@@ -21,11 +21,11 @@ export function loadAxe() {
 }
 
 /** Keeps the page on its own site: a request to another site is stopped and its origin is remembered. */
-export function blockOutside(baseUrl, origins) {
-  const own = new URL(baseUrl).origin;
+export function blockOutside(baseUrl, origins, extensionUrl) {
+  const own = [baseUrl, extensionUrl].filter((url) => url !== undefined).map((url) => new URL(url).origin);
   return (route) => {
     const { origin } = new URL(route.request().url());
-    if (origin === own) {
+    if (own.includes(origin)) {
       return route.continue();
     }
     origins.add(origin);
@@ -73,8 +73,9 @@ async function pictureFaults({ page, expect, view, config, job }) {
 export async function checkView(context) {
   const { page, view, config, job, axeSource } = context;
   const outside = new Set();
-  await page.route('**/*', blockOutside(job.baseUrl, outside));
-  const response = await page.goto(view.path, { waitUntil: 'networkidle' });
+  await page.route('**/*', blockOutside(job.baseUrl, outside, job.extension?.baseUrl));
+  const address = view.host === 'extension' ? new URL(view.path, job.extension.baseUrl).href : view.path;
+  const response = await page.goto(address, { waitUntil: 'networkidle' });
   if (response === null || !response.ok()) {
     const status = response === null ? 'nothing' : response.status();
     return [fault('address', `address ${view.path} answered ${status}`)];

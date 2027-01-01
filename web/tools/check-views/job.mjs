@@ -80,6 +80,11 @@ export function appCommand(port) {
   return `npm run dev -w @xdownloader/app-web -- --mode sample --host 127.0.0.1 --port ${port} --strictPort`;
 }
 
+/** The preview of the extension (its popup and its page over a web page) with the sample data. */
+export function extensionCommand(port) {
+  return `npm run preview -w @xdownloader/extension -- --port ${port} --strictPort`;
+}
+
 export function readJob(env) {
   const text = env[JOB_ENV];
   if (text === undefined) {

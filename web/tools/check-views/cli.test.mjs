@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { run } from './cli.mjs';
-import { appCommand, JOB_ENV } from './job.mjs';
+import { appCommand, extensionCommand, JOB_ENV } from './job.mjs';
 import { USAGE } from './options.mjs';
 import { readReport } from './runner.mjs';
 
@@ -36,6 +36,7 @@ describe('run', () => {
     const deps = {
       tmp,
       appCommand,
+      extensionCommand,
       env: { KEEP: 'yes' },
       freePort: async () => ports.shift(),
       spawnRunner: async (call) => {
@@ -118,6 +119,28 @@ describe('run', () => {
     assert.deepEqual(job.app, { command: appCommand(4567), cwd: root });
   });
 
+  it('starts no preview of the extension for views of the app', async () => {
+    const { job } = await start(['V13'], { ports: [4567] });
+    assert.equal(job.extension, null);
+  });
+
+  it('starts only the preview of the extension for a view of the extension, on its own port', async () => {
+    const { job } = await start(['V69'], { ports: [4568] });
+    assert.equal(job.app, null);
+    assert.equal(job.baseUrl, 'http://127.0.0.1:4568');
+    assert.deepEqual(job.extension, { baseUrl: 'http://127.0.0.1:4568', command: extensionCommand(4568), cwd: root });
+  });
+
+  it('starts the app and the preview together for views of both, and keeps a given address for the app', async () => {
+    const both = await start(['V13', 'V69'], { ports: [4567, 4568] });
+    assert.equal(both.job.baseUrl, 'http://127.0.0.1:4567');
+    assert.equal(both.job.extension.baseUrl, 'http://127.0.0.1:4568');
+    const given = await start(['V13', 'V69', '--url', 'http://127.0.0.1:5173'], { ports: [4568] });
+    assert.equal(given.job.app, null);
+    assert.equal(given.job.baseUrl, 'http://127.0.0.1:5173');
+    assert.equal(given.job.extension.baseUrl, 'http://127.0.0.1:4568');
+  });
+
   it('looks for the pictures in docs/design unless told otherwise', async () => {
     const { job } = await start(['V13']);
     assert.equal(job.pictures, `${root}/docs/design`);
@@ -127,7 +150,7 @@ describe('run', () => {
 
   it('checks every view of the table when none is named', async () => {
     const { job } = await start([]);
-    assert.deepEqual(job.views.map((view) => view.code), ['V02', 'V08', 'V10', 'V13', 'V14', 'V15', 'V16', 'V17', 'V18', 'V19', 'V20', 'V21', 'V22', 'V23', 'V24', 'V26', 'V28', 'V30', 'V35', 'V39', 'V47', 'V48', 'V49', 'V50']);
+    assert.deepEqual(job.views.map((view) => view.code), ['V02', 'V08', 'V10', 'V13', 'V14', 'V15', 'V16', 'V17', 'V18', 'V19', 'V20', 'V21', 'V22', 'V23', 'V24', 'V26', 'V28', 'V30', 'V35', 'V39', 'V47', 'V48', 'V49', 'V50', 'V69']);
   });
 
   it('takes a table of views of its own', async () => {

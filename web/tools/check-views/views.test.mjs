@@ -73,6 +73,17 @@ describe('views', () => {
     await refused('ready.json', { V13: { path: '/x', ready: 4 } }, /V13: "ready" must be a selector/);
   });
 
+  it('accepts a view of the extension and refuses another host', async () => {
+    const ok = { V69: { path: '/popup.html', host: 'extension', ready: '.missed-row' } };
+    assert.deepEqual(await loadViews(await table('host.json', ok)), ok);
+    await refused('host-bad.json', { V69: { path: '/x', host: 'desktop' } }, /V69: "host" must be "app" or "extension"/);
+  });
+
+  it('registers V69, the popup of the extension, with the sample data of its preview', async () => {
+    const entries = await loadViews(DEFAULT_VIEWS);
+    assert.deepEqual(entries.V69, { path: '/popup.html', host: 'extension', ready: '.missed-row' });
+  });
+
   const entries = {
     V15: { path: '/b' },
     V08: { path: '/a' },

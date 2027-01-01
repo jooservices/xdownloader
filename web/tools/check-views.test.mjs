@@ -1,7 +1,7 @@
 // The cases of XDWL-204, run on the program itself: node web/tools/check-views.mjs.
 // The pages come from test-support; nothing leaves 127.0.0.1.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -134,6 +134,30 @@ describe('check-views.mjs', () => {
       socket.once('error', () => resolve(true));
     });
     assert.equal(gone, true, 'the app is still running');
+  });
+
+  it('starts the preview of the extension for a view of the extension, checks it and stops it', LONG, async () => {
+    const dir = path.join(root, 'extension');
+    await mkdir(dir, { recursive: true });
+    const views = path.join(dir, 'views.json');
+    await writeFile(views, JSON.stringify({ V69: { path: '/approved', host: 'extension' } }));
+    const port = await freePort();
+    const server = path.join(import.meta.dirname, 'test-support', 'server.mjs');
+    const lines = [];
+    const io = { out: (line) => lines.push(line), err: (line) => lines.push(line) };
+    const deps = { ...realDeps(), tmp: dir, freePort: async () => port, extensionCommand: () => `"${process.execPath}" "${server}" ${port}` };
+    const argv = ['V69', '--views', views, '--pictures', path.join(dir, 'none')];
+    const code = await run({ argv, configs: [[1440, 900, 'light', 'vi']], root: path.resolve(import.meta.dirname, '..', '..'), io, deps });
+    assert.equal(code, 0, lines.join('\n'));
+    assert.ok(lines.includes('check-views: ok, 1 view in 1 size'));
+  });
+
+  it('AC1: V69, the popup of the extension, opens with its sample data and has no fault at any of the sizes', LONG, async () => {
+    const run = await runCli(['V69'], root);
+    assert.equal(run.code, 0, run.output);
+    assert.match(run.output, /^V69: no picture V69-desktop\.png, not compared$/m);
+    assert.match(run.output, /^check-views: ok, 1 view in 6 sizes$/m);
+    assert.doesNotMatch(run.output, /axe/);
   });
 
   it('keeps the sizes of the ticket', async () => {

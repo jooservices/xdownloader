@@ -8,6 +8,7 @@
     "build:chrome": "node build.mjs chrome",
     "build:edge": "node build.mjs edge",
     "build:firefox": "node build.mjs firefox",
+    "preview": "node build.mjs preview && vite preview --outDir dist/preview --host 127.0.0.1",
     "test": "vitest run --coverage && node build.mjs chrome && playwright test"
   },
   "dependencies": {
