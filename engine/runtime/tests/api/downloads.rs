@@ -1174,3 +1174,109 @@ async fn curl_overrides_and_conflicting_url_and_curl_behave_cleanly() {
         .await;
     op_neither.problem(422, "operation.invalid");
 }
+
+#[tokio::test]
+async fn curl_insecure_tls_consent_stored_per_download_and_shown_in_view_ac1() {
+    let rig = rig().await;
+    let url = "https://self-signed.example.test/archive.bin";
+    let curl_k = format!("curl -k '{url}' -H 'Authorization: Bearer tok-551'");
+
+    // Without consent or with false, -k is refused with curl.needs_consent.
+    for body in [
+        json!({ "curl": curl_k }),
+        json!({ "curl": curl_k, "insecure_tls_consent": false }),
+    ] {
+        rig.post(DOWNLOADS, &body)
+            .await
+            .problem(422, "curl.needs_consent");
+    }
+
+    // With insecure_tls_consent: true, -k is accepted, stored per download and shown in its view.
+    let created = rig
+        .post(
+            DOWNLOADS,
+            &json!({ "curl": curl_k, "insecure_tls_consent": true }),
+        )
+        .await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(created.body["insecure_tls_consent"], true);
+    assert!(!created.body.to_string().contains("tok-551"));
+    let consented_id = id_of(&created);
+    let stored = rig.fake.snapshot(&consented_id);
+    assert_eq!(
+        stored.request.options.get(xd_net_kit::TLS_OPTION),
+        Some(&json!({ "insecure": true }))
+    );
+
+    let view = rig.get(&format!("{DOWNLOADS}/{consented_id}")).await;
+    assert_eq!(view.status, 200);
+    assert_eq!(view.body["insecure_tls_consent"], true);
+
+    // Plain URL and non-k cURL never activate insecure TLS, even if insecure_tls_consent is true.
+    let plain = rig
+        .post(
+            DOWNLOADS,
+            &json!({ "url": url, "insecure_tls_consent": true }),
+        )
+        .await;
+    assert_eq!(plain.status, 201, "{}", plain.body);
+    assert_eq!(plain.body["insecure_tls_consent"], false);
+    let plain_id = id_of(&plain);
+    assert!(
+        !rig.fake
+            .snapshot(&plain_id)
+            .request
+            .options
+            .contains_key(xd_net_kit::TLS_OPTION)
+    );
+
+    let safe_curl = rig
+        .post(
+            DOWNLOADS,
+            &json!({ "curl": format!("curl '{url}'"), "insecure_tls_consent": true }),
+        )
+        .await;
+    assert_eq!(safe_curl.status, 201, "{}", safe_curl.body);
+    assert_eq!(safe_curl.body["insecure_tls_consent"], false);
+    let safe_id = id_of(&safe_curl);
+    assert!(
+        !rig.fake
+            .snapshot(&safe_id)
+            .request
+            .options
+            .contains_key(xd_net_kit::TLS_OPTION)
+    );
+
+    // GET /downloads shows consent only on the consented download.
+    let page = rig.get(DOWNLOADS).await;
+    let items = page.body["items"].as_array().unwrap();
+    let flag_of = |id: &str| {
+        items.iter().find(|item| item["id"] == id).unwrap()["insecure_tls_consent"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(flag_of(&consented_id));
+    assert!(!flag_of(&plain_id));
+    assert!(!flag_of(&safe_id));
+
+    // Batch add operation also accepts -k only when insecure_tls_consent is true.
+    let op_ok = rig
+        .post(
+            "/api/v1/operations",
+            &json!({
+                "action": "add",
+                "links": [{ "curl": curl_k, "insecure_tls_consent": true }]
+            }),
+        )
+        .await;
+    assert_eq!(op_ok.status, 202, "{}", op_ok.body);
+    let op_id = op_ok.body["results"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        rig.fake
+            .snapshot(op_id)
+            .request
+            .options
+            .get(xd_net_kit::TLS_OPTION),
+        Some(&json!({ "insecure": true }))
+    );
+}

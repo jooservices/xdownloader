@@ -208,6 +208,7 @@ pub struct Download {
     pub failure: Option<Failure>,
     pub extras: Extras,
     pub resumable: bool,
+    pub insecure_tls_consent: bool,
     pub verified: String,
     pub scan: String,
     pub presence: &'static str,
@@ -289,6 +290,9 @@ pub struct NewDownload {
     #[serde(default)]
     #[schema(value_type = String)]
     pub curl: Option<String>,
+    #[serde(default)]
+    #[schema(value_type = bool)]
+    pub insecure_tls_consent: Option<bool>,
     #[schema(value_type = String)]
     pub method: Option<String>,
     #[schema(value_type = Vec<Header>)]

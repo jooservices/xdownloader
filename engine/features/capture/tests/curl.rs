@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use xd_core::source::Purpose;
-use xd_feature_capture::domain::curl::{CurlError, parse};
+use xd_feature_capture::domain::curl::{CurlError, parse, parse_with_consent};
 
 fn assert_no_secrets_in(text: &str, forbidden: &[&str]) {
     for secret in forbidden {
@@ -254,6 +254,26 @@ fn test_insecure_requires_consent() {
         parse("curl -Lk https://self-signed.test/file.bin").unwrap_err(),
         CurlError::NeedsConsent
     );
+}
+
+#[test]
+fn test_insecure_accepted_only_with_explicit_consent_ac1() {
+    assert_eq!(
+        parse_with_consent("curl -k https://self-signed.test/file.bin", false).unwrap_err(),
+        CurlError::NeedsConsent
+    );
+
+    let short = parse_with_consent("curl -k https://self-signed.test/file.bin", true).unwrap();
+    assert_eq!(short.link, "https://self-signed.test/file.bin");
+    assert_eq!(short.options["curl"]["insecure_tls"], true);
+
+    let long =
+        parse_with_consent("curl --insecure https://self-signed.test/file.bin", true).unwrap();
+    assert_eq!(long.options["curl"]["insecure_tls"], true);
+
+    // Without -k / --insecure, consent does not mark the request as insecure.
+    let normal = parse_with_consent("curl https://normal.test/file.bin", true).unwrap();
+    assert!(!normal.options.contains_key("curl"));
 }
 
 #[test]

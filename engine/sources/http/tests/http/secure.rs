@@ -1,9 +1,11 @@
-use crate::common::{MapLane, TcpLane, only_item, permanent, request};
+use crate::common::{MapLane, TcpLane, collect, only_item, open_with, permanent, request};
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use xd_core::source::{Source, SourceError};
+use xd_net_kit::TLS_OPTION;
 use xd_source_http::HttpSource;
-use xd_test_kit::FakeServer;
+use xd_test_kit::{Act, FakeServer};
 
 async fn tls_server() -> FakeServer {
     let server = FakeServer::start_tls(1).await;
@@ -100,4 +102,62 @@ async fn a_secure_link_without_a_port_goes_to_443_and_a_plain_one_to_80() {
     let seen = lane.seen.lock().unwrap().clone();
     let asked: Vec<_> = seen.iter().map(|to| (to.host.as_str(), to.port)).collect();
     assert_eq!(asked, [("files.example", 443), ("files.example", 80)]);
+}
+
+#[tokio::test]
+async fn per_request_insecure_tls_allows_self_signed_only_for_that_request_ac1() {
+    let server = tls_server().await;
+    let source = HttpSource::new();
+
+    let mut consented = request(&format!("{}/a", server.url));
+    consented
+        .options
+        .insert(TLS_OPTION.into(), json!({ "insecure": true }));
+    let probe = source.probe(&consented, &TcpLane).await.unwrap();
+    let item = only_item(probe);
+    assert_eq!(item.size, Some(100));
+    let bytes = collect(open_with(&source, &consented, &item, 0..100).await.unwrap()).await;
+    assert_eq!(bytes.len(), 100);
+
+    // Another request on the same HttpSource without consent still rejects the self-signed cert.
+    let plain = request(&format!("{}/a", server.url));
+    let err = source.probe(&plain, &TcpLane).await.err().unwrap();
+    assert_eq!(permanent(err).code, "tls.invalid");
+
+    // False or malformed tls option fails closed and keeps certificate verification enabled.
+    for bad in [
+        json!({ "insecure": false }),
+        json!("yes"),
+        json!({ "extra": 1 }),
+    ] {
+        let mut req = request(&format!("{}/a", server.url));
+        req.options.insert(TLS_OPTION.into(), bad);
+        let err = source.probe(&req, &TcpLane).await.err().unwrap();
+        assert_eq!(permanent(err).code, "tls.invalid");
+    }
+}
+
+#[tokio::test]
+async fn insecure_tls_does_not_carry_across_redirect_to_another_host_ac1() {
+    let first = tls_server().await;
+    let second = tls_server().await;
+    first.script("/same", vec![Act::Redirect("/a".into())]);
+    first.script("/cross", vec![Act::Redirect(format!("{}/a", second.url))]);
+    let source = HttpSource::new();
+
+    // Same-origin redirect keeps the per-download consent.
+    let mut same = request(&format!("{}/same", first.url));
+    same.options
+        .insert(TLS_OPTION.into(), json!({ "insecure": true }));
+    let probe = source.probe(&same, &TcpLane).await.unwrap();
+    assert_eq!(only_item(probe).size, Some(100));
+
+    // Cross-origin redirect (another host/port) restores strict certificate checks.
+    let mut cross = request(&format!("{}/cross", first.url));
+    cross
+        .options
+        .insert(TLS_OPTION.into(), json!({ "insecure": true }));
+    let err = source.probe(&cross, &TcpLane).await.err().unwrap();
+    assert_eq!(permanent(err).code, "tls.invalid");
+    assert!(second.requests.lock().unwrap().is_empty());
 }

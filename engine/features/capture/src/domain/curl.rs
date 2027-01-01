@@ -62,6 +62,19 @@ impl std::error::Error for CurlError {}
 /// Returns [`CurlError`] if the text is not a valid `curl` command, uses an unsupported option,
 /// tries to read a local file, or passes `-k` / `--insecure`.
 pub fn parse(command: &str) -> Result<Request, CurlError> {
+    parse_with_consent(command, false)
+}
+
+/// Parses a pasted `curl` command into a [`Request`], accepting `-k` / `--insecure` only when
+/// `allow_insecure_tls` is `true`.
+///
+/// When `-k` / `--insecure` is present and `allow_insecure_tls` is `true`,
+/// `options["curl"]["insecure_tls"]` is set to `true`.
+///
+/// # Errors
+/// Returns [`CurlError`] if the text is not a valid `curl` command, uses an unsupported option,
+/// tries to read a local file, or passes `-k` / `--insecure` while `allow_insecure_tls` is `false`.
+pub fn parse_with_consent(command: &str, allow_insecure_tls: bool) -> Result<Request, CurlError> {
     let tokens = tokenize(command)?;
     let mut iter = tokens.into_iter();
     let Some(program) = iter.next() else {
@@ -72,7 +85,7 @@ pub fn parse(command: &str) -> Result<Request, CurlError> {
     }
     let mut parser = Parser::default();
     parser.parse_all(&mut iter)?;
-    parser.into_request()
+    parser.into_request(allow_insecure_tls)
 }
 
 fn is_curl_command(program: &str) -> bool {
@@ -682,13 +695,14 @@ impl Parser {
         }
     }
 
-    fn into_request(self) -> Result<Request, CurlError> {
+    fn into_request(self, allow_insecure_tls: bool) -> Result<Request, CurlError> {
         let Some(link) = self.link else {
             return Err(CurlError::NotCurl);
         };
-        if self.needs_consent {
+        if self.needs_consent && !allow_insecure_tls {
             return Err(CurlError::NeedsConsent);
         }
+        let insecure_tls = self.needs_consent && allow_insecure_tls;
         let method = self.method.unwrap_or_else(|| {
             if self.body.is_some() {
                 "POST".to_owned()
@@ -696,7 +710,12 @@ impl Parser {
                 "GET".to_owned()
             }
         });
-        let options = build_curl_options(self.compressed, self.follow_redirects, self.output_name);
+        let options = build_curl_options(
+            self.compressed,
+            self.follow_redirects,
+            self.output_name,
+            insecure_tls,
+        );
         Ok(Request {
             link,
             method,
@@ -713,6 +732,7 @@ fn build_curl_options(
     compressed: bool,
     follow_redirects: bool,
     output_name: Option<String>,
+    insecure_tls: bool,
 ) -> BTreeMap<String, Value> {
     let mut map = Map::new();
     if compressed {
@@ -720,6 +740,9 @@ fn build_curl_options(
     }
     if follow_redirects {
         map.insert("follow_redirects".to_owned(), Value::Bool(true));
+    }
+    if insecure_tls {
+        map.insert("insecure_tls".to_owned(), Value::Bool(true));
     }
     if let Some(name) = output_name {
         map.insert("name".to_owned(), Value::String(name));

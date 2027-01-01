@@ -311,6 +311,15 @@ fn curl_name(request: &Request) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn curl_insecure(request: &Request) -> bool {
+    request
+        .options
+        .get("curl")
+        .and_then(|curl| curl.get("insecure_tls"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 impl NewDownload {
     /// The download for the core from a plain URL.
     pub(super) fn build(self) -> Result<New, Problem> {
@@ -343,6 +352,12 @@ impl NewDownload {
             .map(|(name, value)| Header { name, value })
             .collect();
         let fallback_name = curl_name(&parsed);
+        if self.insecure_tls_consent.unwrap_or(false) && curl_insecure(&parsed) {
+            parsed.options.insert(
+                xd_net_kit::TLS_OPTION.to_owned(),
+                xd_net_kit::insecure_tls_value(),
+            );
+        }
         self.finish(parsed, base_headers, fallback_name)
     }
 
@@ -439,6 +454,9 @@ impl DownloadChange {
         let mut request = current.clone();
         if let Some(url) = &self.url {
             check_url(url)?;
+            if url != &current.link {
+                request.options.remove(xd_net_kit::TLS_OPTION);
+            }
             request.link.clone_from(url);
         }
         if let Some(headers) = &self.headers {
@@ -512,6 +530,7 @@ pub(super) fn download(
         failure,
         extras: visible_extras_of(&s.request),
         resumable: false,
+        insecure_tls_consent: xd_net_kit::insecure_tls_of(&s.request),
         verified,
         scan,
         presence: presence.as_str(),
