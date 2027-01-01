@@ -30,12 +30,23 @@ use xd_core::{
 };
 
 use crate::{
-    connect, is_localhost, is_private, private_address,
+    connect, is_localhost, is_private,
     proxy::{Proxy, ResolvedKind, ResolvedProxy, resolve},
+    refuse_private_host,
     session::Session,
     tls::{InsecureTls, insecure_config},
     tunnel::{http_connect, socks4_connect, socks5_connect},
 };
+
+/// The certificates the system trusts, each one in DER form.
+#[must_use]
+pub fn system_certificates() -> Vec<Vec<u8>> {
+    rustls_native_certs::load_native_certs()
+        .certs
+        .into_iter()
+        .map(|certificate| certificate.as_ref().to_vec())
+        .collect()
+}
 
 /// Sends requests over the stream of a lane.
 pub struct Client {
@@ -50,7 +61,12 @@ impl Client {
     /// Trusts the certificates of the system. HTTP/2 is on.
     pub fn system() -> Self {
         let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        roots.add_parsable_certificates(
+            system_certificates()
+                .into_iter()
+                .map(CertificateDer::from)
+                .collect::<Vec<_>>(),
+        );
         Self::with_roots(&roots)
     }
 
@@ -285,16 +301,14 @@ fn resolve_for(
     let scheme = if target.secure { "https" } else { "http" };
     let resolved = resolve(proxy, scheme, &target.endpoint.host, target.endpoint.port)
         .map_err(SourceError::Permanent)?;
-    if resolved.is_some()
-        && target.purpose == Purpose::Page
-        && is_private_host(&target.endpoint.host)
-    {
-        return Err(SourceError::Permanent(private_address()));
+    if resolved.is_some() {
+        refuse_private_host(&target.endpoint.host, target.purpose)
+            .map_err(SourceError::Permanent)?;
     }
     Ok(resolved)
 }
 
-fn is_private_host(host: &str) -> bool {
+pub(crate) fn is_private_host(host: &str) -> bool {
     is_localhost(host) || host.parse::<IpAddr>().is_ok_and(is_private)
 }
 
@@ -493,7 +507,9 @@ fn broken(_: hyper::Error) -> Failed {
     Failed::Source(interrupted())
 }
 
-fn connect_error(failure: Failure) -> SourceError {
+/// A failed connection as the engine reports it: unreachable is worth another try, any other
+/// code is final.
+pub fn connect_error(failure: Failure) -> SourceError {
     if failure.code == "network.unreachable" {
         interrupted()
     } else {
