@@ -1,6 +1,10 @@
 /** The environment variable that carries the job from check-views.mjs to the Playwright runner. */
 export const JOB_ENV = 'XDL_CHECK_VIEWS';
 
+function server({ command, cwd }, url) {
+  return { command, cwd, url, reuseExistingServer: false, timeout: 120_000, stdout: 'ignore', stderr: 'pipe' };
+}
+
 /** The configuration of the Playwright run of one job. */
 export function buildConfig(job) {
   const config = {
@@ -18,16 +22,15 @@ export function buildConfig(job) {
     // and of the coverage stay the lines of the file. Only the spec and the config are transformed.
     build: { external: ['**/check-views/!(*.spec|*.config).mjs'] },
   };
+  const servers = [];
   if (job.app !== null) {
-    config.webServer = {
-      command: job.app.command,
-      cwd: job.app.cwd,
-      url: job.baseUrl,
-      reuseExistingServer: false,
-      timeout: 120_000,
-      stdout: 'ignore',
-      stderr: 'pipe',
-    };
+    servers.push(server(job.app, job.baseUrl));
+  }
+  if (job.extension) {
+    servers.push(server(job.extension, job.extension.baseUrl));
+  }
+  if (servers.length > 0) {
+    config.webServer = servers;
   }
   return config;
 }

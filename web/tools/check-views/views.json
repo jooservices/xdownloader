@@ -22,5 +22,6 @@
   "V47": { "path": "/settings?q=k%E1%BA%BFt%20n%E1%BB%91i" },
   "V48": { "path": "/settings/general" },
   "V49": { "path": "/settings/downloads" },
-  "V50": { "path": "/settings/capture", "ready": "[aria-label='Loại file']" }
+  "V50": { "path": "/settings/capture", "ready": "[aria-label='Loại file']" },
+  "V69": { "path": "/popup.html", "host": "extension", "ready": ".missed-row" }
 }

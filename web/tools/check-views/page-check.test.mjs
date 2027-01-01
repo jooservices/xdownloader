@@ -94,6 +94,13 @@ describe('page-check', () => {
     ]);
   });
 
+  it('opens a view of the extension at the address of its preview and lets that address through', async () => {
+    const page = fakePage();
+    const job = { baseUrl: 'http://127.0.0.1:1', extension: { baseUrl: 'http://127.0.0.1:2' }, pictures };
+    await checkView(context(page, { job, view: { code: 'V69', path: '/popup.html', host: 'extension' } }));
+    assert.deepEqual(page.seen[1], ['goto', 'http://127.0.0.1:2/popup.html', { waitUntil: 'networkidle' }]);
+  });
+
   it('waits for the element a view says marks it ready', async () => {
     const page = fakePage();
     await checkView(context(page, { view: { ...view, ready: '[role=grid]' } }));
@@ -213,6 +220,16 @@ describe('blockOutside', () => {
     blockOutside('http://127.0.0.1:4173', origins)(one);
     assert.deepEqual(one.done, ['continue']);
     assert.equal(origins.size, 0);
+  });
+
+  it('lets a second own site through, the preview of the extension', () => {
+    const origins = new Set();
+    const one = route('http://127.0.0.1:4174/popup-preview.js');
+    blockOutside('http://127.0.0.1:4173', origins, 'http://127.0.0.1:4174')(one);
+    assert.deepEqual(one.done, ['continue']);
+    const none = route('http://127.0.0.1:4175/x');
+    blockOutside('http://127.0.0.1:4173', origins, undefined)(none);
+    assert.deepEqual(none.done, ['abort blockedbyclient']);
   });
 
   it('stops every other site and remembers where it was', () => {

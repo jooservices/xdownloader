@@ -19,10 +19,13 @@ function problem(code, entry) {
   if (entry.ready !== undefined && typeof entry.ready !== 'string') {
     return `${code}: "ready" must be a selector`;
   }
+  if (entry.host !== undefined && entry.host !== 'app' && entry.host !== 'extension') {
+    return `${code}: "host" must be "app" or "extension"`;
+  }
   return null;
 }
 
-/** Reads a table: view code to { path, ready? }. A wrong table is a UsageError that says what is wrong. */
+/** Reads a table: view code to { path, host?, ready? }; host is "app" (the default) or "extension" (its preview). A wrong table is a UsageError that says what is wrong. */
 export async function loadViews(file) {
   const name = toPosix(file);
   let table;

@@ -38,7 +38,7 @@ describe('buildConfig', () => {
   it('starts the app and waits for its address when none runs', () => {
     const app = { command: 'npm run dev', cwd: 'C:/repo' };
     const { webServer } = buildConfig({ ...job, app });
-    assert.deepEqual(webServer, {
+    assert.deepEqual(webServer, [{
       command: 'npm run dev',
       cwd: 'C:/repo',
       url: 'http://127.0.0.1:4321',
@@ -46,7 +46,23 @@ describe('buildConfig', () => {
       timeout: 120_000,
       stdout: 'ignore',
       stderr: 'pipe',
-    });
+    }]);
+  });
+
+  it('starts the preview of the extension, and both servers when the app is needed too', () => {
+    const extension = { baseUrl: 'http://127.0.0.1:4322', command: 'npm run preview', cwd: 'C:/repo' };
+    const { webServer } = buildConfig({ ...job, extension });
+    assert.deepEqual(webServer, [{
+      command: 'npm run preview',
+      cwd: 'C:/repo',
+      url: 'http://127.0.0.1:4322',
+      reuseExistingServer: false,
+      timeout: 120_000,
+      stdout: 'ignore',
+      stderr: 'pipe',
+    }]);
+    const both = buildConfig({ ...job, app: { command: 'npm run dev', cwd: 'C:/repo' }, extension }).webServer;
+    assert.deepEqual(both.map((server) => server.command), ['npm run dev', 'npm run preview']);
   });
 
   it('builds the configuration of the job in the environment', () => {

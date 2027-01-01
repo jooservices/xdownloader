@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { appCommand, JOB_ENV, toPosix } from './job.mjs';
+import { appCommand, extensionCommand, JOB_ENV, toPosix } from './job.mjs';
 import { parseArgs, UsageError, USAGE } from './options.mjs';
 import { summarize } from './report.mjs';
 import { freePort, playwrightCli, readReport, spawnRunner } from './runner.mjs';
@@ -14,16 +14,28 @@ const CONSOLE = {
 
 /** What the program needs from the machine; the tests replace single parts. */
 export function realDeps() {
-  return { freePort, spawnRunner, readReport, appCommand, env: process.env, tmp: os.tmpdir() };
+  return { freePort, spawnRunner, readReport, appCommand, extensionCommand, env: process.env, tmp: os.tmpdir() };
 }
 
-/** Where the app is: the one the caller started, or one that Playwright starts on a free port. */
-async function whereIsTheApp(args, root, deps) {
+/** Where the app is: the one the caller started, or one that Playwright starts on a free port. Nothing where only views of the extension are checked. */
+async function whereIsTheApp(args, root, deps, views) {
   if (args.url !== null) {
     return { baseUrl: new URL(args.url).origin, app: null };
   }
+  if (views.every((view) => view.host === 'extension')) {
+    return { baseUrl: null, app: null };
+  }
   const port = await deps.freePort();
   return { baseUrl: `http://127.0.0.1:${port}`, app: { command: deps.appCommand(port), cwd: toPosix(root) } };
+}
+
+/** The preview of the extension, started by Playwright on a free port, when a view of the extension is checked. */
+async function whereIsTheExtension(root, deps, views) {
+  if (views.every((view) => view.host !== 'extension')) {
+    return null;
+  }
+  const port = await deps.freePort();
+  return { baseUrl: `http://127.0.0.1:${port}`, command: deps.extensionCommand(port), cwd: toPosix(root) };
 }
 
 async function check(args, { root, configs, io, deps }) {
@@ -33,10 +45,12 @@ async function check(args, { root, configs, io, deps }) {
     configs,
     views,
     pictures: toPosix(path.resolve(args.pictures ?? path.join(root, 'docs', 'design'))),
-    ...(await whereIsTheApp(args, root, deps)),
+    ...(await whereIsTheApp(args, root, deps, views)),
+    extension: await whereIsTheExtension(root, deps, views),
     runDir,
     report: `${runDir}/report.json`,
   };
+  job.baseUrl ??= job.extension.baseUrl;
   const run = await deps.spawnRunner({
     file: process.execPath,
     args: [playwrightCli(), 'test', '--config', path.join(import.meta.dirname, 'playwright.config.mjs')],

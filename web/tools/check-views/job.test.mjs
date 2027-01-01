@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { appCommand, contextOptions, JOB_ENV, pictureHeight, pictureName, pictureScale, readJob, sizeLabel, toPosix } from './job.mjs';
+import { appCommand, extensionCommand, contextOptions, JOB_ENV, pictureHeight, pictureName, pictureScale, readJob, sizeLabel, toPosix } from './job.mjs';
 
 /** The first bytes of a PNG file: the signature, the length and name of the header chunk, and the width. */
 function pngHeader(width, height = 0) {
@@ -99,6 +99,10 @@ describe('job', () => {
       appCommand(4321),
       'npm run dev -w @xdownloader/app-web -- --mode sample --host 127.0.0.1 --port 4321 --strictPort',
     );
+  });
+
+  it('starts the preview of the extension on the given port', () => {
+    assert.equal(extensionCommand(4322), 'npm run preview -w @xdownloader/extension -- --port 4322 --strictPort');
   });
 
   it('reads the job from the environment', () => {
