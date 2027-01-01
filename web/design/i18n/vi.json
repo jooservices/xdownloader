@@ -1250,5 +1250,15 @@
   "browse.region": "Vùng",
   "browse.save": "Kết nối",
   "browse.delete": "Xóa kết nối",
-  "browse.delete_hint": "Các file đã tải về vẫn còn nguyên."
+  "browse.delete_hint": "Các file đã tải về vẫn còn nguyên.",
+  "browse.host_key_review": "Tin cậy khóa mới",
+  "browse.host_key_title": "Tin cậy khóa máy chủ?",
+  "browse.host_key_warning": "Khóa của máy chủ này đã thay đổi. Chỉ tin cậy nếu bạn biết máy chủ vừa đổi khóa; việc đổi khóa bất ngờ có thể là một cuộc tấn công.",
+  "browse.host_key_new_warning": "Khóa của máy chủ này chưa được tin cậy. Hãy kiểm tra dấu vân tay trước khi tin cậy.",
+  "browse.host_key_unknown_text": "Máy chủ gửi dấu vân tay {fingerprint} chưa được tin cậy. Hãy kiểm tra trước khi tin cậy.",
+  "browse.host_key_server": "Máy chủ",
+  "browse.host_key_kind": "Loại khóa",
+  "browse.host_key_previous": "Dấu vân tay đã lưu",
+  "browse.host_key_new": "Dấu vân tay mới",
+  "browse.host_key_trust": "Tin cậy"
 }

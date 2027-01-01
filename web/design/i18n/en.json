@@ -1259,5 +1259,15 @@
   "browse.region": "Region",
   "browse.save": "Connect",
   "browse.delete": "Delete connection",
-  "browse.delete_hint": "The files already downloaded stay where they are."
+  "browse.delete_hint": "The files already downloaded stay where they are.",
+  "browse.host_key_review": "Trust new key",
+  "browse.host_key_title": "Trust server key?",
+  "browse.host_key_warning": "This server's host key changed. Only trust it if you know the server key was replaced; an unexpected change may mean an attack.",
+  "browse.host_key_new_warning": "This server's host key is not trusted yet. Verify the fingerprint before trusting it.",
+  "browse.host_key_unknown_text": "The server presented fingerprint {fingerprint}, which has not been trusted yet. Verify it before trusting.",
+  "browse.host_key_server": "Server",
+  "browse.host_key_kind": "Key type",
+  "browse.host_key_previous": "Saved fingerprint",
+  "browse.host_key_new": "New fingerprint",
+  "browse.host_key_trust": "Trust"
 }

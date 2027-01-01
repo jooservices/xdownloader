@@ -11,7 +11,8 @@ import { Message } from "@xdownloader/design/Message";
 import { useState, type JSX } from "react";
 import { sizeText } from "../add/add-model.ts";
 import { Unreadable } from "../downloads/ListStates.tsx";
-import { MANY_FILES, crumbs, fileLink, folderLinks, remoteTitle, shortDate } from "./browse-model.ts";
+import { MANY_FILES, crumbs, fileLink, folderLinks, hostKeyOf, remoteTitle, shortDate } from "./browse-model.ts";
+import { HostKeyRefusal } from "./HostKeyDialog.tsx";
 import { RemoteForm } from "./RemoteForm.tsx";
 import { useWords } from "./words.ts";
 import "./Browse.css";
@@ -93,9 +94,13 @@ function Listing(p: ListProps): JSX.Element {
   );
 }
 
-function Failed(p: { failure: EntryFailure; retry(): void }): JSX.Element {
+function Failed(p: { remote: Remote; failure: EntryFailure; off: boolean; retry(): void }): JSX.Element {
   const t = useText();
   const found = useWords()(p.failure.code, p.failure.values);
+  const hostKey = hostKeyOf(p.failure);
+  if (hostKey !== undefined) {
+    return <HostKeyRefusal remote={p.remote} prompt={hostKey} off={p.off} retry={p.retry} />;
+  }
   return (
     <Message tone="bad" icon={<Glyph name="warn" size={44} />} title={found.title} actions={<Button onClick={p.retry}>{t("list.retry")}</Button>}>
       {found.text}
@@ -171,7 +176,7 @@ function Browser(p: BrowserProps): JSX.Element {
   const act = useFolderActions(p, path);
   let body: JSX.Element;
   if (entries.status === "loading") body = <Waiting />;
-  else if (entries.status === "failed") body = <Failed failure={entries.failure} retry={entries.retry} />;
+  else if (entries.status === "failed") body = <Failed remote={p.remote} failure={entries.failure} off={p.off} retry={entries.retry} />;
   else body = <Listing entries={entries} working={act.working} off={p.off} open={setPath} download={(entry) => void act.download(entry)} />;
   const many = act.many;
   return (

@@ -516,4 +516,137 @@ test("AC4 axe (WCAG 2.2 AA) reports 0 faults on the listing, the dialogs, the em
   open();
   await screen.findByRole("alert");
   await audit();
+  await user.click(screen.getByRole("button", { name: "Tin cậy khóa mới" }));
+  await screen.findByRole("dialog", { name: "Tin cậy khóa máy chủ?" });
+  await audit();
+});
+
+test("XDWL-557 AC1: changed SFTP host key shows old and new fingerprints with a warning, never trusts automatically, and Cancel stays refused", async () => {
+  const user = userEvent.setup();
+  override = (request) =>
+    at("/api/v1/remotes/rm_nas/entries")(request)
+      ? problem(409, "sftp.host_key", { fingerprint: "SHA256:newkey", kind: "ed25519", previous: "SHA256:oldkey" })
+      : undefined;
+  open();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "nas-cong-ty" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Khóa của máy chủ đã đổi");
+  expect(alert.textContent).toContain("SHA256:oldkey");
+  expect(alert.textContent).toContain("SHA256:newkey");
+  expect(calls("POST", "/api/v1/remotes/rm_nas/host-keys")).toEqual([]);
+
+  await user.click(within(alert).getByRole("button", { name: "Tin cậy khóa mới" }));
+  const dialog = await screen.findByRole("dialog", { name: "Tin cậy khóa máy chủ?" });
+  expect(dialog.textContent).toContain("sftp://nas-cong-ty");
+  expect(dialog.textContent).toContain("ed25519");
+  expect(dialog.textContent).toContain("SHA256:oldkey");
+  expect(dialog.textContent).toContain("SHA256:newkey");
+  expect(within(dialog).getByRole("button", { name: "Hủy" }).getAttribute("data-autofocus")).not.toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Tin cậy" }).getAttribute("data-autofocus")).toBeNull();
+
+  await user.click(within(dialog).getByRole("button", { name: "Hủy" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(calls("POST", "/api/v1/remotes/rm_nas/host-keys")).toEqual([]);
+  expect((await screen.findByRole("alert")).textContent).toContain("SHA256:newkey");
+});
+
+test("XDWL-557 AC2: clicking Trust sends POST /remotes/{id}/host-keys with replace true and retries the listing", async () => {
+  const user = userEvent.setup();
+  let trusted = false;
+  override = (request) => {
+    if (request.method === "POST" && at("/api/v1/remotes/rm_nas/host-keys")(request)) {
+      trusted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (at("/api/v1/remotes/rm_nas/entries")(request)) {
+      return trusted
+        ? page([file("backup.tar.gz")])
+        : problem(409, "sftp.host_key", { fingerprint: "SHA256:newkey", kind: "ed25519", previous: "SHA256:oldkey" });
+    }
+    return undefined;
+  };
+  open();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "nas-cong-ty" }));
+  const alert = await screen.findByRole("alert");
+  expect(calls("POST", "/api/v1/remotes/rm_nas/host-keys")).toEqual([]);
+
+  await user.click(within(alert).getByRole("button", { name: "Tin cậy khóa mới" }));
+  const dialog = await screen.findByRole("dialog", { name: "Tin cậy khóa máy chủ?" });
+  await user.click(within(dialog).getByRole("button", { name: "Tin cậy" }));
+
+  await screen.findByRole("row", { name: /backup\.tar\.gz/ });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const posts = calls("POST", "/api/v1/remotes/rm_nas/host-keys");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.body).toEqual({ fingerprint: "SHA256:newkey", replace: true });
+  expect(calls("GET", "/api/v1/remotes/rm_nas/entries")).toHaveLength(2);
+});
+
+test("a first-time SFTP host key omits replace and shows the unknown-key warning without placeholders", async () => {
+  const user = userEvent.setup();
+  let trusted = false;
+  override = (request) => {
+    if (request.method === "POST" && at("/api/v1/remotes/rm_nas/host-keys")(request)) {
+      trusted = true;
+      return new Response(null, { status: 204 });
+    }
+    if (at("/api/v1/remotes/rm_nas/entries")(request)) {
+      return trusted
+        ? page([file("first.bin")])
+        : problem(409, "sftp.host_key", { fingerprint: "SHA256:firstkey" });
+    }
+    return undefined;
+  };
+  open();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "nas-cong-ty" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("SHA256:firstkey");
+  expect(alert.textContent).not.toContain("{previous}");
+
+  await user.click(within(alert).getByRole("button", { name: "Tin cậy khóa mới" }));
+  const dialog = await screen.findByRole("dialog", { name: "Tin cậy khóa máy chủ?" });
+  expect(dialog.textContent).toContain("SHA256:firstkey");
+  expect(dialog.textContent).not.toContain("Dấu vân tay đã lưu");
+  expect(dialog.textContent).not.toContain("Loại khóa");
+
+  await user.click(within(dialog).getByRole("button", { name: "Tin cậy" }));
+  await screen.findByRole("row", { name: /first\.bin/ });
+  expect(calls("POST", "/api/v1/remotes/rm_nas/host-keys")[0]?.body).toEqual({ fingerprint: "SHA256:firstkey" });
+});
+
+test("a failed host-key trust shows the error in the dialog without retrying, and offline disables Trust", async () => {
+  const user = userEvent.setup();
+  let attempt = 0;
+  override = (request) => {
+    if (request.method === "POST" && at("/api/v1/remotes/rm_nas/host-keys")(request)) {
+      attempt += 1;
+      return attempt === 1
+        ? problem(403, "access.denied")
+        : problem(409, "sftp.host_key", { fingerprint: "SHA256:newer", kind: "ed25519", previous: "SHA256:oldkey" });
+    }
+    if (at("/api/v1/remotes/rm_nas/entries")(request)) {
+      return problem(409, "sftp.host_key", { fingerprint: "SHA256:newkey", kind: "ed25519", previous: "SHA256:oldkey" });
+    }
+    return undefined;
+  };
+  open();
+  await ready();
+  await user.click(screen.getByRole("button", { name: "nas-cong-ty" }));
+  await user.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Tin cậy khóa mới" }));
+  const dialog = await screen.findByRole("dialog", { name: "Tin cậy khóa máy chủ?" });
+  await user.click(within(dialog).getByRole("button", { name: "Tin cậy" }));
+
+  expect(await within(dialog).findByRole("alert")).toBeTruthy();
+  expect(calls("GET", "/api/v1/remotes/rm_nas/entries")).toHaveLength(1);
+
+  await user.click(within(dialog).getByRole("button", { name: "Tin cậy" }));
+  await waitFor(() => expect((within(dialog).getByRole("alert").textContent ?? "")).toContain("SHA256:newer"));
+  expect(calls("GET", "/api/v1/remotes/rm_nas/entries")).toHaveLength(1);
+
+  act(() => store.setConnection("offline"));
+  expect(within(dialog).getByRole("button", { name: "Tin cậy" }).hasAttribute("disabled")).toBe(true);
+  expect(within(dialog).getByRole("button", { name: "Hủy" }).hasAttribute("disabled")).toBe(false);
 });

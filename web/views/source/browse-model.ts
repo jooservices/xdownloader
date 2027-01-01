@@ -1,4 +1,4 @@
-import type { NewDownload, Remote, RemoteEntry, RemoteInput } from "@xdownloader/data";
+import type { EntryFailure, HostKeyInput, NewDownload, Remote, RemoteEntry, RemoteInput } from "@xdownloader/data";
 
 /** A folder with more files than this is added only after the user agrees. */
 export const MANY_FILES = 5000;
@@ -87,4 +87,23 @@ export function shortDate(time: string | null, language: keyof typeof LOCALES): 
   const parts = new Intl.DateTimeFormat(LOCALES[language], { day: "2-digit", month: "2-digit" }).formatToParts(new Date(time));
   const by = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return `${by.day}/${by.month}`;
+}
+
+export type HostKeyPrompt = { fingerprint: string; kind: string; previous: string };
+
+/** Read the SFTP host-key details out of a refusal, or undefined when the refusal is not trustable. */
+export function hostKeyOf(failure: EntryFailure): HostKeyPrompt | undefined {
+  if (failure.code !== "sftp.host_key") return undefined;
+  const fingerprint = failure.values.fingerprint?.trim() ?? "";
+  if (fingerprint === "") return undefined;
+  return {
+    fingerprint,
+    kind: failure.values.kind?.trim() ?? "",
+    previous: failure.values.previous?.trim() ?? "",
+  };
+}
+
+/** Body for POST /remotes/{id}/host-keys: a changed key (one with a previous fingerprint) needs replace true. */
+export function hostKeyBody(prompt: HostKeyPrompt): HostKeyInput {
+  return prompt.previous === "" ? { fingerprint: prompt.fingerprint } : { fingerprint: prompt.fingerprint, replace: true };
 }

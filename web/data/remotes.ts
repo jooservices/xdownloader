@@ -9,6 +9,7 @@ import type { Saved } from "./store.ts";
 export type Remote = components["schemas"]["Remote"];
 export type RemoteInput = Omit<Remote, "id">;
 export type RemoteChange = Partial<RemoteInput>;
+export type HostKeyInput = { fingerprint: string; replace?: boolean };
 export type RemoteEntry = components["schemas"]["RemoteEntry"];
 export type EntryFailure = { code: string; values: Record<string, string> };
 export type Entries =
@@ -38,6 +39,10 @@ export const updateRemote = (id: string, body: RemoteChange): Promise<Saved> =>
 
 export const deleteRemote = (id: string): Promise<Saved> =>
   mutate(() => api.DELETE("/remotes/{id}", { params: { path: { id } }, fetch: viaGlobal }));
+
+/** Save the SFTP host key that the user confirmed. A changed key needs replace true. */
+export const trustHostKey = (id: string, body: HostKeyInput): Promise<Saved> =>
+  mutate(() => api.POST("/remotes/{id}/host-keys", { params: { path: { id } }, body, fetch: viaGlobal }));
 
 /** The secret of a sign-in goes to the engine once and stays there; only the id comes back. */
 export async function createCredential(site: string, user: string, password: string): Promise<{ id: string } | EntryFailure> {

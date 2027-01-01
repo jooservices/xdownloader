@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Remote, RemoteEntry } from "../data/index.ts";
-import { MANY_FILES, PORTS, crumbs, fileLink, folderLinks, formOf, formReady, remoteBody, remoteTitle, remoteUrl, shortDate, targetFolder } from "../views/source/browse-model.ts";
+import { MANY_FILES, PORTS, crumbs, fileLink, folderLinks, formOf, formReady, hostKeyBody, hostKeyOf, remoteBody, remoteTitle, remoteUrl, shortDate, targetFolder } from "../views/source/browse-model.ts";
 
 const remote = (extra: Partial<Remote> = {}): Remote => ({ id: "rm", name: "n", protocol: "ftp", host: "ftp.vnu.edu.vn", port: 21, user: "an", path: "pub", credential: null, bucket: null, region: null, ...extra });
 const entry = (path: string): RemoteEntry => ({ name: path.split("/").at(-1) ?? "", path, folder: false, size: 1, modified_at: null });
@@ -79,4 +79,30 @@ test("a date is day and month with a slash, and a missing date is empty", () => 
   expect(shortDate("2026-12-20T12:00:00Z", "vi")).toBe("20/12");
   expect(shortDate("2026-11-02T12:00:00Z", "en")).toBe("02/11");
   expect(shortDate(null, "vi")).toBe("");
+});
+
+test("hostKeyOf extracts trustable SFTP host-key values and rejects other or empty refusals", () => {
+  expect(hostKeyOf({ code: "sftp.host_key", values: { fingerprint: " SHA256:new ", kind: " ed25519 ", previous: " SHA256:old " } })).toEqual({
+    fingerprint: "SHA256:new",
+    kind: "ed25519",
+    previous: "SHA256:old",
+  });
+  expect(hostKeyOf({ code: "sftp.host_key", values: { fingerprint: "SHA256:first" } })).toEqual({
+    fingerprint: "SHA256:first",
+    kind: "",
+    previous: "",
+  });
+  expect(hostKeyOf({ code: "sftp.host_key", values: { fingerprint: "  ", kind: "ed25519", previous: "SHA256:old" } })).toBeUndefined();
+  expect(hostKeyOf({ code: "sftp.host_key", values: {} })).toBeUndefined();
+  expect(hostKeyOf({ code: "remote.denied", values: { fingerprint: "SHA256:new" } })).toBeUndefined();
+});
+
+test("hostKeyBody sets replace true only when a previous fingerprint is being replaced", () => {
+  expect(hostKeyBody({ fingerprint: "SHA256:new", kind: "ed25519", previous: "SHA256:old" })).toEqual({
+    fingerprint: "SHA256:new",
+    replace: true,
+  });
+  expect(hostKeyBody({ fingerprint: "SHA256:first", kind: "ed25519", previous: "" })).toEqual({
+    fingerprint: "SHA256:first",
+  });
 });
