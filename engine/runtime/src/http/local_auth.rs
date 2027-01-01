@@ -234,20 +234,13 @@ pub fn write_key(home: &Path) -> io::Result<LocalKey> {
         .truncate(false)
         .write(true)
         .open(&path)?;
-    owner_only(&path)?;
-    if let Some(key) = parse(&fs::read(&path)?) {
-        return Ok(key);
+    xd_platform_secrets::owner_only(&path)?;
+    if let Some(key) = xd_platform_secrets::parse_hex_key(&fs::read(&path)?) {
+        return Ok(LocalKey(key.to_owned()));
     }
     let key = LocalKey(random_hex(KEY_BYTES));
     fs::write(&path, &key.0)?;
     Ok(key)
-}
-
-/// The key that the text holds, without the white space around it; `None` when it is not one.
-fn parse(bytes: &[u8]) -> Option<LocalKey> {
-    let text = std::str::from_utf8(bytes).ok()?.trim();
-    let whole = text.len() == KEY_BYTES * 2 && text.bytes().all(|b| b.is_ascii_hexdigit());
-    whole.then(|| LocalKey(text.to_owned()))
 }
 
 /// `count` random bytes of the system, as lowercase hexadecimal characters.
@@ -264,65 +257,6 @@ pub(super) fn random_hex(count: usize) -> String {
 /// locks is whole between two statements.
 pub(super) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Closes the file to everybody but the user: mode 0600.
-#[cfg(unix)]
-fn owner_only(file: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(file, fs::Permissions::from_mode(0o600))
-}
-
-/// Closes the file to everybody but the user: the access list is cut to one entry, the user with
-/// full control. Windows has no mode bits; `icacls` of the system does this, in two calls: the first
-/// drops every entry that somebody gave the file itself, the second drops the entries it inherits
-/// from its folder and gives the user full control. It is started directly with its arguments,
-/// never through a shell, and each call has ten seconds.
-#[cfg(windows)]
-fn owner_only(file: &Path) -> io::Result<()> {
-    let variable = |name: &str| {
-        std::env::var(name).map_err(|_| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))
-    };
-    let user = format!("{}\\{}", variable("USERDOMAIN")?, variable("USERNAME")?);
-    let system = variable("SystemRoot")?;
-    let program = Path::new(&system).join("System32").join("icacls.exe");
-    let own = format!("{user}:F");
-    for arguments in [vec!["/reset"], vec!["/inheritance:r", "/grant:r", &own]] {
-        let mut command = std::process::Command::new(&program);
-        command.arg(file).args(arguments);
-        finish(command, std::time::Duration::from_secs(10))?;
-    }
-    Ok(())
-}
-
-/// Runs the program without input and output and waits for it at most `limit`.
-#[cfg(windows)]
-fn finish(mut command: std::process::Command, limit: std::time::Duration) -> io::Result<()> {
-    use std::process::Stdio;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let end = std::time::Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(io::Error::other(format!("icacls ended with {status}")))
-            };
-        }
-        if std::time::Instant::now() >= end {
-            child.kill()?;
-            child.wait()?;
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "icacls took too long",
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
 }
 
 /// Equal, without stopping at the first difference, so the time of the answer does not tell how
