@@ -10,10 +10,12 @@ import { createPolicyStore, type PolicyStorageArea } from "../capture/policy.ts"
 import { installCaught, type SessionArea } from "../capture/live.ts";
 import { VERIFY_COMMAND, heldDownloadOf, needsCheck, reportMiss, verify, type ChallengeTools, type Held } from "../capture/challenge.ts";
 import { headersFor } from "../capture/context.ts";
+import { captureKey } from "../capture/key.ts";
 import { answerEngineOrigin } from "../capture/relay.ts";
 import { NOTICE_COMMAND, menus, registerMenus, runMenu, type MenuTools } from "../capture/menus.ts";
 import { answerRescan, type RescanTools } from "../capture/rescan.ts";
 import { QUIET_MS, SCROLL_LIMIT, pageHtml, scrollToEnd } from "../capture/scroll.ts";
+import { answerPlayerMessage, type PlayerHostTools } from "../media/player.ts";
 import { createTabMedia, watchTabResponses } from "../media/tabs.ts";
 
 declare const __BROWSER__: "chrome" | "edge" | "firefox";
@@ -228,9 +230,21 @@ const rescanTools: RescanTools = {
   call: (method, path, body) => bridge.call(method, path, body),
 };
 
+const playerTools: PlayerHostTools = {
+  call: (method, path, body, headers) => bridge.call(method, path, body, headers),
+  policy: () => policyStore.current(),
+  applyPolicy: (next) => policyStore.apply(next),
+  tabMedia: (tabId) => tabMedia.list(tabId),
+  headersFor,
+  captureKey,
+  engineOrigin: () => bridge.engineOrigin(),
+  openTab: (url) => chrome.tabs.create({ url }),
+};
+
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   if (answerEngineOrigin(message, () => bridge.engineOrigin(), respond)) return;
   if (tabMedia.answerMessage(message, sender.tab?.id, respond)) return;
+  if (answerPlayerMessage(message, sender, playerTools, respond)) return true;
   // The answer of a rescan comes later, so the channel stays open.
   if (answerRescan(message, sender.url, bridge.engineOrigin(), rescanTools, respond)) return true;
   const row = message as { type?: unknown; downloadId?: unknown };
