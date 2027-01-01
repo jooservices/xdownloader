@@ -2,8 +2,19 @@ import { BridgeError, createBridge, type Bridge, type HostPort } from "../bridge
 import type { Browser } from "../browsers/index.ts";
 import { offerDownload, type Capture } from "./offer.ts";
 import { contextFor } from "./context.ts";
-import { fileWhenDone } from "./finished.ts";
+import { fileWhenDone, type FinishedPolicy } from "./finished.ts";
 import { knownOnce, linkOf, route } from "./kinds.ts";
+import {
+  DEFAULT_POLICY,
+  buildMiss,
+  decide,
+  isEngineOffError,
+  nameFromLink,
+  siteOf,
+  type BypassKey,
+  type CapturePolicy,
+  type Seen,
+} from "./policy.ts";
 
 export type State = "seen" | "offered" | "confirmed" | "returned";
 export type Signal = "accepted" | "receiving" | "refused" | "timeout" | "browser_done";
@@ -13,6 +24,10 @@ export interface HandoffEntry {
   captureId: string | null;
   state: State;
   deadline: number;
+}
+
+export interface HandoffPolicy extends FinishedPolicy {
+  isKeyHeld?(key: BypassKey): boolean;
 }
 
 type OfferedEntry = HandoffEntry & { captureId: string };
@@ -126,18 +141,36 @@ function watchBrowserDone(downloads: Browser["downloads"], id: number): BrowserW
   };
 }
 
+interface RefusalContext {
+  cookiePermission: boolean;
+  seen: Seen;
+  page: string;
+  onCookieHelp: (() => void | Promise<void>) | undefined;
+  policy: HandoffPolicy | undefined;
+}
+
+async function reportRefused(ctx: RefusalContext): Promise<void> {
+  if (ctx.cookiePermission) return;
+  await ctx.policy?.reportMiss(buildMiss(ctx.seen, ctx.page, "cookie"));
+  if (ctx.onCookieHelp === undefined) return;
+  try {
+    await ctx.onCookieHelp();
+  } catch {
+    // A closed page must not interrupt the browser's download.
+  }
+}
+
 async function pollStep(
   entry: OfferedEntry,
   browser: Browser,
   bridge: Bridge,
-  cookiePermission: boolean,
-  onCookieHelp?: () => void | Promise<void>,
+  refusal?: RefusalContext,
 ): Promise<State | null> {
   try {
     const capture = await bridge.call<Capture>("GET", `/captures/${encodeURIComponent(entry.captureId)}`);
     if (capture.state === "receiving") return finish(entry, "receiving", browser);
     if (capture.state === "refused") {
-      await tellCookieHelp(cookiePermission, onCookieHelp);
+      if (refusal !== undefined) await reportRefused(refusal);
       return finish(entry, "refused", browser);
     }
     return null;
@@ -151,8 +184,7 @@ async function pollCapture(
   browser: Browser,
   bridge: Bridge,
   immediate: boolean,
-  cookiePermission = true,
-  onCookieHelp?: () => void | Promise<void>,
+  refusal?: RefusalContext,
 ): Promise<State> {
   if (await isBrowserComplete(browser.downloads, entry.id)) {
     return abandonCapture(entry, browser, bridge, "browser_done");
@@ -165,7 +197,7 @@ async function pollCapture(
       const remaining = entry.deadline - Date.now();
       if (remaining <= 0) return abandonCapture(entry, browser, bridge, "timeout");
       if (checkNow) {
-        const decided = await pollStep(entry, browser, bridge, cookiePermission, onCookieHelp);
+        const decided = await pollStep(entry, browser, bridge, refusal);
         if (decided !== null) return decided;
       } else {
         await watcher.wait(Math.min(POLL_INTERVAL_MS, remaining));
@@ -177,55 +209,123 @@ async function pollCapture(
   }
 }
 
-/**
- * Catches one browser download and cancels the browser's copy only after the engine reports
- * `receiving`; on every other outcome the browser keeps and finishes the download.
- */
-async function tellCookieHelp(cookiePermission: boolean, onCookieHelp?: () => void | Promise<void>): Promise<void> {
-  if (cookiePermission || onCookieHelp === undefined) return;
-  try {
-    await onCookieHelp();
-  } catch {
-    // A closed page must not interrupt the browser's download.
-  }
+function itemName(item: chrome.downloads.DownloadItem, link: string): string {
+  const parts = (item.filename ?? "").split(/[\\/]/);
+  const cleaned = parts[parts.length - 1]!.replace(/\.(crdownload|part)$/i, "");
+  return cleaned === "" ? nameFromLink(link) : cleaned;
+}
+
+function seenForItem(item: chrome.downloads.DownloadItem, link: string, once: boolean, keyHeld: boolean): Seen {
+  return {
+    link,
+    site: siteOf(link),
+    name: itemName(item, link),
+    content_type: item.mime ?? null,
+    size: item.fileSize !== undefined && item.fileSize > 0 ? item.fileSize : null,
+    method: "GET",
+    private: item.incognito ?? false,
+    key_held: keyHeld,
+    inline: false,
+    once,
+  };
 }
 
 /** The browser finishes the file; a download that is still running is filed when it ends. */
-async function keepAndFile(item: chrome.downloads.DownloadItem, browser: Browser): Promise<State> {
-  const done = fileWhenDone(item, browser, bridgeOf(browser));
+async function keepAndFile(
+  item: chrome.downloads.DownloadItem,
+  browser: Browser,
+  policy?: HandoffPolicy,
+): Promise<State> {
+  const done = fileWhenDone(item, browser, bridgeOf(browser), policy);
   if (item.state !== "in_progress") await done;
   return next("seen", "browser_done");
 }
 
+async function handleBrowserThenFile(
+  item: chrome.downloads.DownloadItem,
+  browser: Browser,
+  rules: CapturePolicy,
+  seen: Seen,
+  policy?: HandoffPolicy,
+): Promise<State> {
+  const page = item.referrer ?? "";
+  const verdict = decide(rules, seen);
+  if (verdict.kind === "leave") {
+    await policy?.reportMiss(buildMiss(seen, page, verdict.reason));
+    if (verdict.reason !== "once") return next("seen", "refused");
+    const afterOnce = decide(rules, { ...seen, once: false });
+    if (afterOnce.kind === "leave") return next("seen", "refused");
+  }
+  return keepAndFile(item, browser, policy);
+}
+
+async function rulesOf(policy?: HandoffPolicy): Promise<CapturePolicy> {
+  return policy === undefined ? DEFAULT_POLICY : policy.current();
+}
+
+/**
+ * Catches one browser download and cancels the browser's copy only after the engine reports
+ * `receiving`; on every other outcome the browser keeps and finishes the download.
+ */
 export async function handle(
   item: chrome.downloads.DownloadItem,
   browser: Browser,
   onCookieHelp?: () => void | Promise<void>,
+  policy?: HandoffPolicy,
 ): Promise<State> {
   const link = linkOf(item);
-  const kind = route(item, knownOnce(item));
+  const once = knownOnce(item);
+  const kind = route(item, once);
   if (kind === "browser") return item.state === "complete" ? next("seen", "browser_done") : next("seen", "refused");
-  if (kind === "browser_then_file") return keepAndFile(item, browser);
+  const rules = await rulesOf(policy);
+  const seen = seenForItem(item, link, once, policy?.isKeyHeld?.(rules.bypass_key) ?? false);
+  if (kind === "browser_then_file") return handleBrowserThenFile(item, browser, rules, seen, policy);
+  const verdict = decide(rules, seen);
+  const page = item.referrer ?? "";
+  if (verdict.kind === "leave") {
+    await policy?.reportMiss(buildMiss(seen, page, verdict.reason));
+    return next("seen", "refused");
+  }
+  return offerAndFollow(item, browser, link, seen, page, onCookieHelp, policy);
+}
+
+async function offerAndFollow(
+  item: chrome.downloads.DownloadItem,
+  browser: Browser,
+  link: string,
+  seen: Seen,
+  page: string,
+  onCookieHelp?: () => void | Promise<void>,
+  policy?: HandoffPolicy,
+): Promise<State> {
   let cookiePermission = true;
   const readContext = async () => {
     const context = await contextFor({ ...item, finalUrl: link });
     cookiePermission = context.cookiePermission;
     return context;
   };
-
   const startedAt = Date.now();
   const baseDeadline = startedAt + DATA_LIMIT_MS;
   await saveEntry({ id: item.id, captureId: null, state: "seen", deadline: baseDeadline });
 
   const bridge = bridgeOf(browser);
   const wasReady = bridge.engineReady();
+  let engineOff = false;
   const tools = {
-    call: bridge.call.bind(bridge),
+    call: async <T>(method: string, path: string, body?: unknown, headers?: [string, string][]): Promise<T> => {
+      try {
+        return await bridge.call<T>(method, path, body, headers);
+      } catch (error) {
+        if (isEngineOffError(error)) engineOff = true;
+        throw error;
+      }
+    },
     pause: (id: number) => browser.downloads.pause(id),
     resume: (id: number) => browser.downloads.resume(id),
   };
   const capture = await offerDownload(tools, { ...item, finalUrl: link }, readContext);
   if (capture === null) {
+    if (engineOff) await policy?.recordEngineOff(buildMiss(seen, page, "engine_off"));
     const returned = next("seen", "refused");
     await saveEntry({ id: item.id, captureId: null, state: returned, deadline: baseDeadline });
     return returned;
@@ -233,14 +333,15 @@ export async function handle(
 
   const limit = !wasReady && bridge.startedEngine() ? START_LIMIT_MS : DATA_LIMIT_MS;
   const deadline = startedAt + limit;
+  const refusal: RefusalContext = { cookiePermission, seen, page, onCookieHelp, policy };
   if (capture.state === "refused") {
-    await tellCookieHelp(cookiePermission, onCookieHelp);
+    await reportRefused(refusal);
     return finish({ id: item.id, captureId: capture.id, state: "seen", deadline }, "refused", browser);
   }
   const offered: OfferedEntry = { id: item.id, captureId: capture.id, state: next("seen", "accepted"), deadline };
   if (capture.state === "receiving") return finish(offered, "receiving", browser);
   await saveEntry(offered);
-  return pollCapture(offered, browser, bridge, false, cookiePermission, onCookieHelp);
+  return pollCapture(offered, browser, bridge, false, refusal);
 }
 
 function isPendingEntry(value: unknown): value is HandoffEntry {

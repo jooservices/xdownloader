@@ -1,24 +1,18 @@
-export interface CaptureRule {
-  site: string;
-  types: string[];
-  min_bytes: number;
-  take_inline: boolean;
-}
+import {
+  buildMiss,
+  decide,
+  hiddenButtonSite,
+  mediaType,
+  nameFromLink,
+  siteOf,
+  type BypassKey,
+  type CaptureMiss,
+  type CapturePolicy,
+  type CaptureRule,
+  type Seen,
+} from "./policy.ts";
 
-export interface CapturePolicy {
-  enabled: boolean;
-  types: string[];
-  min_bytes: number;
-  skip_sites: string[];
-  hidden_button_sites: string[];
-  bypass_key: "alt" | "ctrl" | "shift";
-  private_windows: boolean;
-  take_inline: boolean;
-  clipboard: boolean;
-  update_rules: boolean;
-  site_rules: CaptureRule[];
-  revision: number;
-}
+export type { CapturePolicy, CaptureRule };
 
 export interface InlineDetails {
   url: string;
@@ -63,72 +57,44 @@ export interface InlineTools {
   download(url: string): Promise<number>;
   offer(offer: InlineOffer): Promise<void>;
   clearOffer(tabId: number): Promise<void>;
+  reportMiss?(miss: CaptureMiss): Promise<void>;
+  keyHeld?(key: BypassKey): boolean;
 }
 
 const installed = new WeakSet<object>();
-
-function mediaType(value: string | undefined): string {
-  if (value === undefined) return "";
-  const delimiter = value.indexOf(";");
-  return (delimiter === -1 ? value : value.slice(0, delimiter)).trim().toLowerCase();
-}
-
-function listedType(actual: string, wanted: string): boolean {
-  const expected = mediaType(wanted);
-  if (expected === actual || (expected === "pdf" && actual === "application/pdf")) return true;
-  if (expected === "audio" && actual.startsWith("audio/")) return true;
-  if (expected === "video" && actual.startsWith("video/")) return true;
-  return expected.endsWith("/*") && actual.startsWith(expected.slice(0, -1));
-}
 
 /** Whether the browser would open this configured media response in a top-level document. */
 export function opensInline(
   r: { type: string; disposition?: string; frame: "top" | "sub" },
   policy: CapturePolicy,
 ): boolean {
-  if (!policy.enabled || !policy.take_inline || r.frame !== "top") return false;
+  if (r.frame !== "top") return false;
   if (r.disposition?.split(";", 1)[0]?.trim().toLowerCase() === "attachment") return false;
-  const actual = mediaType(r.type);
-  return actual !== "" && policy.types.some((wanted) => listedType(actual, wanted));
-}
-
-function siteOf(value: string): string {
-  try {
-    return new URL(value).hostname.toLowerCase();
-  } catch {
-    return value.trim().replace(/^\*?\./, "").toLowerCase();
-  }
-}
-
-function onSite(host: string, site: string): boolean {
-  const wanted = siteOf(site);
-  return wanted !== "" && (host === wanted || host.endsWith(`.${wanted}`));
-}
-
-function sitePolicy(policy: CapturePolicy, url: string): CapturePolicy {
-  let host = "";
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return { ...policy, enabled: false };
-  }
-  if (policy.skip_sites.some((site) => onSite(host, site))) return { ...policy, enabled: false };
-  const rule = policy.site_rules.find((candidate) => onSite(host, candidate.site));
-  return rule === undefined
-    ? policy
-    : { ...policy, types: rule.types, min_bytes: rule.min_bytes, take_inline: rule.take_inline };
+  const seen: Seen = {
+    link: "",
+    site: "",
+    name: "",
+    content_type: r.type === "" ? null : r.type,
+    size: null,
+    method: "GET",
+    private: false,
+    key_held: false,
+    inline: true,
+    once: false,
+  };
+  return decide(policy, seen).kind === "take";
 }
 
 function header(details: InlineDetails, name: string): string | undefined {
   return details.responseHeaders?.find((row) => row.name.toLowerCase() === name)?.value;
 }
 
-function responseSize(details: InlineDetails): number | undefined {
+function responseSize(details: InlineDetails): number | null {
   const range = /\/(\d+)$/.exec(header(details, "content-range") ?? "");
   const raw = range?.[1] ?? header(details, "content-length");
-  if (raw === undefined || !/^\d+$/.test(raw)) return undefined;
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
   const size = Number(raw);
-  return Number.isSafeInteger(size) ? size : undefined;
+  return Number.isSafeInteger(size) ? size : null;
 }
 
 function topLevel(details: InlineDetails): boolean {
@@ -155,23 +121,17 @@ function mediaResponse(type: string): boolean {
 function candidate(details: InlineDetails): string | null {
   if (!topLevel(details)) return null;
   if (!getRequest(details) || !successfulResponse(details) || attachment(details)) return null;
-  const type = mediaType(header(details, "content-type"));
+  const type = mediaType(header(details, "content-type") ?? "");
   return mediaResponse(type) ? type : null;
 }
 
-function supported(details: InlineDetails, policy: CapturePolicy, type: string): boolean {
-  if (details.incognito === true && !policy.private_windows) return false;
-  const disposition = header(details, "content-disposition");
-  if (
-    !opensInline(
-      { type, ...(disposition === undefined ? {} : { disposition }), frame: "top" },
-      policy,
-    )
-  ) {
+function validHttpUrl(raw: string): boolean {
+  try {
+    new URL(raw);
+    return true;
+  } catch {
     return false;
   }
-  const size = responseSize(details);
-  return size === undefined || size >= policy.min_bytes;
 }
 
 async function permissionGranted(tools: InlineTools): Promise<boolean> {
@@ -184,16 +144,33 @@ async function permissionGranted(tools: InlineTools): Promise<boolean> {
   }
 }
 
-async function decide(tools: InlineTools, details: InlineDetails): Promise<string | null> {
+function inlineSeen(details: InlineDetails, type: string, keyHeld: boolean): Seen {
+  return {
+    link: details.url,
+    site: siteOf(details.url),
+    name: nameFromLink(details.url),
+    content_type: type,
+    size: responseSize(details),
+    method: (details.method ?? "GET").toUpperCase(),
+    private: details.incognito === true,
+    key_held: keyHeld,
+    inline: true,
+    once: false,
+  };
+}
+
+async function decideInline(tools: InlineTools, details: InlineDetails): Promise<string | null> {
   try {
     const type = candidate(details);
-    if (type === null) return null;
+    if (type === null || !validHttpUrl(details.url)) return null;
     const policy = await tools.policy();
-    const effective = sitePolicy(policy, details.url);
-    if (!supported(details, effective, type)) return null;
-    if (tools.browser !== "firefox" && effective.hidden_button_sites.some((site) => onSite(new URL(details.url).hostname.toLowerCase(), site))) {
+    const seen = inlineSeen(details, type, tools.keyHeld?.(policy.bypass_key) ?? false);
+    const verdict = decide(policy, seen);
+    if (verdict.kind === "leave") {
+      await tools.reportMiss?.(buildMiss(seen, "", verdict.reason));
       return null;
     }
+    if (tools.browser !== "firefox" && hiddenButtonSite(policy, details.url)) return null;
     return type;
   } catch {
     return null;
@@ -201,7 +178,7 @@ async function decide(tools: InlineTools, details: InlineDetails): Promise<strin
 }
 
 async function firefoxResponse(tools: InlineTools, details: InlineDetails): Promise<{ cancel?: boolean }> {
-  if ((await decide(tools, details)) === null) return {};
+  if ((await decideInline(tools, details)) === null) return {};
   try {
     await tools.download(details.url);
     return { cancel: true };
@@ -211,7 +188,7 @@ async function firefoxResponse(tools: InlineTools, details: InlineDetails): Prom
 }
 
 async function offerResponse(tools: InlineTools, details: InlineDetails): Promise<void> {
-  const contentType = await decide(tools, details);
+  const contentType = await decideInline(tools, details);
   if (contentType === null) {
     if (topLevel(details)) await tools.clearOffer(details.tabId).catch(() => undefined);
     return;

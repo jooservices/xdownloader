@@ -1,5 +1,16 @@
 import { captureKey } from "./key.ts";
 import type { RequestContext, RequestContextSource } from "./context.ts";
+import {
+  DEFAULT_POLICY,
+  buildMiss,
+  decide,
+  isEngineOffError,
+  siteOf,
+  type BypassKey,
+  type CaptureMiss,
+  type CapturePolicy,
+  type Seen,
+} from "./policy.ts";
 
 const MAX_BODY_BYTES = 1_048_576;
 const POST_TTL_MS = 120_000;
@@ -54,6 +65,10 @@ export interface FormTools {
   session?(): FormSessionArea | undefined;
   context(source: RequestContextSource): Promise<RequestContext>;
   call<T>(method: string, path: string, body?: unknown, headers?: [string, string][]): Promise<T>;
+  policy?(): Promise<CapturePolicy>;
+  reportMiss?(miss: CaptureMiss): Promise<void>;
+  recordEngineOff?(miss: Omit<CaptureMiss, "reason">): Promise<void>;
+  keyHeld?(key: BypassKey): boolean;
 }
 
 interface Submission {
@@ -148,12 +163,48 @@ function contextSource(details: FormDetails, page: string): RequestContextSource
   };
 }
 
+async function policyFor(tools: FormTools): Promise<CapturePolicy> {
+  return tools.policy === undefined ? DEFAULT_POLICY : tools.policy();
+}
+
 async function firefoxPost(tools: FormTools, details: FormDetails): Promise<{ cancel?: boolean }> {
   if (!formPost(details)) return {};
   const body = bodyOf(details);
   if (typeof body === "string") return {};
+  const page = pageOf(details);
   try {
-    const page = pageOf(details);
+    const policy = await policyFor(tools);
+    const seen: Seen = {
+      link: details.url,
+      site: siteOf(details.url),
+      name: "",
+      content_type: null,
+      size: null,
+      method: "POST",
+      private: details.incognito ?? false,
+      key_held: tools.keyHeld?.(policy.bypass_key) ?? false,
+      inline: false,
+      once: false,
+    };
+    const verdict = decide(policy, seen);
+    if (verdict.kind === "leave") {
+      await tools.reportMiss?.(buildMiss(seen, page, verdict.reason));
+      return {};
+    }
+    return await submitFirefoxPost(tools, details, body, page, seen);
+  } catch {
+    return {};
+  }
+}
+
+async function submitFirefoxPost(
+  tools: FormTools,
+  details: FormDetails,
+  body: FormBody,
+  page: string,
+  seen: Seen,
+): Promise<{ cancel?: boolean }> {
+  try {
     const context = await tools.context(contextSource(details, page));
     if (context.proxy === "unknown") return {};
     const headers = [...context.headers, { name: "Content-Type", value: body.type }];
@@ -172,7 +223,10 @@ async function firefoxPost(tools: FormTools, details: FormDetails): Promise<{ ca
     };
     const capture = await tools.call<Capture>("POST", "/captures", input, [["Idempotency-Key", key]]);
     return capture.state === "refused" ? {} : { cancel: true };
-  } catch {
+  } catch (error) {
+    if (isEngineOffError(error)) {
+      await tools.recordEngineOff?.(buildMiss(seen, page, "engine_off"));
+    }
     return {};
   }
 }
@@ -343,23 +397,63 @@ function nameOf(path: string): string | null {
   return name === undefined || name === "" ? null : name;
 }
 
+async function postFinished(
+  tools: FormTools,
+  input: Record<string, unknown>,
+  key: string,
+  seen: Seen,
+  page: string,
+): Promise<boolean> {
+  try {
+    await tools.call<Capture>("POST", "/captures", input, [["Idempotency-Key", key]]);
+    return true;
+  } catch (error) {
+    if (isEngineOffError(error)) {
+      await tools.recordEngineOff?.(buildMiss(seen, page, "engine_off"));
+    }
+    return false;
+  }
+}
+
+function finishedSeen(item: chrome.downloads.DownloadItem, name: string | null, post: DownloadCapture): Seen {
+  return {
+    link: item.url,
+    site: siteOf(item.url),
+    name: name ?? "",
+    content_type: item.mime ?? null,
+    size: item.fileSize,
+    method: "POST",
+    private: post.private,
+    key_held: false,
+    inline: false,
+    once: false,
+  };
+}
+
 async function importFinished(tools: FormTools, downloads: DownloadEvents, id: number, post: DownloadCapture): Promise<boolean> {
   try {
     const item = (await downloads.search({ id })).find((result) => result.id === id && result.state === "complete");
     if (item === undefined || !Number.isSafeInteger(item.fileSize) || item.fileSize < 0 || item.filename === "") return false;
     const path = item.filename.replaceAll("\\", "/");
+    const name = nameOf(path);
+    const seen = finishedSeen(item, name, post);
+    const verdict = decide(await policyFor(tools), seen);
+    const page = item.referrer ?? "";
+    if (verdict.kind === "leave") {
+      await tools.reportMiss?.(buildMiss(seen, page, verdict.reason));
+      return true;
+    }
     const input = {
       link: item.url,
       method: "POST",
-      page: item.referrer ?? "",
+      page,
       headers: [],
       size: item.fileSize,
-      name: nameOf(path),
+      name,
       private: post.private,
       finished: { path, size: item.fileSize },
     };
-    await tools.call<Capture>("POST", "/captures", input, [["Idempotency-Key", post.key]]);
-    return true;
+    return await postFinished(tools, input, post.key, seen, page);
   } catch {
     return false;
   }

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { BridgeError } from "../bridge/port.ts";
 import { captureKey } from "./key.ts";
 import { bodyOf, watchForms, type FormDetails, type FormSessionArea, type FormTools } from "./form.ts";
+import { DEFAULT_POLICY, type CaptureMiss, type CapturePolicy } from "./policy.ts";
+
+const allowForms: CapturePolicy = { ...DEFAULT_POLICY, min_bytes: 0, private_windows: true };
 
 const bodyDetails = (extra: Partial<FormDetails> = {}): FormDetails => ({
   requestId: "request-1",
@@ -82,6 +86,7 @@ function rig(browser: FormTools["browser"], allowed = true, session = memorySess
       calls.push({ method, path, body, headers });
       return { id: "cap_1", state: "receiving", download_id: "dl_1", reason: null };
     },
+    policy: async () => allowForms,
   };
   return {
     tools,
@@ -535,5 +540,60 @@ describe("watchForms", () => {
       await fake.fireCreated({ id: 7, url: "https://billing.test/invoice", state: "complete" } as chrome.downloads.DownloadItem);
       expect(fake.calls).toEqual([]);
     }
+  });
+
+  it("asks capture policy on Firefox and Chrome form paths, reports misses, and records engine_off", async () => {
+    const misses: CaptureMiss[] = [];
+    const engineOff: Omit<CaptureMiss, "reason">[] = [];
+
+    const ffSkip = rig("firefox");
+    ffSkip.tools.policy = undefined;
+    ffSkip.tools.reportMiss = async (miss) => {
+      misses.push(miss);
+    };
+    await watchForms(ffSkip.tools);
+    await expect(ffSkip.fireRequest(bodyDetails({ incognito: true }))).resolves.toEqual({});
+    expect(ffSkip.calls).toEqual([]);
+    expect(misses[0]?.reason).toBe("private");
+
+    const ffKey = rig("firefox");
+    ffKey.tools.keyHeld = () => true;
+    await watchForms(ffKey.tools);
+    await expect(ffKey.fireRequest(bodyDetails())).resolves.toEqual({});
+
+    const ffOffline = rig("firefox");
+    ffOffline.tools.call = async () => Promise.reject(new BridgeError("engine.not_started"));
+    ffOffline.tools.recordEngineOff = async (miss) => {
+      engineOff.push(miss);
+    };
+    await watchForms(ffOffline.tools);
+    await expect(ffOffline.fireRequest(bodyDetails())).resolves.toEqual({});
+    expect(engineOff).toHaveLength(1);
+
+    const ffPolicyError = rig("firefox");
+    ffPolicyError.tools.policy = async () => Promise.reject(new Error("boom"));
+    await watchForms(ffPolicyError.tools);
+    await expect(ffPolicyError.fireRequest(bodyDetails())).resolves.toEqual({});
+
+    const chromeSmall = rig("chrome");
+    chromeSmall.tools.policy = async () => ({ ...DEFAULT_POLICY, min_bytes: 512_000 });
+    chromeSmall.tools.reportMiss = async (miss) => {
+      misses.push(miss);
+    };
+    await watchForms(chromeSmall.tools);
+    chromeSmall.fireRequest(bodyDetails());
+    await chromeSmall.fireCreated({ id: 7, url: "https://billing.test/invoice", referrer: "https://billing.test/form", state: "complete" } as chrome.downloads.DownloadItem);
+    expect(chromeSmall.calls).toEqual([]);
+    expect(misses.at(-1)?.reason).toBe("small");
+
+    const chromeOffline = rig("chrome");
+    chromeOffline.tools.call = async () => Promise.reject(new BridgeError("host.missing"));
+    chromeOffline.tools.recordEngineOff = async (miss) => {
+      engineOff.push(miss);
+    };
+    await watchForms(chromeOffline.tools);
+    chromeOffline.fireRequest(bodyDetails());
+    await chromeOffline.fireCreated({ id: 7, url: "https://billing.test/invoice", referrer: "https://billing.test/form", state: "complete" } as chrome.downloads.DownloadItem);
+    expect(engineOff).toHaveLength(2);
   });
 });

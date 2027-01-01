@@ -307,9 +307,12 @@ describe("V68 notice", () => {
     expect(result.violations).toEqual([]);
   });
 
-  it("removes the host when the page disconnects", async () => {
+  it("removes the host when the page disconnects and forwards bypass modifier clicks", async () => {
     const link = new FakeLink();
     await open(link);
+    document.dispatchEvent(new MouseEvent("click", { altKey: false }));
+    document.dispatchEvent(new MouseEvent("click", { altKey: true }));
+    expect(link.sent).toContainEqual({ type: "bypass", alt: true, ctrl: false, shift: false });
     await act(async () => {
       link.disconnect();
     });
