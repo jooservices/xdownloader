@@ -2,7 +2,9 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, test, chromium, type BrowserContext, type Download, type Page, type Worker } from "@playwright/test";
+import { expect, test, chromium, type BrowserContext, type Download, type Page } from "@playwright/test";
+
+import { readyWorker } from "./worker.ts";
 
 const extensionPath = resolve("dist/chrome-mv3");
 const BLOCK_POPUPS = 2;
@@ -40,21 +42,6 @@ async function launch(profilePath: string, options: Options): Promise<BrowserCon
     if (options.channel === "msedge" && String(error).includes("is not found")) return null;
     throw error;
   }
-}
-
-// Playwright reports a service worker as soon as it exists, before its script has run. A download that starts before the script has
-// added its listener is never seen by the extension, so the click waits for the listener the capture depends on.
-async function listening(worker: Worker): Promise<void> {
-  await worker.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const check = (): void => {
-          if (chrome.downloads.onCreated.hasListeners()) resolve();
-          else setTimeout(check, 10);
-        };
-        check();
-      }),
-  );
 }
 
 async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Promise<void> {
@@ -105,8 +92,7 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
     });
     context.pages().forEach(watch);
     context.on("page", watch);
-    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
-    await listening(worker);
+    const worker = await readyWorker(context);
     await run({
       context,
       extensionHost: new URL(worker.url()).host,

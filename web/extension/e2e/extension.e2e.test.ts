@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test, chromium, type BrowserContext } from "@playwright/test";
 
+import { readyWorker } from "./worker.ts";
+
 const extensionPath = resolve("dist/chrome-mv3");
 
 async function withExtension(run: (context: BrowserContext, extensionHost: string, port: number) => Promise<void>): Promise<void> {
@@ -33,7 +35,7 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
       headless: true,
       args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
     });
-    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+    const worker = await readyWorker(context);
     await run(context, new URL(worker.url()).host, address.port);
   } finally {
     await context?.close();
