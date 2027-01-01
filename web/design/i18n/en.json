@@ -725,6 +725,8 @@
   "error.source.changed.text": "The file on the server differs from the part already loaded, so they cannot be joined. Download again from the start.",
   "error.source.crashed.title": "The source crashed",
   "error.source.crashed.text": "The part that gets data stopped unexpectedly. Continue to try again.",
+  "error.source.credential.title": "Sign-in details are not usable",
+  "error.source.credential.text": "The saved sign-in is not written as user:password or DOMAIN\\user:password. Check it in settings.",
   "error.source.human_check.title": "The site wants a human check",
   "error.source.human_check.text": "The site is asking if you are a real person. Open the page to confirm and try again.",
   "error.source.interrupted.title": "Connection was cut",

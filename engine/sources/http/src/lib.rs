@@ -3,20 +3,24 @@
 mod fetch;
 mod header;
 mod name;
+mod ntlm;
 mod open;
 mod probe;
 mod sniff;
 mod validator;
 
 pub use name::file_name;
+use ntlm::Refused;
 pub use open::{ContentRange, content_range};
 pub use sniff::is_page_instead;
 pub use validator::{modified_at, validator};
 pub use xd_net_kit::Client;
 
 use async_trait::async_trait;
+use std::sync::Arc;
 use url::Url;
 use xd_core::{
+    control::Secrets,
     lane::Lane,
     source::{Fit, Probe, Request, Source, SourceError, Transfer},
 };
@@ -24,14 +28,14 @@ use xd_core::{
 /// Loads ordinary web links over one connection per request: HTTP/2 when the server offers it.
 pub struct HttpSource {
     client: Client,
+    secrets: Option<Arc<dyn Secrets>>,
+    refused: Refused,
 }
 
 impl HttpSource {
     /// Trusts the certificates of the system.
     pub fn new() -> Self {
-        Self {
-            client: Client::system(),
-        }
+        Self::with_client(Client::system())
     }
 
     /// Trusts only this certificate (DER), for example the one of a test server.
@@ -39,9 +43,23 @@ impl HttpSource {
     /// # Errors
     /// When the bytes are not a certificate.
     pub fn trusting(certificate: &[u8]) -> Result<Self, rustls::Error> {
-        Ok(Self {
-            client: Client::trusting(certificate)?,
-        })
+        Ok(Self::with_client(Client::trusting(certificate)?))
+    }
+
+    fn with_client(client: Client) -> Self {
+        Self {
+            client,
+            secrets: None,
+            refused: Refused::new(),
+        }
+    }
+
+    /// Gives the source the store of passwords, for a request with a `credential`. Without it
+    /// such a request ends with `source.sign_in` when the server asks for a sign-in.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<dyn Secrets>) -> Self {
+        self.secrets = Some(secrets);
+        self
     }
 
     /// Turns HTTP/2 on or off, the setting `http2` of the core. It is on at the start.
@@ -49,6 +67,14 @@ impl HttpSource {
     pub fn with_h2(mut self, on: bool) -> Self {
         self.client = self.client.with_h2(on);
         self
+    }
+}
+
+impl std::fmt::Debug for HttpSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpSource")
+            .field("secrets", &self.secrets.is_some())
+            .finish_non_exhaustive()
     }
 }
 

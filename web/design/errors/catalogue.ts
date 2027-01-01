@@ -243,6 +243,7 @@ export const errors: Record<Code, ErrorEntry> = {
   "source.busy": entry("source.busy", ["resume"]),
   "source.changed": entry("source.changed", ["start_over"]),
   "source.crashed": entry("source.crashed", ["resume"]),
+  "source.credential": entry("source.credential", ["open_settings"]),
   "source.human_check": entry("source.human_check", ["open_page"]),
   "source.interrupted": entry("source.interrupted", ["resume"]),
   "source.link_expired": entry("source.link_expired", ["relink", "paste_link"]),

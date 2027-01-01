@@ -230,6 +230,7 @@ export const CODES = [
   "source.busy",
   "source.changed",
   "source.crashed",
+  "source.credential",
   "source.human_check",
   "source.interrupted",
   "source.link_expired",

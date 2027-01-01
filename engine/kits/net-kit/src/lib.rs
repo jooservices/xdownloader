@@ -5,6 +5,7 @@ mod http;
 mod listing;
 mod proxy;
 mod redirect;
+mod session;
 mod tls;
 mod tunnel;
 
@@ -22,6 +23,7 @@ pub use http::{Client, bad_link, interrupted};
 pub use listing::{ListedEntry, Listing, PAGE, page, parse_list, parse_mlsd};
 pub use proxy::{PROXY_OPTION, Proxy, ProxyKind, is_bypassed, proxy_of};
 pub use redirect::next_hop;
+pub use session::Session;
 pub use tls::{InsecureTls, TLS_OPTION, TlsOptions, insecure_tls_of, insecure_tls_value};
 
 const STAGGER: Duration = Duration::from_millis(250);

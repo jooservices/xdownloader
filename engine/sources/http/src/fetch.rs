@@ -1,5 +1,5 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
-use crate::HttpSource;
+use crate::{HttpSource, ntlm::offers_ntlm};
 use bytes::Bytes;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
@@ -25,8 +25,8 @@ pub(crate) struct Fetched {
 }
 
 /// What is sent to one address.
-struct Plan<'a> {
-    url: &'a Url,
+pub(crate) struct Plan<'a> {
+    pub(crate) url: &'a Url,
     method: &'a Method,
     headers: &'a [(String, String)],
     body: &'a Bytes,
@@ -78,6 +78,7 @@ impl HttpSource {
                 insecure_tls,
             };
             let response = self.client.send(lane, build_request(&plan)).await?;
+            let response = self.signed_in(req, &plan, response, lane).await?;
             let status = response.status();
             let Some(location) = redirect_location(&response) else {
                 return Ok(Fetched { response, url });
@@ -96,7 +97,35 @@ impl HttpSource {
     }
 }
 
-fn build_request(plan: &Plan<'_>) -> HttpRequest<Bytes> {
+impl HttpSource {
+    /// `401 NTLM` for a request with a credential, at the origin of the link, is answered with the
+    /// sign-in of a new connection; every other answer goes on as it is.
+    async fn signed_in(
+        &self,
+        req: &Request,
+        plan: &Plan<'_>,
+        response: Response<Incoming>,
+        lane: &dyn Lane,
+    ) -> Result<Response<Incoming>, SourceError> {
+        let Some(reference) = req.credential.as_deref() else {
+            return Ok(response);
+        };
+        let asked = response.status() == StatusCode::UNAUTHORIZED
+            && offers_ntlm(response.headers())
+            && is_home(req, plan.url);
+        if !asked {
+            return Ok(response);
+        }
+        self.sign_in_ntlm(reference, plan, lane).await
+    }
+}
+
+/// The password goes only to the origin of the link of the request, never after a redirect.
+fn is_home(req: &Request, url: &Url) -> bool {
+    Url::parse(&req.link).is_ok_and(|home| home.origin() == url.origin())
+}
+
+pub(crate) fn build_request(plan: &Plan<'_>) -> HttpRequest<Bytes> {
     let mut request = HttpRequest::new(plan.body.clone());
     *request.method_mut() = plan.method.clone();
     // The address of `Url` is already encoded, so the parser of `Uri` never refuses it.
