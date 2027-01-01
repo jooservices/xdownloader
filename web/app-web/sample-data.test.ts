@@ -139,4 +139,18 @@ describe("design sample data", () => {
     expect((await sampleResponse(request("/api/v1/downloads/dl_3/files", "POST"))).status).toBe(405);
     expect((await sampleResponse(request("/api/v1/unknown"))).status).toBe(404);
   });
+
+  test("answers the remotes of V38 and the folders of the first one", async () => {
+    const remotes = await json(await sampleResponse(request("/api/v1/remotes")));
+    expect(remotes).toMatchObject([{ id: "rm_vnu", protocol: "ftp", path: "pub/linux" }, { protocol: "sftp" }, { protocol: "s3", bucket: "ban-dung" }, { protocol: "webdav" }]);
+    expect(JSON.stringify(remotes)).not.toMatch(/password|secret/i);
+    const names = async (path: string) => ((await json(await sampleResponse(request(`/api/v1/remotes/rm_vnu/entries?path=${path}`)))) as { items: { name: string }[] }).items.map((item) => item.name);
+    expect(await names("pub/linux")).toEqual(["iso", "tools", "almalinux-9.6.iso", "README.txt"]);
+    expect(await names("pub/linux/iso")).toEqual(["a.iso"]);
+    expect(await names("pub/linux/tools")).toEqual([]);
+    expect(await names("nowhere")).toEqual([]);
+    expect(await json(await sampleResponse(request("/api/v1/remotes/rm_vnu/entries")))).toEqual({ items: [], next: null });
+    expect(await json(await sampleResponse(request("/api/v1/remotes/rm_nas/entries?path=x")))).toEqual({ items: [], next: null });
+    expect((await sampleResponse(request("/api/v1/remotes/rm_none/entries"))).status).toBe(404);
+  });
 });

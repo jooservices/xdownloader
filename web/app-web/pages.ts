@@ -16,4 +16,5 @@ export const pages: PageEntry[] = [
   { id: "settings", path: "/settings", title: "settings.title", advanced: false },
   { id: "queues", path: "/queues", title: "queues.title", advanced: false },
   { id: "categories", path: "/categories", title: "categories.title", advanced: false },
+  { id: "browse", path: "/browse", title: "browse.title", advanced: false },
 ];
