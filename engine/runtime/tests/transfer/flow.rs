@@ -169,6 +169,29 @@ async fn ended_before_the_state_was_stored(script: &Arc<Script>) -> (TempDir, St
 }
 
 #[tokio::test]
+async fn an_end_waits_for_the_state_that_is_being_stored() {
+    let script = Script::new(Plan::file(1000));
+    let engine = Engine::start(&script).await;
+    let db = engine.dir.path().join("home").join("engine.db");
+    let store = rusqlite::Connection::open(db).unwrap();
+    // The save of `completed` is slow: this counts to 4 million before it stores.
+    let slow = "CREATE TRIGGER slow BEFORE INSERT ON core_download WHEN NEW.state = 'completed' \
+                BEGIN SELECT count(*) FROM (WITH RECURSIVE n(x) AS \
+                (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 4000000) SELECT x FROM n); END";
+    store.execute_batch(slow).unwrap();
+    engine.add(LINK).await;
+    let file = engine.folder().join("a.bin");
+    while !file.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The file is renamed, and the save of the state that follows it has begun or is about to.
+    engine.end().await;
+    let state = "SELECT state FROM core_download";
+    let stored: String = store.query_row(state, [], |row| row.get(0)).unwrap();
+    assert_eq!(stored, "completed");
+}
+
+#[tokio::test]
 async fn a_kill_after_the_rename_is_finished_by_the_restart() {
     let script = Script::new(Plan::file(1000));
     let (dir, id) = ended_before_the_state_was_stored(&script).await;

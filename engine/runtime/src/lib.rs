@@ -478,7 +478,7 @@ pub async fn serve_with_clipboard(
         cx.files,
         &folder,
         desk,
-        supervisor,
+        supervisor.clone(),
         resolutions.clone(),
         tidy,
     );
@@ -568,10 +568,20 @@ pub async fn serve_with_clipboard(
     // Serving ends only on the stop signal: the accept loop of axum never returns an error.
     let _ = served.await;
     let _ = tokio::join!(copies, feed, starts, fallbacks, clipboard, after);
-    stop_modules(&registry, &ids).await;
+    wind_down(&supervisor, &registry, &ids).await;
     EngineFile::remove(&options.home);
     log.write("info", "engine stopped", &[]);
     Ok(())
+}
+
+/// What runs of the downloads ends first, with what it stores, and then the modules stop.
+async fn wind_down(
+    supervisor: &xd_core::supervisor::Supervisor,
+    registry: &RwLock<Registry>,
+    ids: &[&str],
+) {
+    supervisor.close().await;
+    stop_modules(registry, ids).await;
 }
 
 async fn stop_modules(registry: &RwLock<Registry>, ids: &[&str]) {
