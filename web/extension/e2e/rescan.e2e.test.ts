@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { expect, request, test, type APIRequestContext } from "@playwright/test";
 import { pageHtml, scrollToEnd } from "../capture/scroll.ts";
+import { buildWeb } from "./build-web.ts";
 
 // XDWL-533 AC1 and XDWL-289 AC1/AC2: a page that adds 10 links when it is scrolled to its end. The real engine reads the page
 // as the browser has it (POST /resolutions with html), once as it loads and once after scrollToEnd.
@@ -80,13 +81,6 @@ function buildEngine(): void {
   expect(done.status, "cargo build xdownloader").toBe(0);
 }
 
-/** The engine serves the built Web UI and refuses to start without it. */
-function buildWeb(): void {
-  if (existsSync(join(DIST, "index.html"))) return;
-  const done = spawnSync("npm", ["run", "build", "-w", "@xdownloader/app-web"], { cwd: WEB, stdio: "inherit", shell: process.platform === "win32" });
-  expect(done.status, "npm run build -w @xdownloader/app-web").toBe(0);
-}
-
 async function resolve(api: APIRequestContext, page: string, html: string): Promise<string[]> {
   const started = await api.post("/api/v1/resolutions", { data: { links: [page], html } });
   expect(started.status()).toBe(202);
@@ -109,7 +103,7 @@ test("AC1: after scrollToEnd the resolution lists the 10 files that appear only 
   // Owner rule: no time limit on a test (it builds the engine with cargo and the Web UI with npm inside it).
   test.setTimeout(0);
   buildEngine();
-  buildWeb();
+  buildWeb(ROOT, DIST);
   const site = createServer((request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(request.url === "/endless" ? ENDLESS : PAGE);

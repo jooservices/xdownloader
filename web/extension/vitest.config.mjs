@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     // ?raw CSS is a string. Without this, Vitest replaces every .css import with "".
     css: true,
-    exclude: ["e2e/**", "node_modules/**"],
+    exclude: ["e2e/**/*.e2e.test.ts", "node_modules/**"],
     coverage: {
       provider: "v8",
       include: [
@@ -33,6 +33,7 @@ export default defineConfig({
         "media/detect.ts",
         "media/index.ts",
         "browsers/index.ts",
+        "e2e/build-web.ts",
         "permissions/options.ts",
       ],
       reporter: ["text"],
