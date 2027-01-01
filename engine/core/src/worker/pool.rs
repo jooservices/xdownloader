@@ -57,6 +57,26 @@ pub struct PoolResult {
     pub resumable: bool,
 }
 
+/// Inputs for one file's worker-pool run.
+pub struct PoolJob {
+    /// Source that supplies range requests.
+    pub source: Arc<dyn Source>,
+    /// Request passed to the source for each range.
+    pub request: Request,
+    /// Probed file metadata.
+    pub item: Item,
+    /// Network lane used by the source.
+    pub lane: Arc<dyn Lane>,
+    /// Writer shared by all workers.
+    pub writer: Arc<Mutex<Writer>>,
+    /// Saved file ranges used to resume the download.
+    pub pieces: Vec<SavedPiece>,
+    /// Whether independent range requests are supported.
+    pub resumable: bool,
+    /// Optional progress channel for bytes written.
+    pub progress: Option<mpsc::Sender<u64>>,
+}
+
 /// Runs the workers that transfer one file.
 pub struct ConnectionPool {
     config: PoolConfig,
@@ -75,17 +95,20 @@ impl ConnectionPool {
     /// current request, and only never-requested bytes return to the planner.
     pub async fn run(
         &self,
-        source: Arc<dyn Source>,
-        request: Request,
-        item: Item,
-        lane: Arc<dyn Lane>,
-        writer: Arc<Mutex<Writer>>,
-        pieces: Vec<SavedPiece>,
-        resumable: bool,
-        progress: Option<mpsc::Sender<u64>>,
+        job: PoolJob,
         report: &Report,
         mut stop: Stop,
     ) -> Result<PoolResult, SourceError> {
+        let PoolJob {
+            source,
+            request,
+            item,
+            lane,
+            writer,
+            pieces,
+            resumable,
+            progress,
+        } = job;
         if !(1..=super::MAX_CONNECTIONS_PER_FILE).contains(&self.config.default_connections)
             || self.config.min_split == 0
         {
@@ -125,7 +148,19 @@ impl ConnectionPool {
         let attempts = AttemptClock::new(report.attempt());
         let (events_tx, mut events_rx) = mpsc::channel(128);
         let mut workers = BTreeMap::new();
-        let mut next_id = 0_u32;
+        let mut factory = WorkerFactory::new(
+            source.clone(),
+            request,
+            item.clone(),
+            lane,
+            events_tx,
+            attempts.clone(),
+            if resumable {
+                self.config.min_split
+            } else {
+                size
+            },
+        );
         let mut race = RaceCoordinator::default();
         let mut race_winner = None;
         let mut speed_samples = Vec::new();
@@ -135,22 +170,7 @@ impl ConnectionPool {
         let mut checkpoint_since = Instant::now();
         let mut watching_updates = true;
 
-        spawn_to(
-            desired,
-            &mut workers,
-            &mut next_id,
-            &source,
-            &request,
-            &item,
-            &lane,
-            &events_tx,
-            &attempts,
-            if resumable {
-                self.config.min_split
-            } else {
-                size
-            },
-        );
+        factory.spawn_to(desired, &mut workers);
 
         loop {
             if ending.is_none() {
@@ -168,7 +188,7 @@ impl ConnectionPool {
                 {
                     let range = piece.start..piece.end;
                     claim(&mut map, range.clone(), id)?;
-                    dispatch(&mut workers, id, range, id, false).await?;
+                    dispatch(&mut workers, id, range, id).await?;
                 }
 
                 if map.is_empty() && workers.values().all(|worker| worker.active.is_none()) {
@@ -190,18 +210,7 @@ impl ConnectionPool {
                         watching_updates = false;
                     } else {
                         desired = desired_count(*updates.borrow_and_update(), self.config.default_connections)?;
-                        resize_workers(
-                            desired,
-                            &mut workers,
-                            &mut next_id,
-                            &source,
-                            &request,
-                            &item,
-                            &lane,
-                            &events_tx,
-                            &attempts,
-                            self.config.min_split,
-                        );
+                        factory.resize(desired, &mut workers);
                     }
                 }
                 event = events_rx.recv() => {
@@ -294,26 +303,15 @@ impl ConnectionPool {
                                 });
                                 map.sort_by_key(|piece| piece.start);
                             }
-                            if let Err(error) = result {
-                                if failure.is_none() {
-                                    failure = Some(error);
-                                    ending = Some(PoolEnd::Stopped);
-                                    stop_workers(&mut workers);
-                                }
+                            if let Err(error) = result
+                                && failure.is_none()
+                            {
+                                failure = Some(error);
+                                ending = Some(PoolEnd::Stopped);
+                                stop_workers(&mut workers);
                             }
                             if ending.is_none() {
-                                spawn_to(
-                                    desired,
-                                    &mut workers,
-                                    &mut next_id,
-                                    &source,
-                                    &request,
-                                    &item,
-                                    &lane,
-                                    &events_tx,
-                                    &attempts,
-                                    if resumable { self.config.min_split } else { size },
-                                );
+                                factory.spawn_to(desired, &mut workers);
                             }
                         }
                     }
@@ -335,6 +333,7 @@ impl ConnectionPool {
 struct WorkerSlot {
     jobs: mpsc::Sender<Range<u64>>,
     stop: watch::Sender<bool>,
+    drain: watch::Sender<bool>,
     task: JoinHandle<()>,
     active: Option<Assignment>,
     draining: bool,
@@ -394,32 +393,76 @@ fn missing_pieces(saved: &[SavedPiece]) -> Vec<Piece> {
         .collect()
 }
 
-fn spawn_to(
-    desired: u16,
-    workers: &mut BTreeMap<WorkerId, WorkerSlot>,
-    next_id: &mut u32,
-    source: &Arc<dyn Source>,
-    request: &Request,
-    item: &Item,
-    lane: &Arc<dyn Lane>,
-    events: &mpsc::Sender<WorkerEvent>,
-    attempts: &AttemptClock,
+struct WorkerFactory {
+    source: Arc<dyn Source>,
+    request: Request,
+    item: Item,
+    lane: Arc<dyn Lane>,
+    events: mpsc::Sender<WorkerEvent>,
+    attempts: AttemptClock,
     range_size: u64,
-) {
-    while workers.len() < desired as usize {
-        let id = WorkerId(*next_id);
-        *next_id = next_id.saturating_add(1);
+    next_id: u32,
+}
+
+impl WorkerFactory {
+    fn new(
+        source: Arc<dyn Source>,
+        request: Request,
+        item: Item,
+        lane: Arc<dyn Lane>,
+        events: mpsc::Sender<WorkerEvent>,
+        attempts: AttemptClock,
+        range_size: u64,
+    ) -> Self {
+        Self {
+            source,
+            request,
+            item,
+            lane,
+            events,
+            attempts,
+            range_size,
+            next_id: 0,
+        }
+    }
+
+    fn spawn_to(&mut self, desired: u16, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
+        while workers.len() < desired as usize {
+            self.spawn_one(workers);
+        }
+    }
+
+    fn resize(&mut self, desired: u16, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
+        let mut count = active_count(workers);
+        for worker in workers.values_mut().rev() {
+            if count <= desired as usize {
+                break;
+            }
+            if !worker.draining {
+                worker.draining = true;
+                worker.drain.send_replace(true);
+                count -= 1;
+            }
+        }
+        self.spawn_to(desired, workers);
+    }
+
+    fn spawn_one(&mut self, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
+        let id = WorkerId(self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
         let (jobs, jobs_rx) = mpsc::channel(1);
         let (stop, stop_rx) = watch::channel(false);
+        let (drain, drain_rx) = watch::channel(false);
         let (out, mut out_rx) = mpsc::channel(4);
-        let worker = Worker::with_attempt_clock(id, attempts.clone())
-            .with_request(request.clone())
-            .with_range_size(range_size);
-        let source = Arc::clone(source);
-        let item = item.clone();
-        let lane = Arc::clone(lane);
+        let worker = Worker::with_attempt_clock(id, self.attempts.clone())
+            .with_request(self.request.clone())
+            .with_range_size(self.range_size)
+            .with_drain(drain_rx);
+        let source = Arc::clone(&self.source);
+        let item = self.item.clone();
+        let lane = Arc::clone(&self.lane);
         let worker_stop = Stop(stop_rx);
-        let events = events.clone();
+        let events = self.events.clone();
         let task = tokio::spawn(async move {
             let run = tokio::spawn(worker.run(source, item, lane, jobs_rx, out, worker_stop));
             while let Some(chunk) = out_rx.recv().await {
@@ -427,11 +470,9 @@ fn spawn_to(
                     return;
                 }
             }
-            let result = run.await.unwrap_or_else(|_| {
-                Err(SourceError::Transient {
-                    retry_after_secs: None,
-                })
-            });
+            let result = run.await.unwrap_or(Err(SourceError::Transient {
+                retry_after_secs: None,
+            }));
             let _ = events.send(WorkerEvent::Ended { id, result }).await;
         });
         workers.insert(
@@ -439,6 +480,7 @@ fn spawn_to(
             WorkerSlot {
                 jobs,
                 stop,
+                drain,
                 task,
                 active: None,
                 draining: false,
@@ -463,7 +505,6 @@ async fn dispatch(
     id: WorkerId,
     range: Range<u64>,
     owner: WorkerId,
-    raced: bool,
 ) -> Result<(), SourceError> {
     let worker = workers
         .get_mut(&id)
@@ -475,7 +516,6 @@ async fn dispatch(
         started: Instant::now(),
         bytes: 0,
     });
-    let _ = raced;
     worker
         .jobs
         .send(range)
@@ -499,8 +539,9 @@ async fn dispatch_planned(
         }
         match planner::next(map, free_speed, config.min_split) {
             Next::Take(range) => {
+                let range = initial_prefix(map, config.min_split).unwrap_or(range);
                 claim(map, range.clone(), idle)?;
-                dispatch(workers, idle, range, idle, false).await?;
+                dispatch(workers, idle, range, idle).await?;
             }
             Next::Race(_) => {
                 let Some(planned) =
@@ -510,19 +551,28 @@ async fn dispatch_planned(
                 };
                 race.start(planned.clone())
                     .map_err(|_| permanent("source.race"))?;
-                dispatch(workers, idle, planned.range, planned.first, true).await?;
+                dispatch(workers, idle, planned.range, planned.first).await?;
             }
             Next::Nothing => {
                 if let Some(piece) = map.iter().find(|piece| piece.worker.is_none()) {
                     let range = piece.start..piece.end;
                     claim(map, range.clone(), idle)?;
-                    dispatch(workers, idle, range, idle, false).await?;
+                    dispatch(workers, idle, range, idle).await?;
                     continue;
                 }
                 return Ok(());
             }
         }
     }
+}
+
+fn initial_prefix(map: &[Piece], min_split: u64) -> Option<Range<u64>> {
+    if map.iter().any(|piece| piece.worker.is_some()) {
+        return None;
+    }
+    map.iter()
+        .find(|piece| piece.start < piece.end)
+        .map(|piece| piece.start..piece.start.saturating_add(min_split).min(piece.end))
 }
 
 fn claim(map: &mut Vec<Piece>, range: Range<u64>, worker: WorkerId) -> Result<(), SourceError> {
@@ -606,38 +656,11 @@ fn remove_owned(map: &mut Vec<Piece>, worker: WorkerId) {
     map.retain(|piece| piece.worker != Some(worker));
 }
 
-fn resize_workers(
-    desired: u16,
-    workers: &mut BTreeMap<WorkerId, WorkerSlot>,
-    next_id: &mut u32,
-    source: &Arc<dyn Source>,
-    request: &Request,
-    item: &Item,
-    lane: &Arc<dyn Lane>,
-    events: &mpsc::Sender<WorkerEvent>,
-    attempts: &AttemptClock,
-    range_size: u64,
-) {
-    let mut count = active_count(workers);
-    for worker in workers.values_mut().rev() {
-        if count <= desired as usize {
-            break;
-        }
-        if !worker.draining {
-            worker.draining = true;
-            worker.stop.send_replace(true);
-            count -= 1;
-        }
-    }
-    spawn_to(
-        desired, workers, next_id, source, request, item, lane, events, attempts, range_size,
-    );
-}
-
 fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
     for worker in workers.values_mut() {
         worker.draining = true;
         worker.stop.send_replace(true);
+        worker.drain.send_replace(true);
     }
 }
 

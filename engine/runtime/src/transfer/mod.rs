@@ -20,7 +20,7 @@ use xd_core::resume::{Mark, SavedPiece, Validator};
 use xd_core::source::{Probe, Source, Transfer as How};
 use xd_core::supervisor::{Report, Work};
 use xd_core::transition::Signal;
-use xd_core::worker::{ConnectionPool, PoolConfig, PoolEnd};
+use xd_core::worker::{ConnectionPool, PoolConfig, PoolEnd, PoolJob};
 use xd_core::writer::Writer;
 
 use layout::{Layout, decide, split};
@@ -152,14 +152,16 @@ impl Transfer {
         });
         let result = ConnectionPool::new(PoolConfig::default())
             .run(
-                source,
-                d.request.clone(),
-                item,
-                lane,
-                writer,
-                pieces,
-                resumable,
-                Some(progress),
+                PoolJob {
+                    source,
+                    request: d.request.clone(),
+                    item,
+                    lane,
+                    writer,
+                    pieces,
+                    resumable,
+                    progress: Some(progress),
+                },
                 report,
                 stop,
             )

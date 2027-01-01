@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use tempfile::TempDir;
+use xd_core::planner::DEFAULT_MIN_SPLIT;
 
 use crate::rig::{Ending, Engine, Plan, Script, Setup, SourceKind, content};
 
@@ -75,7 +76,28 @@ async fn a_large_file_is_loaded_part_by_part() {
     let engine = Engine::start(&script).await;
     let id = engine.add(LINK).await;
     engine.until(&id, "completed").await;
-    assert_eq!(script.ranges(), [0..PIECE, PIECE..size]);
+    let ranges = script.ranges();
+    assert!(ranges.len() > 2, "{ranges:?}");
+    assert!(
+        ranges
+            .iter()
+            .all(|range| range.end - range.start <= DEFAULT_MIN_SPLIT)
+    );
+    assert_eq!(
+        ranges
+            .iter()
+            .map(|range| range.end - range.start)
+            .sum::<u64>(),
+        size
+    );
+    for (index, left) in ranges.iter().enumerate() {
+        for right in ranges.iter().skip(index + 1) {
+            assert!(
+                left.end <= right.start || right.end <= left.start,
+                "{left:?} overlaps {right:?}"
+            );
+        }
+    }
     assert!(engine.saved("a.bin") == content(size));
     engine.end().await;
 }

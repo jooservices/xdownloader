@@ -25,7 +25,7 @@ use xd_core::{
     },
     supervisor::{Keep, Report, Supervisor, Work},
     transition::Signal,
-    worker::{ConnectionPool, PoolConfig, PoolEnd},
+    worker::{ConnectionPool, PoolConfig, PoolEnd, PoolJob},
     writer::Writer,
 };
 
@@ -277,14 +277,16 @@ impl Work for PoolWork {
             },
         })
         .run(
-            self.source.clone(),
-            download.request.clone(),
-            item(),
-            Arc::new(ProbeLane),
-            writer,
-            pieces,
-            true,
-            None,
+            PoolJob {
+                source: self.source.clone(),
+                request: download.request.clone(),
+                item: item(),
+                lane: Arc::new(ProbeLane),
+                writer,
+                pieces,
+                resumable: true,
+                progress: None,
+            },
             &report,
             stop,
         )
@@ -410,12 +412,14 @@ async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_r
     })
     .await
     .is_ok();
+    let requested = state.requested.lock().unwrap().len();
+    let supervisor_state = supervisor.state("dl_test").await;
     assert!(
         four_open,
         "four connections should remain open within two seconds; active={}, requested={}, state={:?}",
         state.active.load(Ordering::SeqCst),
-        state.requested.lock().unwrap().len(),
-        supervisor.state("dl_test").await,
+        requested,
+        supervisor_state,
     );
     assert_eq!(state.active.load(Ordering::SeqCst), 4);
     tokio::time::timeout(Duration::from_secs(10), async {

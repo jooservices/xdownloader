@@ -6,7 +6,7 @@ pub use connections::{
     AttemptClock, DEFAULT_CONNECTIONS_PER_FILE, MAX_CHUNK_BYTES, MAX_CONNECTIONS_PER_FILE,
     MIN_CONNECTIONS_PER_FILE, Worker,
 };
-pub use pool::{ConnectionPool, PoolConfig, PoolEnd, PoolResult};
+pub use pool::{ConnectionPool, PoolConfig, PoolEnd, PoolJob, PoolResult};
 
 use crate::planner::{Piece, Race, RacePolicy, WorkerId, next_race};
 use crate::writer::Writer;

@@ -11,13 +11,12 @@ use bytes::Bytes;
 use std::{
     future::poll_fn,
     ops::Range,
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// The initial connection count before automatic selection adjusts it.
 pub const DEFAULT_CONNECTIONS_PER_FILE: u16 = 8;
@@ -67,6 +66,7 @@ pub struct Worker {
     attempts: AttemptClock,
     request: Request,
     range_size: u64,
+    drain: Option<watch::Receiver<bool>>,
 }
 
 impl Worker {
@@ -78,6 +78,7 @@ impl Worker {
             attempts: AttemptClock::new(attempt),
             request: Request::default(),
             range_size: MAX_CHUNK_BYTES as u64,
+            drain: None,
         }
     }
 
@@ -93,6 +94,12 @@ impl Worker {
         self
     }
 
+    /// Finishes the current bounded range before leaving when the pool is shrinking.
+    pub fn with_drain(mut self, drain: watch::Receiver<bool>) -> Self {
+        self.drain = Some(drain);
+        self
+    }
+
     /// Makes a worker that shares attempt changes with its peers.
     pub fn with_attempt_clock(id: WorkerId, attempts: AttemptClock) -> Self {
         Self {
@@ -101,16 +108,17 @@ impl Worker {
             attempts,
             request: Request::default(),
             range_size: MAX_CHUNK_BYTES as u64,
+            drain: None,
         }
     }
 
-    /// Reads assigned ranges and sends chunks of at most [`MAX_CHUNK_BYTES`] bytes. A stop takes
-    /// effect after the current source read; bytes not sent remain available to the planner.
+    /// Reads assigned ranges and sends chunks of at most [`MAX_CHUNK_BYTES`] bytes. External stops
+    /// interrupt a stalled read; pool drains finish the current bounded range before ending.
     ///
     /// `request` is explicit because a ranged source needs the full request contract when it opens
     /// each range.
     pub async fn run(
-        self,
+        mut self,
         source: Arc<dyn Source>,
         item: Item,
         lane: Arc<dyn Lane>,
@@ -122,7 +130,7 @@ impl Worker {
         let Transfer::Ranged(ranged) = source.transfer() else {
             return Err(SourceError::Permanent(Failure::new("source.unsupported")));
         };
-        while let Some(range) = next_job(&mut jobs, &mut stop).await {
+        while let Some(range) = next_job(&mut jobs, &mut stop, &mut self.drain).await {
             if range.start >= range.end {
                 continue;
             }
@@ -136,9 +144,19 @@ impl Worker {
                 if opened.start != current.start {
                     return Err(SourceError::Permanent(Failure::new("source.no_ranges")));
                 }
-                read_range(&mut opened.stream, current.clone(), &self.attempts, &out).await?;
+                let complete = read_range(
+                    &mut opened.stream,
+                    current.clone(),
+                    &self.attempts,
+                    &out,
+                    &mut stop,
+                )
+                .await?;
+                if !complete {
+                    return Ok(());
+                }
                 at = end;
-                if is_stopped(&stop) {
+                if is_stopped(&stop) || is_draining(&self.drain) {
                     return Ok(());
                 }
             }
@@ -147,11 +165,30 @@ impl Worker {
     }
 }
 
-async fn next_job(jobs: &mut mpsc::Receiver<Range<u64>>, stop: &mut Stop) -> Option<Range<u64>> {
+async fn next_job(
+    jobs: &mut mpsc::Receiver<Range<u64>>,
+    stop: &mut Stop,
+    drain: &mut Option<watch::Receiver<bool>>,
+) -> Option<Range<u64>> {
     tokio::select! {
         range = jobs.recv() => range,
         () = stop.wait() => None,
+        () = wait_for_drain(drain) => None,
     }
+}
+
+async fn wait_for_drain(drain: &mut Option<watch::Receiver<bool>>) {
+    match drain {
+        Some(receiver) if !*receiver.borrow() => {
+            let _ = receiver.wait_for(|draining| *draining).await;
+        }
+        Some(_) => {}
+        None => std::future::pending().await,
+    }
+}
+
+fn is_draining(drain: &Option<watch::Receiver<bool>>) -> bool {
+    drain.as_ref().is_some_and(|receiver| *receiver.borrow())
 }
 
 async fn read_range(
@@ -159,13 +196,18 @@ async fn read_range(
     range: Range<u64>,
     attempts: &AttemptClock,
     out: &mpsc::Sender<Chunk>,
-) -> Result<(), SourceError> {
+    stop: &mut Stop,
+) -> Result<bool, SourceError> {
     let mut at = range.start;
     while at < range.end {
-        let Some(data) = next(stream).await else {
-            return Err(SourceError::Transient {
-                retry_after_secs: None,
-            });
+        let Some(data) = next(stream, stop).await else {
+            return if is_stopped(stop) {
+                Ok(false)
+            } else {
+                Err(SourceError::Transient {
+                    retry_after_secs: None,
+                })
+            };
         };
         let data = data?;
         let room = usize::try_from(range.end - at).unwrap_or(usize::MAX);
@@ -174,7 +216,7 @@ async fn read_range(
         send_chunks(at, data, attempts, out).await?;
         at += count;
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn send_chunks(
@@ -202,8 +244,11 @@ async fn send_chunks(
     Ok(())
 }
 
-async fn next(stream: &mut ByteStream) -> Option<Result<Bytes, SourceError>> {
-    poll_fn(|context| Pin::as_mut(stream).poll_next(context)).await
+async fn next(stream: &mut ByteStream, stop: &mut Stop) -> Option<Result<Bytes, SourceError>> {
+    tokio::select! {
+        data = poll_fn(|context| stream.as_mut().poll_next(context)) => data,
+        () = stop.wait() => None,
+    }
 }
 
 fn is_stopped(stop: &Stop) -> bool {
@@ -220,7 +265,10 @@ mod tests {
         control::{Failure, Stop},
         lane::{Endpoint, Lane, LaneError, Stream as Connection},
         planner::WorkerId,
-        source::{Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError, Transfer},
+        source::{
+            ByteStream, Fit, Item, Opened, Probe, RangedSource, Request, Source, SourceError,
+            Transfer,
+        },
         writer::Chunk,
     };
     use async_trait::async_trait;
@@ -241,6 +289,16 @@ mod tests {
 
         fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             Poll::Ready(self.0.take().map(Ok))
+        }
+    }
+
+    struct Hanging;
+
+    impl Stream for Hanging {
+        type Item = Result<Bytes, SourceError>;
+
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Pending
         }
     }
 
@@ -266,6 +324,7 @@ mod tests {
         requested: Arc<Mutex<Vec<Range<u64>>>>,
         ignore_range: bool,
         bytes: Bytes,
+        hang: bool,
         stop_on_open: Option<watch::Sender<bool>>,
     }
 
@@ -306,8 +365,13 @@ mod tests {
             if let Some(stop) = &self.stop_on_open {
                 stop.send_replace(true);
             }
+            let stream: ByteStream = if self.hang {
+                Box::pin(Hanging)
+            } else {
+                Box::pin(Once(Some(self.bytes.clone())))
+            };
             Ok(Opened {
-                stream: Box::pin(Once(Some(self.bytes.clone()))),
+                stream,
                 start: if self.ignore_range { 0 } else { range.start },
                 size: Some(self.bytes.len() as u64),
                 validator: None,
@@ -334,6 +398,7 @@ mod tests {
                 requested: requested.clone(),
                 ignore_range: false,
                 bytes,
+                hang: false,
                 stop_on_open: None,
             }),
             requested,
@@ -409,6 +474,7 @@ mod tests {
             requested: requested.clone(),
             ignore_range: true,
             bytes: Bytes::from_static(b"whole response"),
+            hang: false,
             stop_on_open: None,
         });
         let (jobs_tx, jobs_rx) = mpsc::channel(1);
@@ -432,17 +498,19 @@ mod tests {
         assert_eq!(requests[0].end, 114);
     }
 
-    /// AC1: a worker finishes the chunk it is reading and leaves the rest for the planner.
+    /// AC1: a draining worker finishes the bounded read it is on and leaves the rest for the planner.
     #[tokio::test]
-    async fn ac1_a_stopped_worker_finishes_the_current_read_then_returns() {
+    async fn ac1_a_draining_worker_finishes_the_current_read_then_returns() {
         let count = MAX_CHUNK_BYTES * 3;
         let requested = Arc::new(Mutex::new(Vec::new()));
         let (stop_sender, stop_receiver) = watch::channel(false);
+        let (drain_sender, drain_receiver) = watch::channel(false);
         let source: Arc<dyn Source> = Arc::new(TestSource {
             requested: requested.clone(),
             ignore_range: false,
             bytes: Bytes::from(vec![5; count]),
-            stop_on_open: Some(stop_sender.clone()),
+            hang: false,
+            stop_on_open: Some(drain_sender.clone()),
         });
         let (jobs_tx, jobs_rx) = mpsc::channel(2);
         jobs_tx.send(0..count as u64).await.unwrap();
@@ -454,6 +522,7 @@ mod tests {
         let (out_tx, mut out_rx) = mpsc::channel(4);
 
         Worker::new(WorkerId(7), 2)
+            .with_drain(drain_receiver)
             .run(
                 source,
                 item(),
@@ -479,6 +548,40 @@ mod tests {
             chunks.iter().map(|chunk| chunk.offset).collect::<Vec<_>>(),
             [0]
         );
+        assert_eq!(requested.lock().unwrap().len(), 1);
+        drop(stop_sender);
+        drop(drain_sender);
+    }
+
+    #[tokio::test]
+    async fn ac1_external_stop_interrupts_a_stalled_current_read() {
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let source: Arc<dyn Source> = Arc::new(TestSource {
+            requested: requested.clone(),
+            ignore_range: false,
+            bytes: Bytes::new(),
+            hang: true,
+            stop_on_open: Some(stop_sender.clone()),
+        });
+        let (jobs_tx, jobs_rx) = mpsc::channel(1);
+        jobs_tx.send(0..1024).await.unwrap();
+        drop(jobs_tx);
+        let (out_tx, mut out_rx) = mpsc::channel(1);
+
+        Worker::new(WorkerId(8), 3)
+            .run(
+                source,
+                item(),
+                Arc::new(TestLane),
+                jobs_rx,
+                out_tx,
+                Stop(stop_receiver),
+            )
+            .await
+            .unwrap();
+
+        assert!(out_rx.recv().await.is_none());
         assert_eq!(requested.lock().unwrap().len(), 1);
         drop(stop_sender);
     }
