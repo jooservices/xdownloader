@@ -5,7 +5,7 @@ import { useAdd, useConnection, useLanes, useProbe, useQueues, useRoots, type Pr
 import { useText } from "@xdownloader/design/i18n";
 import { Dialog } from "@xdownloader/design/kit";
 import { Message } from "@xdownloader/design/Message";
-import { NO_MORE, isLink, pickQueue, pickRoot, stepOf, toDraft, type More, type Step } from "./add-model.ts";
+import { NO_MORE, addPath, curlFailure, isAccepted, isCurl, isLink, pickQueue, pickRoot, stepOf, toDraft, type More, type Step } from "./add-model.ts";
 import { Found } from "./Found.tsx";
 import { useQualityStep } from "./quality-step.ts";
 import { MoreOptions } from "./MoreOptions.tsx";
@@ -18,6 +18,10 @@ const WIDTH = 620;
 // A file with no further question can start here; page, media, torrent and duplicate go to their own view first.
 function fileOf(probing: Probing): Probe | undefined {
   return probing.state === "ready" && stepOf(probing.probe) === "none" ? probing.probe : undefined;
+}
+
+function fileNameOf(probing: Probing): string {
+  return probing.state === "ready" ? probing.probe.name : "";
 }
 
 export function Lost() {
@@ -74,16 +78,30 @@ function LinkField(p: { link: string; ok: boolean; off: boolean; focus: boolean;
   );
 }
 
-export function Failed(p: { code: string | undefined }) {
+type AddFailure = { code: string; values?: Record<string, string> | undefined };
+
+export function Failed(p: { code: string | undefined; values?: Record<string, string> | undefined }) {
   const t = useText();
   if (p.code === undefined) {
     return null;
+  }
+  const curl = curlFailure(p.code, p.values);
+  if (curl !== undefined) {
+    return (
+      <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t(curl.title)}>
+        {t(curl.text, curl.values)}
+      </Message>
+    );
   }
   return (
     <Message tone="bad" icon={<span aria-hidden="true">!</span>} title={t("add.failed_title")}>
       {t("add.failed", { code: p.code })}
     </Message>
   );
+}
+
+function AddFailed(p: { failed: AddFailure | undefined; quality: string | undefined }) {
+  return <Failed code={p.failed?.code ?? p.quality} values={p.failed?.values} />;
 }
 
 function Footer(p: { can: boolean; start: RefObject<HTMLButtonElement | null>; send(later: boolean): void }) {
@@ -127,19 +145,19 @@ export function AddOne(): JSX.Element {
   const [key] = useState(() => crypto.randomUUID());
   const [more, setMore] = useState<More>(NO_MORE);
   const [place, setPlace] = useState<Place>({ root: "", queue: "" });
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<AddFailure>();
   const [sending, setSending] = useState(false);
   const roots = useRoots().filter((root) => root.writable);
   const queues = useQueues();
   const lanes = useLanes();
   const add = useAdd();
   const off = useConnection().state !== "open";
-  const ok = isLink(link);
-  const probing = useProbe(ok ? link.trim() : "");
+  const ok = isAccepted(link);
+  const probing = useProbe(isLink(link) ? link.trim() : "");
   const start = useRef<HTMLButtonElement>(null);
   const quality = useQualityStep(link, key);
   const file = fileOf(probing);
-  const canStart = ok && file !== undefined && !off && !sending;
+  const canStart = (isCurl(link) || file !== undefined) && !off && !sending;
 
   useEffect(() => {
     if (pasted !== "" && canStart) {
@@ -147,7 +165,7 @@ export function AddOne(): JSX.Element {
     }
   }, [canStart, pasted]);
 
-  const go = (path: string) => void navigate(path === "" ? LIST : `${LIST}/add/${path}?link=${encodeURIComponent(link.trim())}`);
+  const go = (path: string) => void navigate(addPath(path, link));
 
   const next = (step: Exclude<Step, "none">) => (step === "quality" ? void quality.open() : go(step));
 
@@ -156,13 +174,13 @@ export function AddOne(): JSX.Element {
     const queue = pickQueue(queues, place.queue);
     setSending(true);
     setFailed(undefined);
-    const draft = toDraft({ link, probe: file as Probe, root, queue, more, later });
+    const draft = toDraft({ link, probe: file, root, queue, more, later });
     const added = await add(draft, key, more.tags);
     setSending(false);
     if (added.kind === "added") {
       void navigate(LIST);
     } else {
-      setFailed(added.code);
+      setFailed({ code: added.code, values: added.values });
     }
   }
 
@@ -174,7 +192,7 @@ export function AddOne(): JSX.Element {
       footer={<Footer can={canStart} start={start} send={(later) => void send(later)} />}
     >
       {off && <Lost />}
-      <Failed code={failed ?? quality.failed} />
+      <AddFailed failed={failed} quality={quality.failed} />
       <LinkField link={link} ok={ok} off={off} focus={pasted === ""} set={setLink} />
       <Found probing={probing} go={next} busy={quality.busy} />
       <Where place={place} roots={roots} queues={queues} off={off} set={(change) => setPlace((now) => ({ ...now, ...change }))} />
@@ -183,7 +201,7 @@ export function AddOne(): JSX.Element {
         set={(name, value) => setMore((now) => ({ ...now, [name]: value }))}
         lanes={lanes}
         off={off}
-        placeholder={probing.state === "ready" ? probing.probe.name : ""}
+        placeholder={fileNameOf(probing)}
       />
       <Links go={go} />
     </Dialog>
