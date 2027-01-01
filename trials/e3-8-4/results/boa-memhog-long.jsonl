@@ -1,0 +1,1 @@
+{"engine":"boa","scenario":"memhog","outcome":"KILLED_BY_TRIAL_RSS_CAP","startup_ms":1,"run_ms":68727,"peak_rss_kb":2097156,"detail":"peak passed the trial cap of 2097152 KiB"}

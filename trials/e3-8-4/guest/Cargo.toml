@@ -1,0 +1,21 @@
+[package]
+name = "pac-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Its own workspace: this crate is built for wasm32-wasip1 (QuickJS-NG compiled by wasi-sdk).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rquickjs = { version = "=0.15.0", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

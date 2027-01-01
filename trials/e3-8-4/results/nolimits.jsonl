@@ -1,0 +1,8 @@
+{"engine":"boa","scenario":"loop","outcome":"NOT_STOPPED","startup_ms":1,"run_ms":4004,"peak_rss_kb":7604,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"boa","scenario":"regex","outcome":"NOT_STOPPED","startup_ms":0,"run_ms":4004,"peak_rss_kb":7964,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"rquickjs","scenario":"loop","outcome":"NOT_STOPPED","startup_ms":0,"run_ms":4004,"peak_rss_kb":3796,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"rquickjs","scenario":"memhog","outcome":"NOT_STOPPED","startup_ms":0,"run_ms":4006,"peak_rss_kb":1180060,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"wasm-quickjs/wasmi","scenario":"loop","outcome":"NOT_STOPPED","startup_ms":8,"run_ms":3994,"peak_rss_kb":6332,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"wasm-quickjs/wasmi","scenario":"memhog","outcome":"NOT_STOPPED","startup_ms":10,"run_ms":3998,"peak_rss_kb":233372,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"wasm-quickjs/wasmtime","scenario":"loop","outcome":"NOT_STOPPED","startup_ms":1596,"run_ms":2408,"peak_rss_kb":41052,"detail":"engine still running after 4000 ms; trial ended the process"}
+{"engine":"wasm-quickjs/wasmtime","scenario":"memhog","outcome":"NOT_STOPPED","startup_ms":1658,"run_ms":2348,"peak_rss_kb":396312,"detail":"engine still running after 4000 ms; trial ended the process"}

@@ -1,0 +1,9 @@
+-rwx------ 2 user user 847296 Jan  1 20:47 guest/target/wasm32-wasip1/release/pac_guest.wasm
+
+bin2:
+total 20556
+-rwx------ 1 user user  303600 Jan  1 20:47 baseline
+-rwx------ 1 user user 7625096 Jan  1 20:47 boa
+-rwx------ 1 user user 1605704 Jan  1 20:47 rq
+-rwx------ 1 user user 2414360 Jan  1 20:47 wasmi-host
+-rwx------ 1 user user 9088632 Jan  1 20:47 wasmtime-host

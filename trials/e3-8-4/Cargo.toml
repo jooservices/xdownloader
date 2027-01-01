@@ -1,0 +1,12 @@
+# Throwaway trials of XDWL-188 (E3.8.4). Own workspace and own Cargo.lock: nothing here is part of
+# the product workspace, and the product never uses this code.
+[workspace]
+resolver = "3"
+members = ["common", "baseline", "rq", "boa", "host-wasmtime", "host-wasmi"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

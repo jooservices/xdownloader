@@ -1,0 +1,12 @@
+[package]
+name = "trial-boa"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+[[bin]]
+name = "boa"
+path = "src/main.rs"
+[dependencies]
+trial-common = { path = "../common" }
+boa_engine = { version = "=0.22.0", default-features = false }
