@@ -160,6 +160,14 @@ describe('check-views.mjs', () => {
     assert.doesNotMatch(run.output, /axe/);
   });
 
+  it('AC1: V67, the video player button of the extension, opens with its sample data and has no fault at any of the sizes', LONG, async () => {
+    const run = await runCli(['V67'], root);
+    assert.equal(run.code, 0, run.output);
+    assert.match(run.output, /^V67: no picture V67-desktop\.png, not compared$/m);
+    assert.match(run.output, /^check-views: ok, 1 view in 6 sizes$/m);
+    assert.doesNotMatch(run.output, /axe/);
+  });
+
   it('AC1: V69, the popup of the extension, opens with its sample data and has no fault at any of the sizes', LONG, async () => {
     const run = await runCli(['V69'], root);
     assert.equal(run.code, 0, run.output);

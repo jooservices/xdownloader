@@ -6,6 +6,7 @@ import { PAGE_QUERY, runMenu, type RunMenuTools } from "../capture/menus.ts";
 import { isCapturePolicy, isEngineOffError, onSite, type CapturePolicy } from "../capture/policy.ts";
 import { askEngineOrigin } from "../capture/relay.ts";
 import { skipSitesAfterToggle } from "../entrypoints/popup/missed.ts";
+import { downloadMedia } from "../media/route.ts";
 import { TAB_MEDIA_QUERY } from "../media/tabs.ts";
 import {
   hasMediaStreamsCapability,
@@ -13,7 +14,6 @@ import {
   mediaMeta,
   mediaRowState,
   mergeTabMedia,
-  videoQualityUrl,
   type PopupMediaItem,
 } from "./media-model.ts";
 import {
@@ -150,27 +150,18 @@ async function readImageCount(tabId: number | undefined): Promise<number> {
 }
 
 async function sendMediaDownload(item: PopupMediaItem, tab: TabSummary | undefined): Promise<void> {
-  const pageUrl = tab?.url ?? "";
-  const incognito = tab?.incognito === true;
-  const headers = await headersFor({ url: item.url, finalUrl: item.url, referrer: pageUrl, incognito });
-  if (item.kind === "file") {
-    const key = await captureKey("GET", item.url, null);
-    await within(call("POST", "/captures", {
-      link: item.url,
-      method: "GET",
-      page: pageUrl,
-      headers,
-      size: item.size ?? null,
-      name: item.title || null,
-      private: incognito,
-      force: true,
-    }, [["Idempotency-Key", key]]));
-    return;
-  }
-  const created = await within(call<{ id?: unknown }>("POST", "/resolutions", { links: [item.url], headers }));
-  if (typeof created?.id !== "string") throw new Error("resolution.invalid");
-  const origin = await askEngineOrigin((message) => globalThis.chrome.runtime.sendMessage(message));
-  await globalThis.chrome.tabs.create({ url: videoQualityUrl(created.id, origin) });
+  await downloadMedia(
+    item,
+    { pageUrl: tab?.url ?? "", incognito: tab?.incognito === true },
+    {
+      call: (method, path, body, headers) =>
+        within(headers === undefined ? call(method, path, body) : call(method, path, body, headers)),
+      headersFor,
+      captureKey,
+      engineOrigin: () => askEngineOrigin((message) => globalThis.chrome.runtime.sendMessage(message)),
+      openTab: (url) => globalThis.chrome.tabs.create({ url }),
+    },
+  );
 }
 
 function MediaAlert(p: {

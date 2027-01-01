@@ -24,7 +24,7 @@ function manifest(browser) {
     content_scripts: [
       {
         matches: ["http://*/*", "https://*/*"],
-        js: ["caught.js"],
+        js: ["caught.js", "player-button.js"],
         run_at: "document_idle",
       },
     ],
@@ -63,6 +63,7 @@ for (const browser of targets) {
     },
   });
   await buildBundle(outDir, resolve(here, "entrypoints/caught-boot.ts"), "caught.js", false);
+  await buildBundle(outDir, resolve(here, "entrypoints/player-button-boot.ts"), "player-button.js", false);
   await mkdir(outDir, { recursive: true });
   await writeFile(resolve(outDir, "manifest.json"), `${JSON.stringify(manifest(browser), null, 2)}\n`);
 }
@@ -74,6 +75,8 @@ await buildBundle(previewDir, resolve(here, "entrypoints/popup-preview.tsx"), "p
 await writeFile(resolve(previewDir, "popup.html"), previewPage("V69", "popup-preview", true));
 await buildBundle(previewDir, resolve(here, "entrypoints/popup-media-preview.tsx"), "popup-media-preview.js", false);
 await writeFile(resolve(previewDir, "popup-media.html"), previewPage("V66", "popup-media-preview", true));
+await buildBundle(previewDir, resolve(here, "entrypoints/player-button-preview.tsx"), "player-button-preview.js", false);
+await writeFile(resolve(previewDir, "player-button.html"), previewPage("V67", "player-button-preview", true));
 
 function previewPage(title, name, popup) {
   return `<!doctype html>
