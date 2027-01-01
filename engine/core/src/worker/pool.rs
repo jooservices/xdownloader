@@ -232,6 +232,9 @@ impl PoolState {
                 changed = updates.changed(), if self.watching_updates && self.ending.is_none() && self.resumable => {
                     self.apply_resize(changed, updates, config)?;
                 }
+                () = wait_for_checkpoint(self.checkpoint_since, self.checkpoint_bytes), if self.ending.is_none() => {
+                    self.checkpoint(report).await;
+                }
                 event = self.events_rx.recv() => {
                     let Some(event) = event else { break; };
                     self.handle_event(event, report).await;
@@ -379,6 +382,10 @@ impl PoolState {
         {
             return;
         }
+        self.checkpoint(report).await;
+    }
+
+    async fn checkpoint(&mut self, report: &Report) {
         self.checkpoint_bytes = 0;
         self.checkpoint_since = Instant::now();
         report.signal(Signal::Checkpoint).await;
@@ -492,6 +499,16 @@ enum WorkerEvent {
 
 fn permanent(code: &str) -> SourceError {
     SourceError::Permanent(Failure::new(code))
+}
+
+async fn wait_for_checkpoint(since: Instant, bytes: u64) {
+    if bytes == 0 {
+        return std::future::pending().await;
+    }
+    let remaining = CHECKPOINT_INTERVAL.saturating_sub(since.elapsed());
+    if !remaining.is_zero() {
+        tokio::time::sleep(remaining).await;
+    }
 }
 
 fn desired_count(requested: Option<u16>, default: u16) -> Result<u16, SourceError> {

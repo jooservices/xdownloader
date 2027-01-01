@@ -374,6 +374,21 @@ impl Keep for MemoryKeep {
     }
 }
 
+struct ProgressKeep(Arc<AtomicU64>);
+
+#[async_trait]
+impl Keep for ProgressKeep {
+    async fn save(
+        &self,
+        download: &Snapshot,
+        _: Option<&Mark>,
+        _: &[Event],
+    ) -> Result<(), Failure> {
+        self.0.store(download.done, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
 fn snapshot(connections: Option<u16>) -> Snapshot {
     Snapshot {
         id: "dl_test".into(),
@@ -406,12 +421,17 @@ fn snapshot(connections: Option<u16>) -> Snapshot {
 async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_ranges() {
     let state = Arc::new(StateOfServer::default());
     let source = Arc::new(RangeServer(state.clone()));
+    let marked = Arc::new(AtomicU64::new(0));
     let work = Arc::new(PoolWork {
         source: source.clone(),
         writer: Mutex::default(),
         file: Mutex::default(),
     });
-    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
+    let supervisor = Supervisor::new(
+        Arc::new(ProgressKeep(marked.clone())),
+        work,
+        Events(broadcast::channel(16).0),
+    );
     supervisor.adopt(snapshot(None), None).await;
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -434,6 +454,13 @@ async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_r
         SIZE / 2,
         "the server gate keeps the transfer at 50 percent until resize"
     );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while marked.load(Ordering::SeqCst) < SIZE / 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the pool marks received bytes after the server stops sending");
     supervisor.resize("dl_test", Some(4)).await.unwrap();
     state.resumed.store(true, Ordering::SeqCst);
     state.resume.notify_waiters();
