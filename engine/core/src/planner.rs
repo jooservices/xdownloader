@@ -1,6 +1,6 @@
 //! Pure, speed-based selection of a byte range for a free connection.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 /// The default minimum missing range size callers pass to [`next`].
 pub const DEFAULT_MIN_SPLIT: u64 = 1024 * 1024;
@@ -20,6 +20,36 @@ pub enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WorkerId(pub u32);
 
+/// The part of an existing worker's range that a free worker may duplicate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Race {
+    /// Bytes requested by both workers.
+    pub range: Range<u64>,
+    /// The worker that already owns the bytes.
+    pub first: WorkerId,
+    /// The worker that takes the duplicate request.
+    pub second: WorkerId,
+}
+
+/// Limits that decide when a slow worker has enough time left to justify a duplicate request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RacePolicy {
+    /// The existing worker must need strictly longer than this to finish its missing bytes.
+    pub minimum_time_remaining: Duration,
+    /// The existing worker's remaining time must be strictly greater than this multiple of the
+    /// free worker's estimated time.
+    pub free_time_factor: u64,
+}
+
+impl Default for RacePolicy {
+    fn default() -> Self {
+        Self {
+            minimum_time_remaining: Duration::from_secs(2),
+            free_time_factor: 2,
+        }
+    }
+}
+
 /// A file piece and the progress and speed of its current worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Piece {
@@ -37,9 +67,68 @@ pub struct Piece {
 
 /// Selects the missing range with the longest estimated time remaining.
 pub fn next(map: &[Piece], free_speed: u64, min_split: u64) -> Next {
+    next_with_policy(map, free_speed, min_split, RacePolicy::default())
+}
+
+/// Selects work with the supplied race thresholds.
+pub fn next_with_policy(
+    map: &[Piece],
+    free_speed: u64,
+    min_split: u64,
+    policy: RacePolicy,
+) -> Next {
+    let Some(selected) = select(map, free_speed, min_split, policy) else {
+        return Next::Nothing;
+    };
+    if selected.worker.is_some() {
+        Next::Race(selected.range)
+    } else {
+        Next::Take(split_range(&selected))
+    }
+}
+
+/// Returns race details for an eligible owned piece, assigning the free worker the given id.
+pub fn next_race(
+    map: &[Piece],
+    free_speed: u64,
+    min_split: u64,
+    policy: RacePolicy,
+    second: WorkerId,
+) -> Option<Race> {
+    let Next::Race(range) = next_with_policy(map, free_speed, min_split, policy) else {
+        return None;
+    };
+    let selected = select(map, free_speed, min_split, policy)?;
+    Some(Race {
+        range,
+        first: selected.worker?,
+        second,
+    })
+}
+
+/// Whether a duplicate request is useful under the default policy.
+pub fn worth_a_race(left: u64, its_speed: u64, free_speed: u64) -> bool {
+    worth_a_race_with_policy(left, its_speed, free_speed, RacePolicy::default())
+}
+
+/// Whether a duplicate request is useful under a caller supplied policy.
+pub fn worth_a_race_with_policy(
+    left: u64,
+    its_speed: u64,
+    free_speed: u64,
+    policy: RacePolicy,
+) -> bool {
+    left > 0
+        && its_speed > 0
+        && free_speed > 0
+        && longer_than(left, its_speed, policy.minimum_time_remaining)
+        && u128::from(free_speed) > u128::from(its_speed) * u128::from(policy.free_time_factor)
+}
+
+fn select(map: &[Piece], free_speed: u64, min_split: u64, policy: RacePolicy) -> Option<Candidate> {
     let mut selected: Option<Candidate> = None;
     for (index, _) in map.iter().enumerate() {
-        if let Some(candidate) = candidate(map, index, free_speed, min_split) {
+        if let Some(candidate) = candidate(map, index, free_speed, min_split, policy) {
             let replace = selected
                 .as_ref()
                 .is_none_or(|current| has_more_time(&candidate, current));
@@ -49,38 +138,52 @@ pub fn next(map: &[Piece], free_speed: u64, min_split: u64) -> Next {
         }
     }
 
-    let Some(selected) = selected else {
-        return Next::Nothing;
-    };
+    selected
+}
+
+fn split_range(selected: &Candidate) -> Range<u64> {
     let length = selected.range.end - selected.range.start;
     let take_length = split_length(length, selected.free_speed, selected.piece_speed);
-    let range = selected.range.end - take_length..selected.range.end;
-    if selected.owned {
-        Next::Race(range)
-    } else {
-        Next::Take(range)
-    }
+    selected.range.end - take_length..selected.range.end
+}
+
+fn longer_than(left: u64, speed: u64, minimum: Duration) -> bool {
+    let seconds = u128::from(minimum.as_secs());
+    let nanos = u128::from(minimum.subsec_nanos());
+    let required = u128::from(speed) * seconds + u128::from(speed) * nanos / 1_000_000_000;
+    u128::from(left) > required
 }
 
 struct Candidate {
     range: Range<u64>,
     piece_speed: u64,
     free_speed: u64,
-    owned: bool,
+    worker: Option<WorkerId>,
 }
 
-fn candidate(map: &[Piece], index: usize, free_speed: u64, min_split: u64) -> Option<Candidate> {
+fn candidate(
+    map: &[Piece],
+    index: usize,
+    free_speed: u64,
+    min_split: u64,
+    policy: RacePolicy,
+) -> Option<Candidate> {
     let piece = &map[index];
     let range = missing_range(piece)?;
     if range.end - range.start < min_split {
         return None;
     }
     let (piece_speed, free_speed) = effective_speeds(map, index, free_speed);
+    if piece.worker.is_some()
+        && !worth_a_race_with_policy(range.end - range.start, piece_speed, free_speed, policy)
+    {
+        return None;
+    }
     Some(Candidate {
         range,
         piece_speed,
         free_speed,
-        owned: piece.worker.is_some(),
+        worker: piece.worker,
     })
 }
 
@@ -145,7 +248,10 @@ fn split_length(length: u64, free_speed: u64, piece_speed: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_MIN_SPLIT, Next, Piece, WorkerId, next};
+    use super::{
+        DEFAULT_MIN_SPLIT, Next, Piece, RacePolicy, WorkerId, next, next_race, worth_a_race,
+        worth_a_race_with_policy,
+    };
     use std::ops::Range;
 
     fn piece(start: u64, end: u64, done: u64, worker: Option<u32>, speed: u64) -> Piece {
@@ -281,8 +387,58 @@ mod tests {
 
     #[test]
     fn races_an_owned_piece() {
-        let map = [piece(0, 100, 0, Some(7), 10)];
-        assert_eq!(next(&map, 10, 1), Next::Race(50..100));
+        let map = [piece(0, 100, 0, Some(7), 1)];
+        assert_eq!(next(&map, 3, 1), Next::Race(0..100));
+    }
+
+    #[test]
+    fn plans_a_qualifying_last_piece_race_ac1() {
+        let map = (0..8)
+            .map(|worker| {
+                piece(
+                    u64::from(worker) * 10_000_000,
+                    u64::from(worker + 1) * 10_000_000,
+                    if worker == 7 { 5_000_000 } else { 10_000_000 },
+                    Some(worker),
+                    1_000_000,
+                )
+            })
+            .collect::<Vec<_>>();
+        let race = next_race(
+            &map,
+            10_000_000,
+            DEFAULT_MIN_SPLIT,
+            RacePolicy::default(),
+            WorkerId(9),
+        )
+        .expect("the last piece has enough time remaining to race");
+        assert_eq!(race.first, WorkerId(7));
+        assert_eq!(race.second, WorkerId(9));
+        assert_eq!(race.range, 75_000_000..80_000_000);
+    }
+
+    #[test]
+    fn custom_policy_controls_race_thresholds_ac1() {
+        let map = [piece(0, 10_000_000, 0, Some(1), 1_000_000)];
+        let policy = RacePolicy {
+            minimum_time_remaining: std::time::Duration::from_secs(12),
+            free_time_factor: 3,
+        };
+        assert!(next_race(&map, 10_000_000, 1, policy, WorkerId(2)).is_none());
+        assert!(worth_a_race_with_policy(
+            13_000_000, 1_000_000, 10_000_000, policy
+        ));
+        assert!(!worth_a_race(2_000_000, 1_000_000, 2_000_000));
+    }
+
+    #[test]
+    fn fractional_policy_threshold_uses_the_exact_time_comparison() {
+        let policy = RacePolicy {
+            minimum_time_remaining: std::time::Duration::from_millis(2100),
+            free_time_factor: 2,
+        };
+        assert!(worth_a_race_with_policy(5, 2, 5, policy));
+        assert!(!worth_a_race_with_policy(4, 2, 5, policy));
     }
 
     #[test]

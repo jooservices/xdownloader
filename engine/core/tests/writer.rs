@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use xd_core::{
     control::Failure,
@@ -158,6 +159,30 @@ async fn a_chunk_of_an_old_attempt_is_dropped() {
     w.write(chunk(0, b"new!", 2)).await.unwrap();
     assert_eq!(w.checkpoint().await.unwrap(), vec![piece(0, 8, 4)]);
     assert_eq!(fake.data(), b"new!");
+}
+
+#[tokio::test]
+async fn late_race_bytes_are_dropped_and_the_winner_hash_is_right_ac2() {
+    let fake = Fake::default();
+    let mut w = writer(&fake, 1, vec![piece(0, 11, 0)]);
+    w.write(chunk(0, b"winner-data", 1)).await.unwrap();
+    w.advance_attempt();
+    // The loser returned after the winner completed the range.
+    w.write(chunk(0, b"loser-data!", 1)).await.unwrap();
+    let pieces = w.checkpoint().await.unwrap();
+    assert_eq!(pieces, vec![piece(0, 11, 11)]);
+    let digest = Sha256::digest(fake.data());
+    assert_eq!(digest[..], Sha256::digest(b"winner-data")[..]);
+}
+
+#[tokio::test]
+async fn advancing_a_maximum_attempt_still_rejects_late_bytes() {
+    let fake = Fake::default();
+    let mut w = writer(&fake, u32::MAX, vec![piece(0, 4, 0)]);
+    w.advance_attempt();
+    w.write(chunk(0, b"keep", u32::MAX)).await.unwrap();
+    assert!(fake.calls().is_empty());
+    assert_eq!(w.checkpoint().await.unwrap(), vec![piece(0, 4, 0)]);
 }
 
 #[tokio::test]
