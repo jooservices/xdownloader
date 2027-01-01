@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -60,6 +61,15 @@ async function withExtension(run: (context: BrowserContext, extensionHost: strin
     trace("watching the worker versions");
     const watchdog = setInterval(() => {
       trace(`waiting: serviceWorkers=${String(context?.serviceWorkers().length)}`);
+      if (process.platform !== "win32") return;
+      const script =
+        "$p = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | Sort-Object PercentProcessorTime -Descending | Select-Object -First 6 | ForEach-Object { $_.Name + ':' + $_.PercentProcessorTime + '%' }; " +
+        "$c = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Where-Object { $_.Name -eq '_Total' }).PercentProcessorTime; " +
+        "$d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' }; " +
+        "'cpu=' + $c + '% disk=' + $d.PercentDiskTime + '% queue=' + $d.CurrentDiskQueueLength + ' top=' + ($p -join ' ')";
+      execFile("powershell", ["-NoProfile", "-Command", script], (_error, stdout) => {
+        trace(`load ${stdout.trim()}`);
+      });
     }, 4000);
     const worker = await readyWorker(context);
     clearInterval(watchdog);
