@@ -46,6 +46,8 @@ pub enum Mode {
     Ntlm,
     /// `401 Basic`: no NTLM at all.
     Basic,
+    /// `401 Negotiate, NTLM` at the start; the sign-in that follows is NTLM.
+    WithNegotiate,
     /// The challenge answer closes the connection, once: the client cannot send step 2.
     CloseAfterChallenge,
     /// Step 1 is answered with `401 NTLM` and no challenge.
@@ -275,7 +277,7 @@ fn negotiate(shared: &Shared, conn: &mut Conn, message: &[u8]) -> (Seen, Reply) 
         Mode::NoChallenge => return (seen, Some(challenge_reply("NTLM"))),
         Mode::GarbageChallenge => return (seen, Some(challenge_reply("NTLM ***"))),
         Mode::OpenAfterNegotiate => return (seen, None),
-        Mode::Ntlm | Mode::CloseAfterChallenge => {}
+        Mode::Ntlm | Mode::WithNegotiate | Mode::CloseAfterChallenge => {}
     }
     let mut context = server_context(shared);
     let challenge = accept_with(&mut context, message).unwrap_or_default();
@@ -334,15 +336,15 @@ fn unauthorized(shared: &Shared, conn: &Conn) -> Reply {
     if conn.signed_in {
         return None;
     }
-    let scheme = if shared.mode == Mode::Basic {
-        "Basic realm=\"xdl\""
-    } else {
-        "NTLM"
+    let scheme = match shared.mode {
+        Mode::Basic => "Basic realm=\"xdl\"",
+        Mode::WithNegotiate => "Negotiate, NTLM",
+        _ => "NTLM",
     };
     Some(challenge_reply(scheme))
 }
 
-fn challenge_reply(value: &str) -> Response<Full<Bytes>> {
+pub fn challenge_reply(value: &str) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from_static(b"sign in")));
     *response.status_mut() = hyper::StatusCode::UNAUTHORIZED;
     response
@@ -361,7 +363,7 @@ fn refusal() -> Response<Full<Bytes>> {
     response
 }
 
-fn redirect(to: &str) -> Response<Full<Bytes>> {
+pub fn redirect(to: &str) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = hyper::StatusCode::FOUND;
     response
@@ -371,7 +373,7 @@ fn redirect(to: &str) -> Response<Full<Bytes>> {
 }
 
 /// The file, or the part that `Range: bytes=a-b` asks for.
-fn file(range: Option<&str>) -> Response<Full<Bytes>> {
+pub fn file(range: Option<&str>) -> Response<Full<Bytes>> {
     let all = content();
     let span = range
         .and_then(|value| value.strip_prefix("bytes="))
