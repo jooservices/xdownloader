@@ -24,11 +24,16 @@ async fn ac2_ignore_range_uses_one_transfer_request_disables_resume_and_logs_no_
     let done = engine.until(&id, "completed").await;
 
     assert_eq!(done["resumable"], false);
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2, "one probe plus one transfer request");
-    assert_eq!(requests[0].range, Some(0..1));
-    assert_eq!(requests[1].range, Some(0..SIZE));
-    drop(requests);
+    {
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "one probe plus exactly one transfer request"
+        );
+        assert_eq!(requests[0].range, Some(0..1));
+        assert_eq!(requests[1].range, Some(0..SIZE));
+    }
     let log = std::fs::read_to_string(engine.dir.path().join("home/logs/engine.log")).unwrap();
     assert!(log.contains("source.no_ranges"), "{log}");
     engine.end().await;

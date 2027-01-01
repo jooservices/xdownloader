@@ -4,7 +4,7 @@ use crate::{
     control::{Failure, Stop},
     lane::Lane,
     planner::WorkerId,
-    source::{ByteStream, Item, Request, Source, SourceError, Transfer},
+    source::{ByteStream, Item, RangedSource, Request, Source, SourceError, Transfer},
     writer::Chunk,
 };
 use bytes::Bytes;
@@ -133,37 +133,59 @@ impl Worker {
             return Err(SourceError::Permanent(Failure::new("source.unsupported")));
         };
         while let Some(range) = next_job(&mut jobs, &mut stop, &mut self.drain).await {
-            if range.start >= range.end {
-                continue;
-            }
-            let mut at = range.start;
-            while at < range.end {
-                let end = at.saturating_add(self.range_size).min(range.end);
-                let current = at..end;
-                let mut opened = ranged
-                    .open(&self.request, &item, current.clone(), lane.as_ref())
-                    .await?;
-                if opened.start != current.start {
-                    return Err(SourceError::Permanent(Failure::new("source.no_ranges")));
-                }
-                let complete = read_range(
-                    &mut opened.stream,
-                    current.clone(),
-                    &self.attempts,
-                    &out,
-                    &mut stop,
-                )
-                .await?;
-                if !complete {
-                    return Ok(());
-                }
-                at = end;
-                if is_stopped(&stop) || is_draining(&self.drain) {
-                    return Ok(());
-                }
+            if !self
+                .read_job(ranged, &item, lane.as_ref(), range, &out, &mut stop)
+                .await?
+            {
+                return Ok(());
             }
         }
         Ok(())
+    }
+
+    async fn read_job(
+        &mut self,
+        ranged: &dyn RangedSource,
+        item: &Item,
+        lane: &dyn Lane,
+        range: Range<u64>,
+        out: &mpsc::Sender<Chunk>,
+        stop: &mut Stop,
+    ) -> Result<bool, SourceError> {
+        let mut at = range.start;
+        while at < range.end {
+            let end = at.saturating_add(self.range_size).min(range.end);
+            let current = at..end;
+            if !self
+                .read_request(ranged, item, lane, current.clone(), out, stop)
+                .await?
+            {
+                return Ok(false);
+            }
+            at = end;
+            if is_stopped(stop) || is_draining(&self.drain) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn read_request(
+        &self,
+        ranged: &dyn RangedSource,
+        item: &Item,
+        lane: &dyn Lane,
+        current: Range<u64>,
+        out: &mpsc::Sender<Chunk>,
+        stop: &mut Stop,
+    ) -> Result<bool, SourceError> {
+        let mut opened = ranged
+            .open(&self.request, item, current.clone(), lane)
+            .await?;
+        if opened.start != current.start {
+            return Err(SourceError::Permanent(Failure::new("source.no_ranges")));
+        }
+        read_range(&mut opened.stream, current, &self.attempts, out, stop).await
     }
 }
 

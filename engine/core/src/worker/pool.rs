@@ -116,39 +116,60 @@ impl ConnectionPool {
         report: &Report,
         mut stop: Stop,
     ) -> Result<PoolResult, SourceError> {
-        let PoolJob {
-            source,
-            request,
-            item,
-            lane,
-            writer,
-            pieces,
-            resumable,
-            progress,
-        } = job;
         self.config.validate()?;
-        let size = item.size.ok_or_else(|| permanent("source.size_unknown"))?;
-        if !matches!(source.transfer(), Transfer::Ranged(_)) {
+        let size = job
+            .item
+            .size
+            .ok_or_else(|| permanent("source.size_unknown"))?;
+        if !matches!(job.source.transfer(), Transfer::Ranged(_)) {
             return Err(permanent("source.unsupported"));
         }
-        if size == 0
-            || pieces
-                .iter()
-                .all(|piece| piece.done >= piece.end - piece.start)
-        {
+        if size == 0 || complete(&job.pieces) {
             return Ok(PoolResult {
                 end: PoolEnd::Complete,
-                resumable,
+                resumable: job.resumable,
             });
         }
 
         let mut updates = report.connection_updates();
-        let mut desired = desired_count(*updates.borrow(), self.config.default_connections)?;
-        if !resumable {
-            desired = 1;
-        }
-        let mut map = if resumable {
-            missing_pieces(&pieces)
+        let desired = desired_count(*updates.borrow(), self.config.default_connections)?;
+        PoolState::new(job, desired, size, report.attempt(), self.config)
+            .run(self.config, report, &mut updates, &mut stop)
+            .await
+    }
+}
+
+fn complete(pieces: &[SavedPiece]) -> bool {
+    pieces
+        .iter()
+        .all(|piece| piece.done >= piece.end - piece.start)
+}
+
+struct PoolState {
+    writer: Arc<Mutex<Writer>>,
+    progress: Option<mpsc::Sender<u64>>,
+    map: Vec<Piece>,
+    resumable: bool,
+    desired: u16,
+    factory: WorkerFactory,
+    workers: BTreeMap<WorkerId, WorkerSlot>,
+    events_rx: mpsc::Receiver<WorkerEvent>,
+    race: RaceCoordinator,
+    race_winner: Option<WorkerId>,
+    speed_samples: Vec<u64>,
+    ending: Option<PoolEnd>,
+    failure: Option<SourceError>,
+    checkpoint_bytes: u64,
+    checkpoint_since: Instant,
+    watching_updates: bool,
+    seed_workers: u16,
+}
+
+impl PoolState {
+    fn new(job: PoolJob, requested: u16, size: u64, attempt: u32, config: PoolConfig) -> Self {
+        let desired = if job.resumable { requested } else { 1 };
+        let map = if job.resumable {
+            missing_pieces(&job.pieces)
         } else {
             vec![Piece {
                 start: 0,
@@ -158,190 +179,276 @@ impl ConnectionPool {
                 bytes_per_sec: 0,
             }]
         };
-        let attempts = AttemptClock::new(report.attempt());
-        let (events_tx, mut events_rx) = mpsc::channel(128);
-        let mut workers = BTreeMap::new();
-        let mut factory = WorkerFactory::new(
-            source.clone(),
-            request,
-            item.clone(),
-            lane,
+        let attempts = AttemptClock::new(attempt);
+        let (events_tx, events_rx) = mpsc::channel(128);
+        let factory = WorkerFactory::new(
+            job.source,
+            job.request,
+            job.item,
+            job.lane,
             events_tx,
-            attempts.clone(),
-            if resumable {
-                self.config.range_request_size
+            attempts,
+            if job.resumable {
+                config.range_request_size
             } else {
                 size
             },
         );
-        let mut race = RaceCoordinator::default();
-        let mut race_winner = None;
-        let mut speed_samples = Vec::new();
-        let mut ending = None;
-        let mut failure = None;
-        let mut checkpoint_bytes = 0_u64;
-        let mut checkpoint_since = Instant::now();
-        let mut watching_updates = true;
-        let mut seed_workers = if resumable { desired } else { 0 };
+        Self {
+            writer: job.writer,
+            progress: job.progress,
+            map,
+            resumable: job.resumable,
+            desired,
+            factory,
+            workers: BTreeMap::new(),
+            events_rx,
+            race: RaceCoordinator::default(),
+            race_winner: None,
+            speed_samples: Vec::new(),
+            ending: None,
+            failure: None,
+            checkpoint_bytes: 0,
+            checkpoint_since: Instant::now(),
+            watching_updates: true,
+            seed_workers: if job.resumable { desired } else { 0 },
+        }
+    }
 
-        factory.spawn_to(desired, &mut workers);
-
-        loop {
-            if ending.is_none() {
-                if resumable {
-                    dispatch_planned(
-                        &mut map,
-                        &mut workers,
-                        &mut race,
-                        self.config,
-                        free_speed(&speed_samples),
-                        &mut seed_workers,
-                    )
-                    .await?;
-                } else if let Some(id) = idle_worker(&workers)
-                    && let Some(piece) = map.iter().find(|piece| piece.worker.is_none())
-                {
-                    let range = piece.start..piece.end;
-                    claim(&mut map, range.clone(), id)?;
-                    dispatch(&mut workers, id, range, id).await?;
-                }
-
-                if map.is_empty() && workers.values().all(|worker| worker.active.is_none()) {
-                    ending = Some(PoolEnd::Complete);
-                    stop_workers(&mut workers);
-                }
-            }
-            if workers.is_empty() {
-                break;
-            }
-
+    async fn run(
+        mut self,
+        config: PoolConfig,
+        report: &Report,
+        updates: &mut watch::Receiver<Option<u16>>,
+        stop: &mut Stop,
+    ) -> Result<PoolResult, SourceError> {
+        self.factory.spawn_to(self.desired, &mut self.workers);
+        while !self.workers.is_empty() {
+            self.dispatch_available(config).await?;
             tokio::select! {
-                () = stop.wait(), if ending.is_none() => {
-                    ending = Some(PoolEnd::Stopped);
-                    stop_workers(&mut workers);
+                () = stop.wait(), if self.ending.is_none() => self.stop(),
+                changed = updates.changed(), if self.watching_updates && self.ending.is_none() && self.resumable => {
+                    self.apply_resize(changed, updates, config)?;
                 }
-                changed = updates.changed(), if ending.is_none() && watching_updates && resumable => {
-                    if changed.is_err() {
-                        watching_updates = false;
-                    } else {
-                        desired = desired_count(*updates.borrow_and_update(), self.config.default_connections)?;
-                        factory.resize(desired, &mut workers);
-                    }
-                }
-                event = events_rx.recv() => {
+                event = self.events_rx.recv() => {
                     let Some(event) = event else { break; };
-                    match event {
-                        WorkerEvent::Chunk { id, chunk } => {
-                            let len = u64::try_from(chunk.data.len()).unwrap_or(u64::MAX);
-                            if let Err(error) = writer.lock().await.write(chunk).await {
-                                failure = Some(SourceError::Permanent(error));
-                                ending = Some(PoolEnd::Stopped);
-                                stop_workers(&mut workers);
-                                continue;
-                            }
-                            if let Some(progress) = &progress {
-                                let _ = progress.send(len).await;
-                            }
-                            checkpoint_bytes = checkpoint_bytes.saturating_add(len);
-                            let active_race = race.active().cloned();
-                            let just_finished = update_progress(
-                                &mut map,
-                                workers.get_mut(&id),
-                                id,
-                                len,
-                                active_race.as_ref(),
-                            );
-                            if let Some(assignment) = just_finished {
-                                let rate = assignment.speed();
-                                if rate > 0 {
-                                    speed_samples.push(rate);
-                                }
-                                if let Some(active_race) = active_race.filter(|active| {
-                                    id == active.first || id == active.second
-                                }) {
-                                    let loser = if id == active_race.first {
-                                        active_race.second
-                                    } else {
-                                        active_race.first
-                                    };
-                                    race_winner = Some(id);
-                                    if let Some(worker) = workers.get_mut(&loser) {
-                                        worker.draining = true;
-                                        worker.stop.send_replace(true);
-                                    }
-                                } else {
-                                    remove_owned(&mut map, id);
-                                }
-                            }
-                            if checkpoint_bytes >= CHECKPOINT_BYTES
-                                || checkpoint_since.elapsed() >= CHECKPOINT_INTERVAL
-                            {
-                                checkpoint_bytes = 0;
-                                checkpoint_since = Instant::now();
-                                report.signal(Signal::Checkpoint).await;
-                            }
-                        }
-                        WorkerEvent::Ended { id, result } => {
-                            let Some(mut worker) = workers.remove(&id) else { continue; };
-                            let ended_assignment = worker.active.take();
-                            let _ = worker.task.await;
-                            if let Some(active_race) = race.active().cloned() {
-                                if id == active_race.second {
-                                    let winner = race_winner.unwrap_or(active_race.first);
-                                    let mut live = writer.lock().await;
-                                    let _ = race.finish_with_attempts(winner, &mut live, &attempts);
-                                    drop(live);
-                                    if race_winner.is_some() {
-                                        remove_owned(&mut map, active_race.first);
-                                    }
-                                    race_winner = None;
-                                } else if id == active_race.first && race_winner.is_none() {
-                                    let mut live = writer.lock().await;
-                                    let _ = race.finish_with_attempts(active_race.second, &mut live, &attempts);
-                                    drop(live);
-                                    remove_owned(&mut map, active_race.first);
-                                }
-                            }
-                            if race.active().is_none()
-                                && race_winner.is_none()
-                                && let Some(assignment) = ended_assignment
-                                && assignment.cursor < assignment.range.end
-                                && failure.is_none()
-                            {
-                                remove_owned(&mut map, assignment.owner);
-                                map.push(Piece {
-                                    start: assignment.cursor,
-                                    end: assignment.range.end,
-                                    done: 0,
-                                    worker: None,
-                                    bytes_per_sec: 0,
-                                });
-                                map.sort_by_key(|piece| piece.start);
-                            }
-                            if let Err(error) = result
-                                && failure.is_none()
-                            {
-                                failure = Some(error);
-                                ending = Some(PoolEnd::Stopped);
-                                stop_workers(&mut workers);
-                            }
-                            if ending.is_none() {
-                                factory.spawn_to(desired, &mut workers);
-                            }
-                        }
-                    }
+                    self.handle_event(event, report).await;
                 }
             }
         }
-
         report.signal(Signal::Checkpoint).await;
-        if let Some(failure) = failure {
+        if let Some(failure) = self.failure {
             return Err(failure);
         }
         Ok(PoolResult {
-            end: ending.unwrap_or(PoolEnd::Complete),
-            resumable,
+            end: self.ending.unwrap_or(PoolEnd::Complete),
+            resumable: self.resumable,
         })
+    }
+
+    async fn dispatch_available(&mut self, config: PoolConfig) -> Result<(), SourceError> {
+        if self.ending.is_some() {
+            return Ok(());
+        }
+        if self.resumable {
+            dispatch_planned(
+                &mut self.map,
+                &mut self.workers,
+                &mut self.race,
+                config,
+                free_speed(&self.speed_samples),
+                &mut self.seed_workers,
+            )
+            .await?;
+        } else {
+            self.dispatch_non_resumable().await?;
+        }
+        self.finish_if_complete();
+        Ok(())
+    }
+
+    async fn dispatch_non_resumable(&mut self) -> Result<(), SourceError> {
+        let (Some(id), Some(piece)) = (
+            idle_worker(&self.workers),
+            self.map.iter().find(|piece| piece.worker.is_none()),
+        ) else {
+            return Ok(());
+        };
+        let range = piece.start..piece.end;
+        claim(&mut self.map, range.clone(), id)?;
+        dispatch(&mut self.workers, id, range, id).await
+    }
+
+    fn finish_if_complete(&mut self) {
+        if self.map.is_empty() && self.workers.values().all(|worker| worker.active.is_none()) {
+            self.ending = Some(PoolEnd::Complete);
+            stop_workers(&mut self.workers);
+        }
+    }
+
+    fn stop(&mut self) {
+        self.ending = Some(PoolEnd::Stopped);
+        stop_workers(&mut self.workers);
+    }
+
+    fn apply_resize(
+        &mut self,
+        changed: Result<(), watch::error::RecvError>,
+        updates: &mut watch::Receiver<Option<u16>>,
+        config: PoolConfig,
+    ) -> Result<(), SourceError> {
+        if changed.is_err() {
+            self.watching_updates = false;
+            return Ok(());
+        }
+        self.desired = desired_count(*updates.borrow_and_update(), config.default_connections)?;
+        self.factory.resize(self.desired, &mut self.workers);
+        Ok(())
+    }
+
+    async fn handle_event(&mut self, event: WorkerEvent, report: &Report) {
+        match event {
+            WorkerEvent::Chunk { id, chunk } => self.handle_chunk(id, chunk, report).await,
+            WorkerEvent::Ended { id, result } => self.handle_ended(id, result).await,
+        }
+    }
+
+    async fn handle_chunk(&mut self, id: WorkerId, chunk: Chunk, report: &Report) {
+        let len = u64::try_from(chunk.data.len()).unwrap_or(u64::MAX);
+        let write_result = { self.writer.lock().await.write(chunk).await };
+        if let Err(error) = write_result {
+            self.fail(SourceError::Permanent(error));
+            return;
+        }
+        if let Some(progress) = &self.progress {
+            let _ = progress.send(len).await;
+        }
+        self.checkpoint_bytes = self.checkpoint_bytes.saturating_add(len);
+        self.record_progress(id, len);
+        self.maybe_checkpoint(report).await;
+    }
+
+    fn record_progress(&mut self, id: WorkerId, len: u64) {
+        let active_race = self.race.active().cloned();
+        let just_finished = update_progress(
+            &mut self.map,
+            self.workers.get_mut(&id),
+            id,
+            len,
+            active_race.as_ref(),
+        );
+        if let Some(assignment) = just_finished {
+            self.finish_assignment(id, assignment, active_race);
+        }
+    }
+
+    fn finish_assignment(
+        &mut self,
+        id: WorkerId,
+        assignment: Assignment,
+        active_race: Option<crate::planner::Race>,
+    ) {
+        let rate = assignment.speed();
+        if rate > 0 {
+            self.speed_samples.push(rate);
+        }
+        let Some(active_race) =
+            active_race.filter(|active| id == active.first || id == active.second)
+        else {
+            remove_owned(&mut self.map, id);
+            return;
+        };
+        let loser = if id == active_race.first {
+            active_race.second
+        } else {
+            active_race.first
+        };
+        self.race_winner = Some(id);
+        if let Some(worker) = self.workers.get_mut(&loser) {
+            worker.draining = true;
+            worker.stop.send_replace(true);
+        }
+    }
+
+    async fn maybe_checkpoint(&mut self, report: &Report) {
+        if self.checkpoint_bytes < CHECKPOINT_BYTES
+            && self.checkpoint_since.elapsed() < CHECKPOINT_INTERVAL
+        {
+            return;
+        }
+        self.checkpoint_bytes = 0;
+        self.checkpoint_since = Instant::now();
+        report.signal(Signal::Checkpoint).await;
+    }
+
+    async fn handle_ended(&mut self, id: WorkerId, result: Result<(), SourceError>) {
+        let Some(mut worker) = self.workers.remove(&id) else {
+            return;
+        };
+        let ended_assignment = worker.active.take();
+        let _ = worker.task.await;
+        self.resolve_race_after_end(id).await;
+        self.return_unfinished(ended_assignment);
+        if let Err(error) = result {
+            self.fail(error);
+        }
+        if self.ending.is_none() {
+            self.factory.spawn_to(self.desired, &mut self.workers);
+        }
+    }
+
+    async fn resolve_race_after_end(&mut self, id: WorkerId) {
+        let Some(active_race) = self.race.active().cloned() else {
+            return;
+        };
+        if id == active_race.second {
+            let winner = self.race_winner.unwrap_or(active_race.first);
+            let mut writer = self.writer.lock().await;
+            let _ = self
+                .race
+                .finish_with_attempts(winner, &mut writer, &self.factory.attempts);
+            if self.race_winner.is_some() {
+                remove_owned(&mut self.map, active_race.first);
+            }
+            self.race_winner = None;
+        } else if id == active_race.first && self.race_winner.is_none() {
+            let mut writer = self.writer.lock().await;
+            let _ = self.race.finish_with_attempts(
+                active_race.second,
+                &mut writer,
+                &self.factory.attempts,
+            );
+            remove_owned(&mut self.map, active_race.first);
+        }
+    }
+
+    fn return_unfinished(&mut self, assignment: Option<Assignment>) {
+        if self.race.active().is_some() || self.race_winner.is_some() || self.failure.is_some() {
+            return;
+        }
+        let Some(assignment) =
+            assignment.filter(|assignment| assignment.cursor < assignment.range.end)
+        else {
+            return;
+        };
+        remove_owned(&mut self.map, assignment.owner);
+        self.map.push(Piece {
+            start: assignment.cursor,
+            end: assignment.range.end,
+            done: 0,
+            worker: None,
+            bytes_per_sec: 0,
+        });
+        self.map.sort_by_key(|piece| piece.start);
+    }
+
+    fn fail(&mut self, error: SourceError) {
+        if self.failure.is_some() {
+            return;
+        }
+        self.failure = Some(error);
+        self.ending = Some(PoolEnd::Stopped);
+        stop_workers(&mut self.workers);
     }
 }
 
