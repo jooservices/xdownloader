@@ -19,6 +19,16 @@ async function save(remote: Remote | undefined, form: Form): Promise<Saved> {
   return remote === undefined ? createRemote(body) : updateRemote(remote.id, body);
 }
 
+function S3Fields(p: { form: Form; off: boolean; set<K extends keyof Form>(key: K, value: Form[K]): void }): JSX.Element {
+  const t = useText();
+  return (
+    <>
+      <TextInput label={t("browse.bucket")} value={p.form.bucket} disabled={p.off} onChange={(event) => p.set("bucket", event.currentTarget.value)} />
+      <TextInput label={t("browse.region")} value={p.form.region} disabled={p.off} onChange={(event) => p.set("region", event.currentTarget.value)} />
+    </>
+  );
+}
+
 /** Add connection is POST /remotes and Edit is PATCH /remotes/{id}. The password goes to /credentials; the remote keeps only its id. */
 export function RemoteForm(p: Props): JSX.Element {
   const t = useText();
@@ -44,8 +54,7 @@ export function RemoteForm(p: Props): JSX.Element {
       <TextInput label={t("browse.name")} value={form.name} disabled={off} onChange={(event) => set("name", event.currentTarget.value)} />
       <TextInput label={t("browse.host")} value={form.host} disabled={off} onChange={(event) => set("host", event.currentTarget.value)} />
       <NumberInput label={t("browse.port")} min={1} max={65535} allowDecimal={false} value={form.port} disabled={off} onChange={(value) => set("port", Number(value))} />
-      {form.protocol === "s3" && <TextInput label={t("browse.bucket")} value={form.bucket} disabled={off} onChange={(event) => set("bucket", event.currentTarget.value)} />}
-      {form.protocol === "s3" && <TextInput label={t("browse.region")} value={form.region} disabled={off} onChange={(event) => set("region", event.currentTarget.value)} />}
+      {form.protocol === "s3" && <S3Fields form={form} off={off} set={set} />}
       <TextInput label={t("browse.user")} value={form.user} disabled={off} onChange={(event) => set("user", event.currentTarget.value)} />
       <PasswordInput label={t("browse.password")} autoComplete="new-password" description={p.remote?.credential ? t("browse.password_keep") : undefined} value={form.password} disabled={off} onChange={(event) => set("password", event.currentTarget.value)} />
       <TextInput label={t("browse.start_path")} value={form.path} disabled={off} onChange={(event) => set("path", event.currentTarget.value)} />

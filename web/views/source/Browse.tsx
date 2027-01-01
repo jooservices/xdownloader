@@ -208,6 +208,22 @@ function Connections(p: { remotes: Remote[]; selected: string; pick(id: string):
   );
 }
 
+type RemotesProps = { board: ReturnType<typeof useRemoteBoard>; selected: Remote | undefined; off: boolean; root: string; again: number; pick(id: string): void; edit(remote: Remote): void };
+
+function Remotes(p: RemotesProps): JSX.Element {
+  const t = useText();
+  if (p.board.status === "loading") return <Waiting />;
+  if (p.board.status === "failed") return <Unreadable code="engine.unreachable" retry={p.board.reload} />;
+  const selected = p.selected;
+  if (selected === undefined) return <Message icon={<Glyph name="inbox" size={44} />} title={t("browse.empty_title")}>{t("browse.empty_text")}</Message>;
+  return (
+    <div className="browse-by">
+      <Connections remotes={p.board.items} selected={selected.id} pick={p.pick} />
+      <Browser key={`${selected.id}:${p.again}`} remote={selected} off={p.off} root={p.root} edit={() => p.edit(selected)} />
+    </div>
+  );
+}
+
 /** V38: browse a download source (FTP, SFTP, WebDAV, S3) as a file tree, and download from it. */
 export function Browse(): JSX.Element {
   const t = useText();
@@ -222,19 +238,6 @@ export function Browse(): JSX.Element {
   const root = (roots.find((item) => item.default) ?? roots[0])?.id ?? "";
   const ready = board.status === "ready";
 
-  let body: JSX.Element;
-  if (board.status === "loading") body = <Waiting />;
-  else if (board.status === "failed") body = <Unreadable code="engine.unreachable" retry={board.reload} />;
-  else if (selected === undefined) body = <Message icon={<Glyph name="inbox" size={44} />} title={t("browse.empty_title")}>{t("browse.empty_text")}</Message>;
-  else {
-    body = (
-      <div className="browse-by">
-        <Connections remotes={board.items} selected={selected.id} pick={(id) => { setChosen(id); setAgain((n) => n + 1); }} />
-        <Browser key={`${selected.id}:${again}`} remote={selected} off={off} root={root} edit={() => setEditing(selected)} />
-      </div>
-    );
-  }
-
   return (
     <Page wide title={t("browse.title")} hint={t("browse.hint")} actions={ready && !off ? <Button onClick={() => setEditing("new")}>{t("browse.add")}</Button> : undefined}>
       {off && (
@@ -242,7 +245,9 @@ export function Browse(): JSX.Element {
           {t("browse.offline_text")}
         </Message>
       )}
-      <div hidden={off}>{body}</div>
+      <div hidden={off}>
+        <Remotes board={board} selected={selected} off={off} root={root} pick={(id) => { setChosen(id); setAgain((n) => n + 1); }} again={again} edit={setEditing} />
+      </div>
       {editing !== undefined && (
         <RemoteForm
           remote={editing === "new" ? undefined : editing}
