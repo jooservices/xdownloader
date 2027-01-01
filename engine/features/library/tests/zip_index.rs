@@ -233,7 +233,10 @@ async fn zip_index_of_a_changed_directory_is_damaged_ac2() {
     assert!(matches!(changed(0, 0).await, Err(ZipError::Damaged)));
     let second = record(&spec("a", 10, 0)).len();
     assert!(matches!(changed(second, 0).await, Err(ZipError::Damaged)));
-    assert!(matches!(changed(second + 42, 0xFF).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        changed(second + 42, 0xFF).await,
+        Err(ZipError::Damaged)
+    ));
 }
 
 #[tokio::test]
@@ -244,15 +247,24 @@ async fn zip_index_of_a_wrong_count_or_length_is_damaged_ac2() {
     assert!(matches!(changed(dir + 10, 1).await, Err(ZipError::Damaged)));
     assert!(matches!(changed(28, 200).await, Err(ZipError::Damaged)));
     assert!(matches!(changed(dir + 12, 1).await, Err(ZipError::Damaged)));
-    assert!(matches!(changed(dir + 12, 0xFF).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        changed(dir + 12, 0xFF).await,
+        Err(ZipError::Damaged)
+    ));
     // The directory starts after the end record.
-    assert!(matches!(changed(dir + 16, 0xFF).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        changed(dir + 16, 0xFF).await,
+        Err(ZipError::Damaged)
+    ));
 }
 
 #[tokio::test]
 async fn zip_index_with_an_entry_after_the_directory_is_damaged_ac2() {
     let read = small(&[spec("a", 10, 500)], 20, b"");
-    assert!(matches!(entries(&read, read.size).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        entries(&read, read.size).await,
+        Err(ZipError::Damaged)
+    ));
 }
 
 #[tokio::test]
@@ -267,7 +279,10 @@ async fn zip_index_of_a_zip64_entry_without_its_extra_field_is_damaged_ac2() {
     let mut read = small(&[big], 5, b"");
     // Says "see the extra field" for the size, but the record has none.
     read.bytes[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(entries(&read, read.size).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        entries(&read, read.size).await,
+        Err(ZipError::Damaged)
+    ));
 }
 
 #[tokio::test]
@@ -313,7 +328,10 @@ async fn zip_index_refuses_more_than_100000_entries_or_32_mib_ac2() {
     many[n - 14..n - 12].copy_from_slice(&u16::MAX.to_le_bytes());
     let read = Tail::new(1 + n as u64, many);
     // 65535 entries with a directory of one record: the sizes do not fit.
-    assert!(matches!(entries(&read, read.size).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        entries(&read, read.size).await,
+        Err(ZipError::Damaged)
+    ));
 
     // A ZIP64 archive that says 100 001 entries.
     let count = 100_001u64;
@@ -343,7 +361,10 @@ async fn zip_index_of_something_else_is_not_a_zip_ac2() {
     let n = bytes.len();
     bytes[n - 2] = 9;
     let read = Tail::new(1 + n as u64, bytes);
-    assert!(matches!(entries(&read, read.size).await, Err(ZipError::NotAZip)));
+    assert!(matches!(
+        entries(&read, read.size).await,
+        Err(ZipError::NotAZip)
+    ));
 }
 
 #[tokio::test]
@@ -355,7 +376,10 @@ async fn zip_index_short_answer_is_damaged_and_source_error_is_passed_ac2() {
             Ok(Bytes::from_static(b"PK"))
         }
     }
-    assert!(matches!(entries(&Short, 1000).await, Err(ZipError::Damaged)));
+    assert!(matches!(
+        entries(&Short, 1000).await,
+        Err(ZipError::Damaged)
+    ));
     let mut read = Tail::new(1000, vec![0; 100]);
     read.fail = true;
     assert!(matches!(
@@ -369,12 +393,21 @@ fn zip_index_failures_have_a_code_ac2() {
     let code = |e: ZipError| e.failure().code;
     assert_eq!(code(ZipError::Damaged), "zip.damaged");
     assert_eq!(code(ZipError::NotAZip), "zip.not_a_zip");
-    assert_eq!(code(ZipError::Source(SourceError::Changed)), "source.changed");
-    assert_eq!(code(ZipError::Source(SourceError::AuthRequired)), "source.sign_in");
+    assert_eq!(
+        code(ZipError::Source(SourceError::Changed)),
+        "source.changed"
+    );
+    assert_eq!(
+        code(ZipError::Source(SourceError::AuthRequired)),
+        "source.sign_in"
+    );
     let transient = SourceError::Transient {
         retry_after_secs: None,
     };
     assert_eq!(code(ZipError::Source(transient)), "source.unreachable");
     let own = Failure::new("disk.full");
-    assert_eq!(code(ZipError::Source(SourceError::Permanent(own))), "disk.full");
+    assert_eq!(
+        code(ZipError::Source(SourceError::Permanent(own))),
+        "disk.full"
+    );
 }

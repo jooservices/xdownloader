@@ -185,7 +185,10 @@ async fn locate64(read: &dyn RangeRead, end_at: u64) -> Result<Directory, ZipErr
 fn check(dir: &Directory) -> Result<(), ZipError> {
     let end = dir.at.checked_add(dir.size).ok_or(ZipError::Damaged)?;
     let room = dir.count.checked_mul(RECORD_LEN as u64);
-    if dir.count > MAX_ENTRIES || dir.size > MAX_DIRECTORY || end > dir.limit || room > Some(dir.size)
+    if dir.count > MAX_ENTRIES
+        || dir.size > MAX_DIRECTORY
+        || end > dir.limit
+        || room > Some(dir.size)
     {
         return Err(ZipError::Damaged);
     }
@@ -227,7 +230,9 @@ fn record(bytes: &[u8], at: usize) -> Result<(Raw, usize), ZipError> {
     let extra_at = name_at + name_len;
     let next = extra_at + extra_len + comment_len;
     let name = bytes.get(name_at..extra_at).ok_or(ZipError::Damaged)?;
-    let extra = bytes.get(extra_at..extra_at + extra_len).ok_or(ZipError::Damaged)?;
+    let extra = bytes
+        .get(extra_at..extra_at + extra_len)
+        .ok_or(ZipError::Damaged)?;
     if next > bytes.len() {
         return Err(ZipError::Damaged);
     }
