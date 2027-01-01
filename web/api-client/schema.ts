@@ -2383,6 +2383,8 @@ export interface components {
             failure: components["schemas"]["Failure"] | null;
             extras: components["schemas"]["Extras"];
             resumable: boolean;
+            /** @description True when the user consented to skip TLS certificate checks for this download only. */
+            insecure_tls_consent?: boolean;
             /** @enum {string} */
             verified: "matched" | "mismatched" | "unchecked";
             /** @enum {string} */
@@ -2415,6 +2417,8 @@ export interface components {
             url?: string;
             /** @description A pasted bash or cmd cURL command. Used instead of url. */
             curl?: string;
+            /** @description Explicit per-download consent to accept -k or --insecure in a pasted cURL command. */
+            insecure_tls_consent?: boolean;
             method?: string;
             headers?: components["schemas"]["Header"][];
             body_base64?: string;
