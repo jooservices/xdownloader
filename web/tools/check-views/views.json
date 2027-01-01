@@ -18,6 +18,7 @@
   "V28": { "path": "/downloads/remove?ids=dl_0,dl_1,dl_2", "ready": "[data-ready]" },
   "V30": { "path": "/queues" },
   "V35": { "path": "/categories" },
+  "V38": { "path": "/browse" },
   "V39": { "path": "/downloads/dl_0/torrent" },
   "V47": { "path": "/settings?q=k%E1%BA%BFt%20n%E1%BB%91i" },
   "V48": { "path": "/settings/general" },

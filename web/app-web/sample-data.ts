@@ -1,4 +1,4 @@
-import { ACCENTS, type CaptureMiss, type CapturePolicy, type Category, type Download, type Module, type Preferences, type Progress, type Queue, type Resolution, type Root } from "@xdownloader/data";
+import { ACCENTS, type CaptureMiss, type CapturePolicy, type Category, type Download, type Module, type Preferences, type Progress, type Queue, type Remote, type RemoteEntry, type Resolution, type Root } from "@xdownloader/data";
 
 type State = "running" | "queued" | "paused" | "done" | "failed" | "held";
 type Problem = "link_expired" | "refused" | "disk_full";
@@ -45,6 +45,26 @@ const sampleRoots: Root[] = [
   { id: PROGRAM_ROOT, path: "/volume1/Tai ve", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
   { id: LECTURE_ROOT, path: "/volume1", free_bytes: 500 * GB, total_bytes: 1000 * GB, writable: true, default: false },
 ];
+
+const sampleRemotes: Remote[] = [
+  { id: "rm_vnu", name: "ftp.vnu.edu.vn", protocol: "ftp", host: "ftp.vnu.edu.vn", port: 21, user: "anonymous", path: "pub/linux", credential: null, bucket: null, region: null },
+  { id: "rm_nas", name: "nas-cong-ty", protocol: "sftp", host: "nas-cong-ty", port: 22, user: "an", path: "", credential: "cr_nas", bucket: null, region: null },
+  { id: "rm_s3", name: "ban-dung", protocol: "s3", host: "s3.amazonaws.com", port: 443, user: "", path: "", credential: "cr_s3", bucket: "ban-dung", region: "ap-southeast-1" },
+  { id: "rm_cloud", name: "nextcloud", protocol: "webdav", host: "nextcloud", port: 443, user: "an", path: "", credential: "cr_cloud", bucket: null, region: null },
+];
+
+const remoteEntry = (path: string, folder: boolean, size: number | null, modified: string): RemoteEntry => ({ name: path.slice(path.lastIndexOf("/") + 1), path, folder, size, modified_at: `2026-${modified}T12:00:00Z` });
+const remoteFolders: Record<string, RemoteEntry[]> = {
+  "pub/linux": [remoteEntry("pub/linux/iso", true, null, "12-20"), remoteEntry("pub/linux/tools", true, null, "11-02"), remoteEntry("pub/linux/almalinux-9.6.iso", false, 10_200_000_000, "11-18"), remoteEntry("pub/linux/README.txt", false, 4000, "11-18")],
+  "pub/linux/iso": [remoteEntry("pub/linux/iso/a.iso", false, 700 * MB, "11-18")],
+  "pub/linux/tools": [],
+};
+
+function entriesReply(remote: string, url: URL): Response {
+  if (!sampleRemotes.some((item) => item.id === remote)) return apiProblem("remote.missing", 404);
+  const path = url.searchParams.get("path") ?? "";
+  return json({ items: remote === "rm_vnu" ? remoteFolders[path] ?? [] : [], next: null });
+}
 
 function found(name: string, size: number, extra: Partial<Resolution["items"][number]> = {}): Resolution["items"][number] {
   return {
@@ -335,6 +355,7 @@ const fixedRoutes: Record<string, (url: URL) => Response> = {
   "/api/v1/credentials": () => json([]),
   "/api/v1/clients": () => json([{ id: "cl_chrome", name: "Chrome", kind: "extension", role: "member", scope: "add_only", created_at: "2026-12-22T20:00:00Z", last_used_at: "2026-12-22T20:30:00Z" }]),
   "/api/v1/categories": () => json(sampleCategories),
+  "/api/v1/remotes": () => json(sampleRemotes),
   "/api/v1/tags": () => json([{ name: "Linux", count: 3 }, { name: "3D", count: 2 }, { name: "Gia đình", count: 1 }]),
   "/api/v1/saved-filters": () => json([{ id: "sf_blender", name: "Từ Blender", filter: "site:blender.org", pinned: true }]),
   "/api/v1/resolutions/res_sample": () => json(sampleResolution),
@@ -363,6 +384,8 @@ function dynamicSampleResponse(url: URL): Response | undefined {
   if (moduleId !== undefined) return settingsReply(moduleId);
   const logId = /^\/api\/v1\/downloads\/([^/]+)\/log$/.exec(url.pathname)?.[1];
   if (logId !== undefined) return logReply(logId);
+  const remoteId = /^\/api\/v1\/remotes\/([^/]+)\/entries$/.exec(url.pathname)?.[1];
+  if (remoteId !== undefined) return entriesReply(remoteId, url);
   const downloadId = /^\/api\/v1\/downloads\/([^/]+)$/.exec(url.pathname)?.[1];
   return downloadId === undefined ? undefined : detailReply(downloadId);
 }

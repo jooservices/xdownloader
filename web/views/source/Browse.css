@@ -1,0 +1,37 @@
+.browse-by { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; align-items: start; }
+.browse-tabs { display: grid; gap: 6px; }
+.browse-ghosts { display: grid; gap: 14px; }
+.browse-ghosts > div { min-height: 80px; border-radius: 8px; background: var(--raised); }
+.browse-crumbs { padding: 0 18px 12px; }
+.browse-crumbs ol { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; color: var(--ink); }
+.browse-crumbs li + li::before { content: "/"; margin-right: 8px; color: var(--ink-2); }
+.browse-crumbs button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.browse-crumbs button:focus-visible, .browse-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.browse-name { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.browse-name:disabled { cursor: default; }
+.browse-rows .rows td:nth-child(2), .browse-rows .rows td:nth-child(3), .browse-rows .rows td:nth-child(4), .browse-rows .rows th:nth-child(2), .browse-rows .rows th:nth-child(3), .browse-rows .rows th:nth-child(4) { text-align: right; }
+.browse-more { display: flex; justify-content: center; padding: 12px; }
+.browse-notice { margin: 0; padding: 0 18px 12px; color: var(--ink-2); }
+.browse-problem { color: var(--bad); }
+.browse-form-foot { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+.browse-delete { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.browse-delete p { margin: 0; color: var(--ink-2); font-size: 13.5px; }
+.browse-delete-button { color: var(--bad); }
+/* kit.css lacks the media line before its phone-card rules for .rows, so they apply at every width: a table is restored here above the phone width. */
+@media (min-width: 761px) {
+  .browse-rows .rows { display: table; }
+  .browse-rows .rows thead { display: table-header-group; position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+  .browse-rows .rows tbody { display: table-row-group; }
+  .browse-rows .rows tr { display: table-row; padding: 0; }
+  .browse-rows .rows td, .browse-rows .rows td:first-child { display: table-cell; padding: 9px 12px; border-bottom: 1px solid var(--line); font-weight: 400; }
+  .browse-rows .rows td:first-child { padding-left: 18px; }
+  .browse-rows .rows tr:last-child td { border-bottom: 0; }
+  .browse-rows .rows td:not(:first-child)::before { content: none; }
+  .browse-rows .rows td:empty { display: table-cell; }
+}
+@media (max-width: 760px) {
+  .browse-by { grid-template-columns: minmax(0, 1fr); }
+  .browse-rows .rows td:nth-child(n) { text-align: right; }
+  .browse-rows .rows td:first-child { text-align: left; }
+  .browse-crumbs button { min-height: 44px; min-width: 44px; }
+}
