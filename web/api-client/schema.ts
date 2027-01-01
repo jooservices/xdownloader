@@ -8330,6 +8330,10 @@ export interface operations {
                 "application/json": components["schemas"]["ListFile"];
                 "text/csv": string;
                 "text/plain": string;
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
