@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   MENU_TITLES,
   NOTHING_TO_DOWNLOAD,
+  NO_IMAGES_ON_PAGE,
   NO_LINKS_IN_SELECTION,
   NO_TABS_PERMISSION,
   PAGE_QUERY,
@@ -35,12 +36,13 @@ function selectAll(html: string): Range {
 }
 
 test("the menu has one entry per kind, with the labels of the ticket", () => {
-  expect(menus).toEqual(["link", "image", "selection", "page", "tabs"]);
+  expect(menus).toEqual(["link", "image", "selection", "page", "images", "tabs"]);
   expect(menus.map((kind) => MENU_TITLES[kind])).toEqual([
     "Tải link này",
     "Tải ảnh này",
     "Tải link trong phần chọn",
     "Tải mọi link trên trang",
+    "Tải mọi ảnh trên trang",
     "Tải link từ mọi tab",
   ]);
 });
@@ -126,6 +128,7 @@ interface Setup {
   request: ReturnType<typeof vi.fn>;
   askPage: ReturnType<typeof vi.fn>;
   headers: ReturnType<typeof vi.fn>;
+  log: ReturnType<typeof vi.fn>;
 }
 
 function setup(
@@ -134,8 +137,9 @@ function setup(
     requestAnswer?: boolean;
     page?: (query: { what: string }) => unknown;
     tabs?: Array<{ id?: number; url?: string; incognito?: boolean }>;
-    call?: () => Promise<unknown>;
+    call?: (method: string, path: string, body?: unknown) => Promise<unknown>;
     origin?: string | undefined;
+    withLog?: boolean;
   } = {},
 ): Setup {
   const granted = options.granted ?? ["contextMenus", "tabs"];
@@ -149,6 +153,7 @@ function setup(
     return Promise.resolve(options.page(query));
   });
   const headers = vi.fn(() => Promise.resolve([{ name: "Referer", value: PAGE }]));
+  const log = vi.fn();
   const tools: MenuTools = {
     has: (permission) => Promise.resolve(granted.includes(permission)),
     request: request as never,
@@ -160,8 +165,9 @@ function setup(
     headers: headers as never,
     open: open as never,
     engineOrigin: () => ("origin" in options ? options.origin : ENGINE),
+    ...(options.withLog === false ? {} : { log }),
   };
-  return { tools, call, open, tell, create, request, askPage, headers };
+  return { tools, call, open, tell, create, request, askPage, headers, log };
 }
 
 const TAB = { id: 5, url: PAGE, incognito: false };
@@ -169,8 +175,9 @@ const TAB = { id: 5, url: PAGE, incognito: false };
 test("the entries are made only while the browser allows the menu", async () => {
   const ok = setup();
   await expect(registerMenus(ok.tools)).resolves.toBe(true);
-  expect(ok.create.mock.calls.map((row) => (row[0] as { id: string }).id)).toEqual(["link", "image", "selection", "page", "tabs"]);
+  expect(ok.create.mock.calls.map((row) => (row[0] as { id: string }).id)).toEqual(["link", "image", "selection", "page", "images", "tabs"]);
   expect(ok.create.mock.calls[0]?.[0]).toEqual({ id: "link", title: "Tải link này", contexts: ["link"] });
+  expect(ok.create.mock.calls[4]?.[0]).toEqual({ id: "images", title: "Tải mọi ảnh trên trang", contexts: ["all"] });
   const none = setup({ granted: ["tabs"] });
   await expect(registerMenus(none.tools)).resolves.toBe(false);
   expect(none.create).not.toHaveBeenCalled();
@@ -316,8 +323,103 @@ test("the content script shows a notice, answers a page query, and leaves anothe
   expect(respond).toHaveBeenCalledWith({});
   answerMenuMessage({ type: PAGE_QUERY, what: "html" }, document, respond);
   expect(respond).toHaveBeenLastCalledWith({ html: document.documentElement.outerHTML });
+  document.title = "Gallery";
+  document.body.innerHTML =
+    '<img width="200" height="150" src="https://img.example/s.jpg" srcset="https://img.example/s.jpg 480w, https://img.example/l.jpg 2160w" alt="Hero">';
+  answerMenuMessage({ type: PAGE_QUERY, what: "images" }, document, respond);
+  expect(respond).toHaveBeenLastCalledWith({
+    title: "Gallery",
+    images: [{ url: "https://img.example/l.jpg", visible: "https://img.example/s.jpg", alt: "Hero" }],
+  });
   respond.mockClear();
   answerMenuMessage({ type: NOTICE_COMMAND, text: 3 }, document, respond);
   answerMenuMessage(null, document, respond);
   expect(respond).not.toHaveBeenCalled();
+});
+
+test("XDWL-292 AC1: images menu posts the largest responsive image via POST /resolutions and opens V24", async () => {
+  const s = setup({
+    page: () => ({
+      title: "Album",
+      images: [
+        null,
+        { url: 42 },
+        { url: "ftp://bad.example/a.jpg" },
+        { url: "https://img.example/2160.jpg", visible: "https://img.example/480.jpg", alt: "View" },
+        { url: "https://img.example/plain.png", visible: "https://img.example/plain.png", alt: "" },
+        { url: "https://img.example/bare.png" },
+      ],
+    }),
+    call: async (_method, path) => {
+      if (path === "/link-checks") {
+        return [{ link: "https://img.example/2160.jpg", alive: true, size: 5000, code: null }];
+      }
+      return { id: "res_img_1" };
+    },
+  });
+  await runMenu("images", { pageUrl: PAGE }, TAB, s.tools);
+  expect(s.askPage).toHaveBeenCalledWith(5, { type: PAGE_QUERY, what: "images" });
+  expect(s.call).toHaveBeenNthCalledWith(1, "POST", "/link-checks", {
+    links: ["https://img.example/2160.jpg"],
+  });
+  expect(s.call).toHaveBeenNthCalledWith(2, "POST", "/resolutions", {
+    links: [PAGE],
+    html: '<!doctype html><html><head><title>Album</title></head><body><img src="https://img.example/2160.jpg" alt="View"><img src="https://img.example/plain.png"><img src="https://img.example/bare.png"></body></html>',
+  });
+  expect(s.open).toHaveBeenCalledWith(`${ENGINE}/downloads/add/files?id=res_img_1`);
+  expect(s.log).not.toHaveBeenCalled();
+});
+
+test("XDWL-292 AC2: images menu falls back to visible image and logs image.fallback when widest returns 404", async () => {
+  const s = setup({
+    page: () => ({
+      images: [{ url: "https://img.example/2160.jpg", visible: "https://img.example/480.jpg" }],
+    }),
+    call: async (_method, path) => {
+      if (path === "/link-checks") {
+        return [{ link: "https://img.example/2160.jpg", alive: false, size: null, code: "source.missing" }];
+      }
+      return { id: "res_img_2" };
+    },
+  });
+  await runMenu("images", {}, TAB, s.tools);
+  expect(s.call).toHaveBeenNthCalledWith(2, "POST", "/resolutions", {
+    links: [PAGE],
+    html: '<!doctype html><html><body><img src="https://img.example/480.jpg"></body></html>',
+  });
+  expect(s.log).toHaveBeenCalledWith("image.fallback");
+  expect(s.open).toHaveBeenCalledWith(`${ENGINE}/downloads/add/files?id=res_img_2`);
+
+  // Also works without an explicit log callback on MenuTools
+  const quiet = setup({
+    withLog: false,
+    page: () => ({
+      images: [{ url: "https://img.example/2160.jpg", visible: "https://img.example/480.jpg" }],
+    }),
+    call: async (_method, path) => {
+      if (path === "/link-checks") {
+        return [{ link: "https://img.example/2160.jpg", alive: false, size: null, code: "source.missing" }];
+      }
+      return { id: "res_img_3" };
+    },
+  });
+  await runMenu("images", { pageUrl: PAGE }, TAB, quiet.tools);
+  expect(quiet.open).toHaveBeenCalledWith(`${ENGINE}/downloads/add/files?id=res_img_3`);
+});
+
+test("images menu shows a notice and sends nothing when the page has no images or cannot be read", async () => {
+  const empty = setup({ page: () => ({ images: [] }) });
+  await runMenu("images", { pageUrl: PAGE }, TAB, empty.tools);
+  expect(empty.tell).toHaveBeenCalledWith(5, NO_IMAGES_ON_PAGE);
+  expect(empty.call).not.toHaveBeenCalled();
+
+  const blind = setup();
+  await runMenu("images", { pageUrl: PAGE }, TAB, blind.tools);
+  expect(blind.tell).toHaveBeenCalledWith(5, NO_IMAGES_ON_PAGE);
+
+  const nonHttp = setup();
+  await runMenu("images", {}, { id: 5, url: "chrome://settings" }, nonHttp.tools);
+  await runMenu("images", {}, { id: 5 }, nonHttp.tools);
+  expect(nonHttp.tell).toHaveBeenCalledWith(5, NOTHING_TO_DOWNLOAD);
+  expect(nonHttp.call).not.toHaveBeenCalled();
 });

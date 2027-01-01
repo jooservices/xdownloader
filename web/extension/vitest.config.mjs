@@ -12,6 +12,7 @@ export default defineConfig({
         "capture/handoff.ts",
         "capture/challenge.ts",
         "capture/relay.ts",
+        "capture/images.ts",
         "capture/menus.ts",
         "capture/rescan.ts",
         "capture/scroll.ts",
