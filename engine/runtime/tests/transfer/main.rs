@@ -13,3 +13,4 @@ mod resolutions_and_checksum;
 mod rig;
 mod tags;
 mod wiring;
+mod zip_files;

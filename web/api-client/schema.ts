@@ -8049,7 +8049,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"][];
                 };
             };
-            /** @description access.no_key */
+            /** @description access.no_key, source.sign_in */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8067,8 +8067,35 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description zip.damaged */
+            /** @description download.missing, file.missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description source.changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description zip.damaged, zip.not_a_zip */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description source.unreachable */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8105,7 +8132,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"][];
                 };
             };
-            /** @description access.no_key */
+            /** @description access.no_key, source.sign_in */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8123,7 +8150,16 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description files.fixed */
+            /** @description download.missing, file.missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description files.fixed, source.changed */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8132,8 +8168,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description files.none */
+            /** @description files.none, zip.damaged, zip.not_a_zip */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description source.unreachable */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

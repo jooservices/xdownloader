@@ -988,4 +988,5 @@ status = 422
 actions = ["close"]
 
 ["zip.not_a_zip"]
+status = 422
 actions = ["close"]

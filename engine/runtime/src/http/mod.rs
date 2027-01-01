@@ -35,6 +35,7 @@ mod support;
 mod tags;
 mod time;
 mod wire;
+mod zip_files;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -78,6 +79,7 @@ pub use status::{Status, routes as status_routes};
 pub use summary::{Counts, Summary, summary, try_summary};
 pub use tags::mount as tags;
 pub use wire::ProbeAnswer;
+pub use zip_files::mount as zip_files;
 
 use support::{DRAFT_LIFE, Kept};
 
@@ -113,6 +115,8 @@ pub struct App {
     undo: Kept<operations::Undone>,
     resolutions: Option<Arc<Resolutions>>,
     tidy: Option<Arc<xd_feature_library::Tidy>>,
+    /// The files of the ZIPs that were read, by download and size.
+    listings: Kept<Arc<Vec<xd_feature_library::domain::zip_index::ZipEntry>>>,
 }
 
 impl App {
@@ -135,6 +139,7 @@ impl App {
             undo: Kept::new(operations::UNDO_LIFE),
             resolutions: None,
             tidy: None,
+            listings: Kept::new(DRAFT_LIFE),
         }
     }
 

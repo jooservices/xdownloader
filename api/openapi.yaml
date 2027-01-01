@@ -3978,7 +3978,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/FileEntry'
         '401':
-          description: access.no_key
+          description: access.no_key, source.sign_in
           content:
             application/problem+json:
               schema:
@@ -3989,8 +3989,26 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '404':
+          description: download.missing, file.missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: source.changed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '422':
-          description: zip.damaged
+          description: zip.damaged, zip.not_a_zip
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: source.unreachable
           content:
             application/problem+json:
               schema:
@@ -4016,7 +4034,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/FileEntry'
         '401':
-          description: access.no_key
+          description: access.no_key, source.sign_in
           content:
             application/problem+json:
               schema:
@@ -4027,14 +4045,26 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '404':
+          description: download.missing, file.missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
-          description: files.fixed
+          description: files.fixed, source.changed
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: files.none
+          description: files.none, zip.damaged, zip.not_a_zip
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: source.unreachable
           content:
             application/problem+json:
               schema:

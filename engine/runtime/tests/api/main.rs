@@ -21,3 +21,4 @@ mod status;
 mod summary;
 mod tags;
 mod tidy;
+mod zip_files;
