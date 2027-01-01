@@ -227,18 +227,12 @@ impl PoolState {
         self.factory.spawn_to(self.desired, &mut self.workers);
         while !self.workers.is_empty() {
             self.dispatch_available(config).await?;
-            tokio::select! {
-                () = stop.wait(), if self.ending.is_none() => self.stop(),
-                changed = updates.changed(), if self.watching_updates && self.ending.is_none() && self.resumable => {
-                    self.apply_resize(changed, updates, config)?;
-                }
-                () = wait_for_checkpoint(self.checkpoint_since, self.checkpoint_bytes), if self.ending.is_none() => {
-                    self.checkpoint(report).await;
-                }
-                event = self.events_rx.recv() => {
-                    let Some(event) = event else { break; };
-                    self.handle_event(event, report).await;
-                }
+            match self.next_wake(updates, stop).await {
+                PoolWake::Stopped => self.stop(),
+                PoolWake::Resized(changed) => self.apply_resize(changed, updates, config)?,
+                PoolWake::Checkpoint => self.checkpoint(report).await,
+                PoolWake::Event(Some(event)) => self.handle_event(event, report).await,
+                PoolWake::Event(None) => break,
             }
         }
         report.signal(Signal::Checkpoint).await;
@@ -249,6 +243,21 @@ impl PoolState {
             end: self.ending.unwrap_or(PoolEnd::Complete),
             resumable: self.resumable,
         })
+    }
+
+    async fn next_wake(
+        &mut self,
+        updates: &mut watch::Receiver<Option<u16>>,
+        stop: &mut Stop,
+    ) -> PoolWake {
+        let can_stop = self.ending.is_none();
+        let can_resize = can_stop && self.watching_updates && self.resumable;
+        tokio::select! {
+            () = stop.wait(), if can_stop => PoolWake::Stopped,
+            changed = updates.changed(), if can_resize => PoolWake::Resized(changed),
+            () = wait_for_checkpoint(self.checkpoint_since, self.checkpoint_bytes), if can_stop => PoolWake::Checkpoint,
+            event = self.events_rx.recv() => PoolWake::Event(event),
+        }
     }
 
     async fn dispatch_available(&mut self, config: PoolConfig) -> Result<(), SourceError> {
@@ -495,6 +504,13 @@ enum WorkerEvent {
         id: WorkerId,
         result: Result<(), SourceError>,
     },
+}
+
+enum PoolWake {
+    Stopped,
+    Resized(Result<(), watch::error::RecvError>),
+    Checkpoint,
+    Event(Option<WorkerEvent>),
 }
 
 fn permanent(code: &str) -> SourceError {
