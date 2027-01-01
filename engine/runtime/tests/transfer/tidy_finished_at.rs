@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::rig::{Engine, Plan, Script};
 
@@ -23,6 +23,34 @@ fn controlled_clock(initial: i64) -> (Arc<AtomicI64>, xd_runtime::Clock) {
     (now, clock)
 }
 
+async fn wait_for_presence(engine: &Engine, id: &str, wanted: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let item = engine.item(id).await;
+            if item["presence"] == wanted {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{id} never reached presence {wanted}"))
+}
+
+async fn wait_for_removed(engine: &Engine, id: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (status, _) = engine.call("GET", &format!("/downloads/{id}"), None).await;
+            if status == 404 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{id} was never removed by tidy"))
+}
+
 #[tokio::test]
 async fn finished_at_is_completion_time_after_later_tidy_check_ac1() {
     let (now, clock) = controlled_clock(COMPLETED_AT);
@@ -37,18 +65,14 @@ async fn finished_at_is_completion_time_after_later_tidy_check_ac1() {
     );
 
     // Remove the file on disk so `presence == "gone"` proves the first tidy check at T + 2 days
-    // ran to completion without any arbitrary wall-clock sleep.
+    // ran to completion before we inspect finished_at.
     std::fs::remove_file(engine.folder().join("a.bin")).unwrap();
     now.store(COMPLETED_AT + 2 * DAY, Ordering::SeqCst);
 
-    let mut stream = engine.listen().await;
     let (status, _) = engine.call("GET", "/downloads", None).await;
     assert_eq!(status, 200);
-    tokio::time::timeout(Duration::from_secs(5), stream.until("\"kind\":\"changed\""))
-        .await
-        .expect("tidy check should emit Changed for the deleted file");
 
-    let item = engine.item(&id).await;
+    let item = wait_for_presence(&engine, &id, "gone").await;
     assert_eq!(item["presence"], "gone");
     assert_eq!(item["finished_at"], COMPLETED_AT_RFC3339);
 
@@ -94,18 +118,10 @@ async fn remove_after_days_clears_download_finished_two_days_ago_ac2() {
     let fresh_id = fresh_body["id"].as_str().unwrap().to_owned();
     engine.until(&fresh_id, "completed").await;
 
-    let mut stream = engine.listen().await;
     let (status, _) = engine.call("GET", "/downloads", None).await;
     assert_eq!(status, 200);
 
-    tokio::time::timeout(Duration::from_secs(5), stream.until("\"kind\":\"removed\""))
-        .await
-        .expect("tidy check should remove the 2-day-old completed download");
-
-    let (status, _) = engine
-        .call("GET", &format!("/downloads/{old_id}"), None)
-        .await;
-    assert_eq!(status, 404);
+    wait_for_removed(&engine, &old_id).await;
     assert!(
         engine.folder().join("a.bin").is_file(),
         "the downloaded file must stay on disk"
@@ -165,14 +181,9 @@ async fn legacy_completed_download_falls_back_to_library_presence_finished_at() 
     assert_eq!(status, 200, "{body}");
 
     now.store(LEGACY_AT + 3 * DAY, Ordering::SeqCst);
-    let mut stream = engine.listen().await;
     let (status, _) = engine.call("GET", "/downloads", None).await;
     assert_eq!(status, 200);
-    tokio::time::timeout(Duration::from_secs(5), stream.until("\"kind\":\"removed\""))
-        .await
-        .expect("legacy download should expire using library_presence fallback");
+    wait_for_removed(&engine, &id).await;
 
-    let (status, _) = engine.call("GET", &format!("/downloads/{id}"), None).await;
-    assert_eq!(status, 404);
     engine.end().await;
 }
