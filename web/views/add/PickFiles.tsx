@@ -1,12 +1,12 @@
-import { Button, Select, TextInput } from "@mantine/core";
+import { Button, Checkbox, Select, TextInput } from "@mantine/core";
 import { askToRescan, useAddResolvedFiles, useConnection, useResolution, useRoots, type Found, type NewDownload, type Resolution, type ResolutionResult } from "@xdownloader/data";
-import { useLanguage } from "@xdownloader/design/i18n";
-import { Dialog, Picker } from "@xdownloader/design/kit";
+import { useLanguage, useText } from "@xdownloader/design/i18n";
+import { Dialog, Tag } from "@xdownloader/design/kit";
 import { Message } from "@xdownloader/design/Message";
 import { useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { Lost } from "./AddOne.tsx";
-import { initiallySelected, visibleFiles, type KindFilter } from "./pick-files-model.ts";
+import { initiallySelected, previewUrl, visibleFiles, type KindFilter } from "./pick-files-model.ts";
 import "./PickFiles.css";
 
 const LIST = "/downloads";
@@ -123,7 +123,77 @@ function linksFor(resolution: Resolution, indexes: ReadonlySet<number>, root: st
   });
 }
 
+function ImageFallback() {
+  return (
+    <span className="pick-file-fallback" aria-hidden="true" data-preview-fallback="true">
+      <svg
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="var(--ink-2)"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <circle cx="9" cy="10" r="1.5" />
+        <path d="M21 16l-5-5-4 4-2-2-7 7" />
+      </svg>
+    </span>
+  );
+}
+
+function ImagePreview(p: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <ImageFallback />;
+  return (
+    <img
+      className="pick-file-thumb"
+      src={p.src}
+      alt=""
+      width={36}
+      height={36}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function FileRow(p: {
+  item: Found;
+  preview?: string;
+  checked: boolean;
+  note?: string;
+  info: string;
+  onToggle(): void;
+}) {
+  const label = p.preview === undefined ? p.item.name : (
+    <span className="pick-file-label">
+      <ImagePreview key={p.preview} src={p.preview} />
+      <span className="pick-file-name">{p.item.name}</span>
+    </span>
+  );
+  return (
+    <div className="pick">
+      <Checkbox checked={p.checked} onChange={p.onToggle} label={label} />
+      {p.note !== undefined && <Tag>{p.note}</Tag>}
+      <span className="num pick-info">{p.info}</span>
+    </div>
+  );
+}
+
+function toggleIndex(indexes: number[], selected: ReadonlySet<number>, index: number): number[] {
+  const next = new Set(indexes.filter((candidate) => selected.has(candidate)));
+  if (next.has(index)) next.delete(index);
+  else next.add(index);
+  return [...next].sort((a, b) => a - b);
+}
+
 function PickerList(p: {
+  resolutionId: string;
   items: Found[];
   indexes: number[];
   selected: ReadonlySet<number>;
@@ -132,27 +202,41 @@ function PickerList(p: {
   disabled: boolean;
   onChange(indexes: number[]): void;
 }) {
+  const t = useText();
   const words = TEXT[p.language];
   if (p.indexes.length === 0) return <p className="quiet" role="status">{words.empty}</p>;
-  const visible = new Set(p.indexes);
-  const picks = p.items.flatMap((item, index) => visible.has(index) ? [{
-    index,
-    name: item.name,
-    info: sizeText(item.size, p.language),
-    ...(item.fits ? { note: words.fits } : {}),
-    on: p.selected.has(index),
-  }] : []);
+  const chosenCount = p.indexes.filter((index) => p.selected.has(index)).length;
+  const allChosen = chosenCount === p.indexes.length;
   return (
     <fieldset className="pick-files-disabled" disabled={p.disabled}>
-      <Picker
-        key={p.indexes.join(",")}
-        label={p.label}
-        items={picks}
-        onChange={(local) => {
-          const chosen = new Set(local);
-          p.onChange(picks.flatMap((pick, index) => chosen.has(index) ? [pick.index] : []));
-        }}
-      />
+      <div className="picker" role="group" aria-label={p.label}>
+        <div className="pick pick-all">
+          <Checkbox
+            label={t("design.select_all")}
+            checked={allChosen}
+            indeterminate={chosenCount > 0 && !allChosen}
+            onChange={() => p.onChange(allChosen ? [] : [...p.indexes])}
+          />
+          <span className="num">{chosenCount} / {p.indexes.length}</span>
+        </div>
+        <div className="picks" tabIndex={0} role="region" aria-label={p.label}>
+          {p.indexes.map((index) => {
+            const item = p.items[index]!;
+            const preview = item.kind === "image" ? previewUrl(p.resolutionId, index) : undefined;
+            return (
+              <FileRow
+                key={index}
+                item={item}
+                {...(preview === undefined ? {} : { preview })}
+                checked={p.selected.has(index)}
+                {...(item.fits ? { note: words.fits } : {})}
+                info={sizeText(item.size, p.language)}
+                onToggle={() => p.onChange(toggleIndex(p.indexes, p.selected, index))}
+              />
+            );
+          })}
+        </div>
+      </div>
     </fieldset>
   );
 }
@@ -260,6 +344,7 @@ function ResolutionContent(p: {
         <Select label={words.kind} description={words.kindHint} data={typeOptions(p.language)} value={p.state.kind} disabled={p.offline || p.busy} allowDeselect={false} onChange={(value) => p.state.filterByKind(value as string)} />
       </div>
       <PickerList
+        resolutionId={p.id}
         items={p.resolution.items}
         indexes={p.state.visible}
         selected={p.state.chosen}

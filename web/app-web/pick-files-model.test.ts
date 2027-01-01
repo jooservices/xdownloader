@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { initiallySelected, matchesName, visibleFiles, type FileChoice } from "../views/add/pick-files-model.ts";
+import { initiallySelected, matchesName, previewUrl, visibleFiles, type FileChoice } from "../views/add/pick-files-model.ts";
 
 const files: FileChoice[] = [
   { name: "blender-5.0.1-windows-x64.msi", kind: "file", fits: true, checksum: false },
@@ -39,4 +39,9 @@ test("the best fit and checksum start selected; otherwise all files start select
   ]);
   const noFit = files.map((item) => ({ ...item, fits: false }));
   expect(initiallySelected(noFit)).toEqual([0, 1, 2, 3, 4, 5]);
+});
+
+test("previewUrl builds the same-origin preview route for a resolution entry", () => {
+  expect(previewUrl("res_1", 0)).toBe("/api/v1/resolutions/res_1/entries/0/preview");
+  expect(previewUrl("res/a b", 14)).toBe("/api/v1/resolutions/res%2Fa%20b/entries/14/preview");
 });
