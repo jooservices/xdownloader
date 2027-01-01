@@ -1897,7 +1897,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '503':
-          description: secrets.locked
+          description: secrets.locked, secrets.denied
           content:
             application/problem+json:
               schema:
@@ -1973,7 +1973,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '503':
-          description: secrets.locked
+          description: secrets.locked, secrets.denied
           content:
             application/problem+json:
               schema:

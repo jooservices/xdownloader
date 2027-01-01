@@ -1,24 +1,4 @@
-//! What the modules get until the real parts exist: every call answers `engine.not_ready`.
-use async_trait::async_trait;
-use xd_core::control::{Secret, SecretError, Secrets};
-
-/// The store of passwords, before `platform/secrets` exists.
-pub(crate) struct NoSecrets;
-
-#[async_trait]
-impl Secrets for NoSecrets {
-    async fn open(&self, _reference: &str) -> Result<Secret, SecretError> {
-        Err(SecretError::Locked)
-    }
-    async fn put(&self, _name: &str, _secret: Secret) -> Result<String, SecretError> {
-        Err(SecretError::Locked)
-    }
-    async fn remove(&self, _reference: &str) -> Result<(), SecretError> {
-        Err(SecretError::Locked)
-    }
-}
-
-/// Stand-ins for the tests of the modules, which need no download and no disk.
+//! Stand-ins for tests of modules that need no download and no disk.
 #[cfg(test)]
 pub(crate) mod stubs {
     use async_trait::async_trait;
@@ -99,7 +79,6 @@ pub(crate) mod stubs {
 #[cfg(test)]
 mod tests {
     use super::stubs::{NoDownloads, NoFiles};
-    use super::*;
     use xd_core::control::{ControlError, Desired, Downloads, Failure, New, Patch, Query};
     use xd_core::files::{Files, OnExisting, Place, Removal};
 
@@ -135,9 +114,5 @@ mod tests {
         assert!(f.open(&at).await.is_err());
         assert!(f.publish(&at, &at, OnExisting::Ask).await.is_err());
         assert!(f.remove(&at, Removal::Trash).await.is_err());
-        let s = NoSecrets;
-        assert_eq!(s.open("a").await.unwrap_err(), SecretError::Locked);
-        assert_eq!(s.remove("a").await, Err(SecretError::Locked));
-        assert!(s.put("a", Secret("x".into())).await.is_err());
     }
 }

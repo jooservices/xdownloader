@@ -5685,7 +5685,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description secrets.locked */
+            /** @description secrets.locked, secrets.denied */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5796,7 +5796,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description secrets.locked */
+            /** @description secrets.locked, secrets.denied */
             503: {
                 headers: {
                     [name: string]: unknown;

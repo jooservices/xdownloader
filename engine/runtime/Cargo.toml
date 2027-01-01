@@ -32,6 +32,7 @@ xd-test-kit = { path = "../kits/test-kit" }
 rusqlite = "0.44"
 xd-platform-notify = { path = "../platform/notify" }
 xd-platform-os = { path = "../platform/os" }
+xd-platform-secrets = { path = "../platform/secrets" }
 utoipa = "6"
 utoipa-axum = "0.3"
 sha2 = "0.10"
@@ -50,7 +51,6 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
-xd-platform-secrets = { path = "../platform/secrets" }
 
 [lints]
 workspace = true

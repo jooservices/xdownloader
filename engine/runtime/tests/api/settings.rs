@@ -12,7 +12,7 @@ use tokio::sync::{RwLock, broadcast, watch};
 use xd_api_kit::{ApiState, assemble, compare, document};
 use xd_core::control::{Events, Secret, Secrets};
 use xd_core::module::{Context, Contributions, Manifest, Module, ModuleError, Registry};
-use xd_platform_secrets::MemoryVault;
+use xd_platform_secrets::{KeyFileVault, MemoryVault};
 use xd_runtime::Settings;
 use xd_runtime::http::{Modules, modules};
 
@@ -477,4 +477,84 @@ async fn a_database_that_fails_is_a_problem_of_the_store() {
         .patch("/modules/bot/settings", None, r#"{"limit": 1}"#)
         .await;
     change.problem(500, "store.failed");
+}
+
+fn bot_manifest() -> Manifest {
+    Manifest {
+        id: "bot",
+        requires: &[],
+        capabilities: &[],
+        settings_schema: SCHEMA,
+    }
+}
+
+async fn seed_key_file_setting() -> (TempDir, TempDir, std::path::PathBuf, xd_store_kit::Pool) {
+    let home = TempDir::new().unwrap();
+    let keys = TempDir::new().unwrap();
+    let key_file = keys.path().join("secrets.key");
+    let pool = xd_store_kit::open(&home.path().join("engine.db"))
+        .await
+        .unwrap();
+    let vault = Arc::new(KeyFileVault::new(home.path(), &key_file));
+    let settings = Settings::open(pool.clone(), vault, &[bot_manifest()])
+        .await
+        .unwrap();
+    settings
+        .change("bot", json!({ "bot_token": "T0ken-Vq7" }), None)
+        .await
+        .unwrap();
+    (home, keys, key_file, pool)
+}
+
+#[tokio::test]
+async fn copied_home_without_key_starts_settings_and_returns_503_secrets_locked() {
+    let (home, _keys, _key_file, pool) = seed_key_file_setting().await;
+    drop(pool);
+
+    // Copy home folder alone (engine.db + secrets.bin) without the key file.
+    let copy = TempDir::new().unwrap();
+    for entry in std::fs::read_dir(home.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let missing_dir = TempDir::new().unwrap();
+    let missing_key = missing_dir.path().join("missing.key");
+    let copy_pool = xd_store_kit::open(&copy.path().join("engine.db"))
+        .await
+        .unwrap();
+    let copy_vault = Arc::new(KeyFileVault::new(copy.path(), &missing_key));
+    let copy_settings = Settings::open(copy_pool, copy_vault, &[bot_manifest()])
+        .await
+        .unwrap();
+
+    // Reading still works (engine started), changing a secret returns 503 secrets.locked.
+    let (_, value, _) = copy_settings.read("bot").await.unwrap();
+    assert_eq!(value["bot_token"], json!({ "secret": true }));
+    let err = copy_settings
+        .change("bot", json!({ "bot_token": "Next-Tok" }), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.status.as_u16(), err.code.as_ref()),
+        (503, "secrets.locked")
+    );
+}
+
+#[tokio::test]
+async fn secret_setting_on_key_file_vault_survives_restart_and_opens_reference() {
+    let (home, _keys, key_file, pool) = seed_key_file_setting().await;
+
+    // Reopen with a new Settings and a new KeyFileVault on the same pool, home and key file.
+    let reopened_vault = Arc::new(KeyFileVault::new(home.path(), &key_file));
+    let reopened = Settings::open(pool, reopened_vault.clone(), &[bot_manifest()])
+        .await
+        .unwrap();
+    let (_, value, _) = reopened.read("bot").await.unwrap();
+    assert_eq!(value["bot_token"], json!({ "secret": true }));
+
+    // A consumer using the stored credential reference opens the real value from the new vault.
+    let opened = reopened_vault.open("setting/bot/bot_token").await.unwrap();
+    assert_eq!(opened.0, "T0ken-Vq7");
 }

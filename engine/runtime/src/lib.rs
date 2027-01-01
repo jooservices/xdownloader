@@ -15,10 +15,12 @@ mod placed;
 mod range_read;
 pub mod recover;
 mod schedule;
+mod secrets;
 pub mod settings;
 pub mod store;
 pub mod tidy;
 mod transfer;
+#[cfg(test)]
 mod unready;
 mod web;
 
@@ -47,6 +49,7 @@ use xd_store_kit::StoreError;
 pub use home::{Env, Host, download_dir, home_dir, show};
 pub use lock::{LockFile, acquire};
 pub use log::{Log, scrub};
+pub use secrets::KEY_FILE_VARIABLE;
 pub use settings::Settings;
 
 /// The last port that is tried.
@@ -259,7 +262,8 @@ fn context(
 fn test_context(events: &Events) -> (Context, watch::Sender<serde_json::Value>) {
     let downloads = Arc::new(unready::stubs::NoDownloads);
     let files = Arc::new(unready::stubs::NoFiles);
-    context(events, downloads, files, Arc::new(unready::NoSecrets))
+    let secrets = Arc::new(xd_platform_secrets::MemoryVault::new());
+    context(events, downloads, files, secrets)
 }
 
 /// The disk the engine may write to: the download folder, made when it is missing.
@@ -467,7 +471,10 @@ pub async fn serve_with_clock(
     checksum::register(&mut all);
     let manifests: Vec<_> = all.iter().map(|m| m.manifest()).collect();
     let ids: Vec<_> = manifests.iter().map(|m| m.id).collect();
-    let secrets: Arc<dyn Secrets> = Arc::new(unready::NoSecrets);
+    let secrets = secrets::build(
+        secrets::secrets_choice(&|name| std::env::var(name).ok()),
+        &options.home,
+    );
     let opened = Settings::open(pool.clone(), secrets.clone(), &manifests).await;
     let settings = Arc::new(opened.map_err(StartError::Store)?);
     let library_settings = settings.watch(xd_feature_library::MODULE);
@@ -1088,6 +1095,31 @@ mod tests {
         let running = Running::start(false).await;
         assert!(opened(&running.os).is_empty());
         running.end().await;
+    }
+
+    #[tokio::test]
+    async fn engine_starts_with_key_file_vault_when_key_file_is_missing() {
+        const CHILD: &str = "XD_TEST_MISSING_KEY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let running = Running::start(false).await;
+            let health = fetch(running.port, "/api/v1/health", &[]).await;
+            assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+            running.end().await;
+            return;
+        }
+        let keys = tempfile::tempdir().unwrap();
+        let missing = keys.path().join("absent").join("secrets.key");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::engine_starts_with_key_file_vault_when_key_file_is_missing",
+            ])
+            .env(CHILD, "1")
+            .env(KEY_FILE_VARIABLE, &missing)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(!missing.exists());
     }
 
     /// What the fake computer was asked to open, in order.
