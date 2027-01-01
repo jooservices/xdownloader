@@ -46,6 +46,7 @@ async function launch(profilePath: string, options: Options): Promise<BrowserCon
 }
 
 async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Promise<void> {
+  trace(`rig begin ${options.channel} blockPopups=${String(options.blockPopups)}`);
   const profilePath = await mkdtemp(join(tmpdir(), "xdownloader-new-tab-"));
   let zipRequests = 0;
   const server = createServer((request, response) => {
@@ -75,7 +76,9 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
   if (address === null || typeof address === "string") throw new Error("The fake download server did not start");
   let context: BrowserContext | undefined;
   try {
+    trace("launch begin");
     const launched = await launch(profilePath, options);
+    trace("launch end");
     test.skip(launched === null, "Microsoft Edge is not installed on this machine");
     if (launched === null) return;
     context = launched;
@@ -105,7 +108,9 @@ async function withRig(options: Options, run: (rig: Rig) => Promise<void>): Prom
       downloads,
     });
   } finally {
+    trace("close begin");
     await context?.close();
+    trace("close end");
     await new Promise<void>((resolveClose, rejectClose) => {
       server.close((error) => (error ? rejectClose(error) : resolveClose()));
     });
