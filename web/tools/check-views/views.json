@@ -1,5 +1,6 @@
 {
   "V02": { "path": "/downloads/palette", "ready": ".palette-row" },
+  "V05": { "path": "/mini", "ready": ".mini-list" },
   "V08": { "path": "/setup", "ready": "[data-ready]" },
   "V10": { "path": "/sign-in" },
   "V13": { "path": "/downloads" },
@@ -15,7 +16,9 @@
   "V23": { "path": "/downloads/add/many?sample=1", "ready": "[role=dialog]" },
   "V24": { "path": "/downloads/add/files?id=res_sample", "ready": ".picker" },
   "V26": { "path": "/downloads/add/quality?id=res_video_sample", "ready": "[role=dialog]" },
+  "V27": { "path": "/downloads/finished?ids=dl_8,dl_9", "ready": "[data-ready]" },
   "V28": { "path": "/downloads/remove?ids=dl_0,dl_1,dl_2", "ready": "[data-ready]" },
+  "V29": { "path": "/schedule/countdown", "ready": "[role=timer]" },
   "V30": { "path": "/queues" },
   "V35": { "path": "/categories" },
   "V38": { "path": "/browse" },
@@ -24,6 +27,7 @@
   "V48": { "path": "/settings/general" },
   "V49": { "path": "/settings/downloads" },
   "V50": { "path": "/settings/capture", "ready": "[aria-label='Loại file']" },
+  "V65": { "path": "/popup-downloads.html", "host": "extension", "ready": ".down-row" },
   "V66": { "path": "/popup-media.html", "host": "extension", "ready": ".media-row" },
   "V67": { "path": "/player-button.html", "host": "extension", "ready": ".on-player" },
   "V69": { "path": "/popup.html", "host": "extension", "ready": ".missed-row" }

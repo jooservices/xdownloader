@@ -1,0 +1,14 @@
+.finished-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.finished-row { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; }
+.finished-name { overflow-wrap: anywhere; font-weight: 600; }
+.finished-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--ink-2); font-size: 14px; }
+.finished-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.finished-ghost { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; }
+.finished-ghost-name, .finished-ghost-bar { display: block; height: 12px; border-radius: 2px; background: var(--track); }
+.finished-ghost-name { width: 60%; }
+.finished-ghost-bar { width: 30%; }
+.finished-row .tag-good { background: color-mix(in srgb, var(--good) 14%, var(--surface)); color: var(--good); }
+.finished-row .tag-bad { background: var(--bad-soft); color: var(--bad); }
+@media (max-width: 760px), (pointer: coarse) {
+  .finished-acts > * { flex: 1 1 100%; min-height: 44px; }
+}

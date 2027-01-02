@@ -79,8 +79,9 @@ describe('views', () => {
     await refused('host-bad.json', { V69: { path: '/x', host: 'desktop' } }, /V69: "host" must be "app" or "extension"/);
   });
 
-  it('registers V66, V67 and V69, the extension views, with the sample data of their previews', async () => {
+  it('registers V65, V66, V67 and V69, the extension views, with the sample data of their previews', async () => {
     const entries = await loadViews(DEFAULT_VIEWS);
+    assert.deepEqual(entries.V65, { path: '/popup-downloads.html', host: 'extension', ready: '.down-row' });
     assert.deepEqual(entries.V66, { path: '/popup-media.html', host: 'extension', ready: '.media-row' });
     assert.deepEqual(entries.V67, { path: '/player-button.html', host: 'extension', ready: '.on-player' });
     assert.deepEqual(entries.V69, { path: '/popup.html', host: 'extension', ready: '.missed-row' });
