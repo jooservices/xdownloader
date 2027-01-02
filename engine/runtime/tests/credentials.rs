@@ -131,6 +131,7 @@ impl RunningEngine {
             folder,
         };
         let options = Options {
+            rule_keys: Vec::new(),
             home: home.to_path_buf(),
             port: 0,
             open_browser: false,
