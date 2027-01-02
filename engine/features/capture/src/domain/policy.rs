@@ -146,7 +146,7 @@ pub struct Policy {
     pub take_inline: bool,
     /// Whether clipboard watching is enabled.
     pub clipboard: bool,
-    /// Whether signed site capture rules update automatically.
+    /// Whether signed site capture rules are fetched once a day; off only stops the fetching, the rules in use stay. A refused file is only logged, with one of the codes rules.signature, rules.invalid, rules.revoked, rules.expired, rules.old or rules.unavailable.
     pub update_rules: bool,
     /// Per-site overrides.
     pub site_rules: Vec<CaptureRule>,
