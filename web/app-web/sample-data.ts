@@ -241,6 +241,7 @@ const settings: Record<string, Record<string, unknown>> = {
   core: { connections_per_file: null, bytes_per_sec: null, speed_presets: [1_000_000, 5_000_000, null], tries: 10, longest_pause_seconds: 30, replace_slow: true, slow_file_yields: true, check_joint: true, default_root: ROOT_ID, on_existing: "ask", keep_server_date: true, partial_suffix: ".dang-tai", http2: true, http3: false, browser_like: true },
   library: { checksum: true, scan: "off", signature: true, extract: false, remove_after_days: 30 },
   torrent: { open_port: true },
+  schedule: { when_done: "shut_down" },
   media: { last: { height: 1080, codec: "h264", audio_only: false, audio_language: "en", subtitle_language: "vi", container: "mp4", from: null, to: null, cover: true, skip_sponsors: false, whole_playlist: false } },
 };
 

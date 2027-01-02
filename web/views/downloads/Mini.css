@@ -1,0 +1,25 @@
+.mini-page { display: grid; gap: 14px; align-content: start; justify-items: center; min-height: 100vh; padding: 22px 16px 40px; box-sizing: border-box; background: var(--ground); color: var(--ink); }
+.mini-page > * { width: 100%; max-width: 360px; box-sizing: border-box; }
+.mini-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.mini-head h1 { margin: 0; font: 600 18px/1.3 var(--font-head); }
+.mini-box { display: grid; gap: 14px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font-family: var(--font-ui); }
+.mini-box > * { min-width: 0; }
+.mini-speed { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; color: var(--ink-2); font-size: 14px; }
+.mini-speed strong { color: var(--ink); font: 600 24px/1.2 var(--font-head); font-variant-numeric: tabular-nums; }
+.mini-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.mini-row { display: grid; gap: 6px; }
+.mini-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 14px; }
+.mini-meta { color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+.mini-note { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.45; }
+.mini-ghosts { display: grid; gap: 10px; }
+.mini-ghosts span { display: block; height: 12px; border-radius: 6px; background: var(--track); }
+.mini-ghosts span:nth-child(2) { width: 80%; } .mini-ghosts span:nth-child(3) { width: 60%; }
+.mini-drop { display: grid; gap: 10px; padding: 12px; border: 1.5px dashed var(--line-strong); border-radius: 8px; }
+.mini-drop p { margin: 0; color: var(--ink-2); font-size: 14px; }
+.mini-drop-over { border-color: var(--accent); background: var(--accent-soft); }
+.mini-paste { display: flex; gap: 8px; } .mini-paste > :first-child { flex: 1; min-width: 0; }
+.mini-problem { color: var(--bad); font-weight: 500; }
+@media (max-width: 760px), (pointer: coarse) {
+  .mini-paste button, .mini-head button { min-height: 44px; min-width: 44px; }
+  .mini-paste input { min-height: 44px; }
+}

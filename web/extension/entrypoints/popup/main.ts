@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { TAB_MEDIA_QUERY } from "../../media/tabs.ts";
+import { PopupDownloads } from "../../popup/PopupDownloads.tsx";
 import { PopupMedia } from "../../popup/PopupMedia.tsx";
 import { NotCaught } from "./NotCaught.tsx";
 import { watchCount } from "./count.ts";
@@ -15,6 +16,8 @@ if (app !== null) {
   const root = createRoot(app);
   if (requestedView === "media") {
     root.render(createElement(PopupMedia));
+  } else if (requestedView === "downloads") {
+    root.render(createElement(PopupDownloads));
   } else {
     root.render(createElement(NotCaught));
     if (requestedView === null) {

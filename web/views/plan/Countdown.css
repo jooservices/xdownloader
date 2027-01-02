@@ -1,0 +1,10 @@
+.count-clock { display: grid; gap: 12px; justify-items: center; text-align: center; }
+.count-number { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.count-number strong { font: 600 56px/1 var(--font-head); font-variant-numeric: tabular-nums; }
+.count-number span { color: var(--ink-2); font-size: 18px; }
+.count-clock .bar-track { width: 100%; }
+.count-clock .bar-track i { transition: none; }
+.count-text { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+.count-ghost { display: grid; gap: 10px; justify-items: center; }
+.count-ghost span { display: block; height: 16px; width: 60%; border-radius: 2px; background: var(--track); }
+.count-ghost span + span { width: 40%; }
