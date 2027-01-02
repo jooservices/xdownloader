@@ -1,7 +1,8 @@
 //! The fake computer for tests: it records requests and does nothing.
 use crate::clipboard::Clipboard;
-use crate::{Call, Os, PowerAction};
+use crate::{Call, Os, PowerAction, Processes};
 use async_trait::async_trait;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -96,5 +97,36 @@ impl Clipboard for FakeClipboard {
     async fn text(&self) -> Option<String> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.content.lock().unwrap().clone()
+    }
+}
+
+/// Fake process table for tests: answers the memory numbers the test puts in it, one for each
+/// question, and records the trees it is told to kill.
+#[derive(Default)]
+pub struct FakeProcesses {
+    /// Answers of `tree_memory_mib`, first in first out; when they are used up it answers `None`.
+    pub memory: Mutex<VecDeque<Option<u64>>>,
+    /// The roots of the trees that were killed, in order.
+    pub killed: Mutex<Vec<u32>>,
+}
+
+impl FakeProcesses {
+    /// A table that answers `answers` in order.
+    #[must_use]
+    pub fn answering(answers: impl IntoIterator<Item = Option<u64>>) -> Self {
+        Self {
+            memory: Mutex::new(answers.into_iter().collect()),
+            killed: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Processes for FakeProcesses {
+    fn tree_memory_mib(&self, _pid: u32) -> Option<u64> {
+        self.memory.lock().unwrap().pop_front().flatten()
+    }
+    fn kill_tree(&self, pid: u32) -> std::io::Result<()> {
+        self.killed.lock().unwrap().push(pid);
+        Ok(())
     }
 }

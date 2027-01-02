@@ -5028,6 +5028,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5180,6 +5192,22 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand",
+ "sha1",
+ "thiserror 2.0.22",
+]
 
 [[package]]
 name = "twofish"
@@ -6245,6 +6273,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-feature-grabber"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "scraper",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "xd-core",
+ "xd-net-kit",
+ "xd-platform-os",
+]
+
+[[package]]
 name = "xd-feature-library"
 version = "0.1.0"
 dependencies = [
@@ -6409,7 +6458,10 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "rustix",
+ "sysinfo",
  "tokio",
+ "windows-sys 0.61.2",
  "xd-core",
 ]
 
@@ -6452,12 +6504,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "url",
  "utoipa",
  "utoipa-axum",
  "xd-api-kit",
  "xd-core",
  "xd-feature-access",
  "xd-feature-capture",
+ "xd-feature-grabber",
  "xd-feature-library",
  "xd-insight",
  "xd-lane-direct",
