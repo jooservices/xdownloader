@@ -39,6 +39,33 @@ async fn scan_with(
     (result, work, args)
 }
 
+fn processes_with(marker: &str) -> Vec<(u32, String)> {
+    xd_platform_os::processes()
+        .into_iter()
+        .filter(|process| process.command.contains(marker))
+        .map(|process| (process.pid, process.command))
+        .collect()
+}
+
+fn assert_no_children_left(args: &str) {
+    let profile_arg = args
+        .lines()
+        .find(|line| line.starts_with("--user-data-dir="))
+        .expect("browser arguments include --user-data-dir");
+    let start = Instant::now();
+    loop {
+        let left = processes_with(profile_arg);
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "children of the ended browser are left: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_without_a_sandbox_is_named_and_the_sandbox_is_never_switched_off() {
     let (result, work, args) = scan_with("sandbox", Limits::default()).await;
@@ -50,8 +77,9 @@ async fn a_browser_without_a_sandbox_is_named_and_the_sandbox_is_never_switched_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_that_ends_at_once_is_a_crash() {
-    let (result, work, _) = scan_with("exit", Limits::default()).await;
+    let (result, work, args) = scan_with("exit", Limits::default()).await;
     assert_eq!(code(&result.err().unwrap()).0, "crawl.js_crashed");
+    assert_no_children_left(&args);
     assert_clean(&work);
 }
 
@@ -60,6 +88,7 @@ async fn a_browser_that_ends_during_the_scan_is_a_crash_and_nothing_is_left() {
     let (result, work, args) = scan_with("crash", Limits::default()).await;
     assert_eq!(code(&result.err().unwrap()).0, "crawl.js_crashed");
     assert!(!args.contains("no-sandbox"));
+    assert_no_children_left(&args);
     assert_clean(&work);
 }
 

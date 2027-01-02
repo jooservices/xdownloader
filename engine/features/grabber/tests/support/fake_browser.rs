@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
+use std::process::{Child, Command, Stdio, exit};
 use std::thread::sleep;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::{Message, accept};
@@ -29,33 +29,46 @@ fn main() {
             );
             exit(1);
         }
-        "exit" => exit(0),
+        "exit" => {
+            let _children = spawn_sleepers(profile_of(&arguments));
+            exit(0);
+        }
         "crash" => serve(&arguments, &home, false),
         "hang" => serve(&arguments, &home, true),
         _ => exit(2),
     }
 }
 
+fn profile_of(arguments: &[String]) -> &str {
+    arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--user-data-dir="))
+        .unwrap()
+}
+
+/// Starts two sleeping children of this fake browser, in its process group, carrying the profile
+/// argument so that a test can find them in the process list.
+fn spawn_sleepers(profile: &str) -> Vec<Child> {
+    (0..2)
+        .map(|_| {
+            Command::new(env::current_exe().unwrap())
+                .args(["--sleep", &format!("--user-data-dir={profile}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect()
+}
+
 /// Writes the file with the port like a browser, accepts the socket of the DevTools and then ends
 /// (`crash`) or never answers (`hang`), with two children that sleep.
 fn serve(arguments: &[String], home: &Path, hang: bool) {
-    let profile = arguments
-        .iter()
-        .find_map(|argument| argument.strip_prefix("--user-data-dir="))
-        .unwrap();
+    let profile = profile_of(arguments);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut children = Vec::new();
-    if hang {
-        for _ in 0..2 {
-            children.push(
-                Command::new(env::current_exe().unwrap())
-                    .args(["--sleep", &format!("--user-data-dir={profile}")])
-                    .spawn()
-                    .unwrap(),
-            );
-        }
-    }
+    let _children = spawn_sleepers(profile);
     let mut file = fs::File::create(PathBuf::from(profile).join("DevToolsActivePort")).unwrap();
     write!(file, "{port}\n/devtools/browser/fake\n").unwrap();
     drop(file);
