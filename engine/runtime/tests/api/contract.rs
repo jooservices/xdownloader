@@ -115,3 +115,51 @@ async fn exports_and_imports_list_every_answer_and_body_of_the_code_in_the_appro
         );
     }
 }
+
+/// `/credentials`, `/credentials/{id}` and `/cookies` match `api/openapi.yaml` in every method,
+/// request body, response schema and error code.
+#[tokio::test]
+async fn credentials_and_cookies_match_the_approved_file() {
+    let vault: std::sync::Arc<dyn xd_core::control::Secrets> =
+        std::sync::Arc::new(xd_platform_secrets::MemoryVault::new());
+    let code = serde_json::to_value(document(xd_runtime::http::credentials_routes(vault))).unwrap();
+    let file = approved();
+    let report = compare(&code, &file);
+    assert!(report.is_empty(), "{}", report.join("\n"));
+
+    let paths = code["paths"].as_object().unwrap();
+    assert_eq!(paths.len(), 3);
+    for (path, wanted_methods) in [
+        ("/api/v1/credentials", vec!["get", "post"]),
+        ("/api/v1/credentials/{id}", vec!["delete"]),
+        ("/api/v1/cookies", vec!["post"]),
+    ] {
+        let mut actual: Vec<_> = paths[path].as_object().unwrap().keys().cloned().collect();
+        actual.sort();
+        assert_eq!(actual, wanted_methods, "{path}");
+    }
+
+    let errors = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/errors.toml"),
+    )
+    .expect("the codes");
+    for (path, method, status, expected) in [
+        ("credentials", "post", "503", "secrets.locked"),
+        ("credentials", "post", "503", "secrets.denied"),
+        ("credentials/{id}", "delete", "404", "credential.missing"),
+        ("cookies", "post", "422", "cookies.invalid"),
+        ("cookies", "post", "503", "secrets.locked"),
+        ("cookies", "post", "503", "secrets.denied"),
+    ] {
+        let desc =
+            code["paths"][format!("/api/v1/{path}")][method]["responses"][status]["description"]
+                .as_str()
+                .unwrap_or_default();
+        assert!(desc.contains(expected), "{path} {method} {status}: {desc}");
+        assert!(errors.contains(&format!("[\"{expected}\"]")), "{expected}");
+    }
+    assert!(
+        code["paths"]["/api/v1/cookies"]["post"]["requestBody"]["content"]["multipart/form-data"]
+            .is_object()
+    );
+}

@@ -274,14 +274,9 @@ fn encrypt(key: &[u8; KEY_BYTES], entries: &Entries) -> Result<Vec<u8>, SecretEr
     Ok(out)
 }
 
-fn open_options_closed(create_new: bool) -> OpenOptions {
+fn open_options_closed() -> OpenOptions {
     let mut open = OpenOptions::new();
-    open.write(true);
-    if create_new {
-        open.create_new(true);
-    } else {
-        open.create(true).truncate(true);
-    }
+    open.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -297,7 +292,35 @@ fn write_and_flush(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn create_key_file(path: &Path, home: &Path) -> Result<Zeroizing<[u8; KEY_BYTES]>, SecretError> {
+fn temp_sibling(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".tmp");
+    Some(path.with_file_name(name))
+}
+
+fn write_atomic_with(
+    tmp: &Path,
+    dest: &Path,
+    bytes: &[u8],
+    write_fn: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let step = open_options_closed()
+        .open(tmp)
+        .map(drop)
+        .and_then(|()| owner_only(tmp))
+        .and_then(|()| write_fn(tmp, bytes))
+        .and_then(|()| fs::rename(tmp, dest));
+    if step.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    step
+}
+
+fn create_key_file_with(
+    path: &Path,
+    home: &Path,
+    write_fn: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+) -> Result<Zeroizing<[u8; KEY_BYTES]>, SecretError> {
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -308,40 +331,22 @@ fn create_key_file(path: &Path, home: &Path) -> Result<Zeroizing<[u8; KEY_BYTES]
     if !home.is_dir() {
         return Err(SecretError::Denied);
     }
+    let tmp = temp_sibling(path).ok_or(SecretError::Denied)?;
     let mut key = Zeroizing::new([0u8; KEY_BYTES]);
     getrandom::fill(key.as_mut()).map_err(|_| SecretError::Denied)?;
-    let file = open_options_closed(true)
-        .open(path)
-        .map_err(|err| match err.kind() {
-            io::ErrorKind::NotFound => SecretError::Locked,
-            _ => SecretError::Denied,
-        })?;
-    drop(file);
-    let written = owner_only(path).and_then(|()| {
-        let hex = format_hex_lower(&key);
-        write_and_flush(path, hex.as_bytes())
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(path);
-        return Err(SecretError::Denied);
-    }
+    let hex = format_hex_lower(&key);
+    write_atomic_with(&tmp, path, hex.as_bytes(), write_fn).map_err(|_| SecretError::Denied)?;
     Ok(key)
+}
+
+fn create_key_file(path: &Path, home: &Path) -> Result<Zeroizing<[u8; KEY_BYTES]>, SecretError> {
+    create_key_file_with(path, home, write_and_flush)
 }
 
 fn write_data_file(home: &Path, bytes: &[u8]) -> Result<(), SecretError> {
     let tmp = home.join(TEMP_FILE);
     let dest = home.join(DATA_FILE);
-    let step = open_options_closed(false)
-        .open(&tmp)
-        .map(drop)
-        .and_then(|()| owner_only(&tmp))
-        .and_then(|()| write_and_flush(&tmp, bytes))
-        .and_then(|()| fs::rename(&tmp, &dest));
-    if step.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return Err(SecretError::Denied);
-    }
-    Ok(())
+    write_atomic_with(&tmp, &dest, bytes, write_and_flush).map_err(|_| SecretError::Denied)
 }
 
 fn resolve_path(path: &Path) -> PathBuf {
@@ -402,4 +407,71 @@ fn is_inside_home(home: &Path, key_file: &Path) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_atomic_key_creation_write_failure_leaves_no_key_and_retry_completes_ac3() {
+        let home = tempfile::tempdir().expect("home");
+        let keys = tempfile::tempdir().expect("keys");
+        let key_path = keys.path().join("secrets.key");
+        let tmp_path = temp_sibling(&key_path).expect("temp sibling");
+
+        let failed = create_key_file_with(&key_path, home.path(), |tmp, _| {
+            assert_eq!(tmp, tmp_path);
+            assert!(tmp.is_file());
+            assert!(!key_path.exists());
+            fs::write(tmp, b"partial")?;
+            Err(io::Error::other("simulated write failure"))
+        });
+        assert_eq!(failed.unwrap_err(), SecretError::Denied);
+        assert!(
+            !key_path.exists(),
+            "failed creation must not leave an empty or partial key file"
+        );
+        assert!(
+            !tmp_path.exists(),
+            "failed creation must clean up its temp file"
+        );
+
+        let key = create_key_file(&key_path, home.path()).expect("retry succeeds");
+        let text = fs::read_to_string(&key_path).expect("key readable");
+        assert_eq!(text.len(), KEY_BYTES * 2);
+        assert_eq!(text, *format_hex_lower(&key));
+        assert!(!tmp_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_atomic_key_creation_recovers_after_crash_leaving_empty_temp_file_ac3() {
+        let home = tempfile::tempdir().expect("home");
+        let keys = tempfile::tempdir().expect("keys");
+        let key_path = keys.path().join("secrets.key");
+        let tmp_path = temp_sibling(&key_path).expect("temp sibling");
+
+        // Simulate a hard crash after creating the temp file and before rename.
+        fs::write(&tmp_path, b"").expect("empty temp left by crash");
+        assert!(!key_path.exists());
+
+        let vault = KeyFileVault::new(home.path(), &key_path);
+        vault
+            .put("site/ftp.example.test", Secret("pw-after-crash".into()))
+            .await
+            .expect("vault recovers cleanly");
+
+        let text = fs::read_to_string(&key_path).expect("complete key file");
+        assert_eq!(parse_hex_key(text.as_bytes()), Some(text.as_str()));
+        assert!(!tmp_path.exists());
+        assert_eq!(
+            vault.open("site/ftp.example.test").await.expect("open").0,
+            "pw-after-crash"
+        );
+    }
+
+    #[test]
+    fn test_temp_sibling_rejects_path_without_file_name() {
+        assert!(temp_sibling(Path::new("/")).is_none());
+    }
 }

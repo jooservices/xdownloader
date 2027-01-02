@@ -4,6 +4,7 @@ mod categories;
 mod common;
 mod content;
 mod contract;
+mod credentials;
 mod downloads;
 mod groups;
 mod guarded;
