@@ -11,7 +11,9 @@ use xd_feature_capture::app::alive::Checker;
 use xd_feature_capture::app::challenge::{Challenges, Looker};
 use xd_feature_capture::app::policy::MissedStore;
 use xd_feature_capture::app::resolve::{PageResolver, Resolutions};
+use xd_feature_capture::app::rules::{NetFetch, RULES_URL, RuleBook, Updater};
 use xd_lane_direct::DirectLane;
+use xd_net_kit::Client;
 use xd_store_kit::{Pool, StoreError};
 
 fn now_ms() -> i64 {
@@ -89,6 +91,44 @@ pub async fn mount_with(
     registry: &RwLock<Registry>,
     resolutions: Arc<Resolutions>,
 ) -> Result<Vec<Routes>, StoreError> {
+    mount_ruled(pool, registry, resolutions, Arc::new(RuleBook::empty())).await
+}
+
+/// The signed site rules of this engine: the book that every decision reads, made from the stored file
+/// and the trusted `keys`, and the updater that brings a newer file over the first lane of the registry.
+///
+/// # Errors
+/// The error of the store.
+pub async fn rules(
+    pool: &Pool,
+    registry: &RwLock<Registry>,
+    keys: &[String],
+    clock: xd_feature_capture::http::captures::Clock,
+) -> Result<(Arc<RuleBook>, Updater), StoreError> {
+    xd_feature_capture::prepare(pool).await?;
+    let book = Arc::new(RuleBook::load(pool, keys).await?);
+    let fetch = Arc::new(NetFetch::new(Client::system(), parts(registry).await.lane));
+    let updater = Updater::new(
+        pool.clone(),
+        Arc::clone(&book),
+        fetch,
+        keys.to_vec(),
+        RULES_URL.to_owned(),
+        clock,
+    );
+    Ok((book, updater))
+}
+
+/// [`mount_with`] with the [`RuleBook`] that the `/captures` route reads at every decision.
+///
+/// # Errors
+/// The error of the store.
+pub async fn mount_ruled(
+    pool: &Pool,
+    registry: &RwLock<Registry>,
+    resolutions: Arc<Resolutions>,
+    book: Arc<RuleBook>,
+) -> Result<Vec<Routes>, StoreError> {
     xd_feature_capture::prepare(pool).await?;
     let Parts { sources, lane, .. } = parts(registry).await;
     let looker = Arc::new(Looker::new(Arc::clone(&lane)));
@@ -96,10 +136,11 @@ pub async fn mount_with(
     let clock: xd_feature_capture::http::captures::Clock = Arc::new(now_ms);
     let missed = Arc::new(MissedStore::new());
     Ok(xd_api_kit::guard(vec![
-        xd_feature_capture::http::captures::routes_full(
+        xd_feature_capture::http::captures::routes_ruled(
             Arc::clone(&clock),
             looker,
             Arc::clone(&missed),
+            book,
         ),
         xd_feature_capture::http::policy::routes_with(clock, missed),
         xd_feature_capture::http::resolutions::routes(resolutions),

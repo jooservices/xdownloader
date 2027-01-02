@@ -122,6 +122,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (stop, rx) = watch::channel(false);
             let options = Options {
+                rule_keys: Vec::new(),
                 home: dir.path().to_path_buf(),
                 port: 0,
                 open_browser: false,

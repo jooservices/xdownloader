@@ -505,6 +505,7 @@ impl Engine {
         let home = dir.path().join("home");
         let (stop, rx) = watch::channel(false);
         let options = Options {
+            rule_keys: Vec::new(),
             home: home.clone(),
             port: 0,
             open_browser: false,

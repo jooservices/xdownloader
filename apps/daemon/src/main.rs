@@ -12,6 +12,17 @@ fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// The keys of `XDL_RULE_KEYS`, separated by `;`; empty or missing: none.
+fn rule_keys(value: Option<String>) -> Vec<String> {
+    value
+        .iter()
+        .flat_map(|text| text.split(';'))
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn options(args: &args::Args) -> Options {
     Options {
         home: args
@@ -25,6 +36,7 @@ fn options(args: &args::Args) -> Options {
             address,
             allow_remote: args.allow_remote,
         }),
+        rule_keys: rule_keys(environment("XDL_RULE_KEYS")),
     }
 }
 
@@ -75,4 +87,18 @@ async fn main() -> ExitCode {
     )
     .await;
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rule_keys;
+
+    #[test]
+    fn keys_are_split_at_semicolons_and_empty_means_none() {
+        assert!(rule_keys(None).is_empty());
+        assert!(rule_keys(Some(String::new())).is_empty());
+        assert!(rule_keys(Some(" ; ;".into())).is_empty());
+        let keys = rule_keys(Some("one; two ;;three".into()));
+        assert_eq!(keys, ["one", "two", "three"]);
+    }
 }
