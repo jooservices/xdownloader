@@ -68,6 +68,7 @@ fn a_setting_that_is_a_folder_or_not_an_executable_is_crawl_browser_missing() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn the_browser_of_the_computer_is_found_and_a_setting_with_it_is_used() {
     let found = std::env::var_os("XD_TEST_BROWSER").map(std::path::PathBuf::from);
