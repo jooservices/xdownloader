@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     control::{Failure, Stop},
+    hosts::HostLimits,
     lane::Lane,
     planner::{self, Next, Piece, RacePolicy, WorkerId},
     resume::SavedPiece,
@@ -69,7 +70,7 @@ impl Default for PoolConfig {
 }
 
 impl PoolConfig {
-    fn validate(self) -> Result<(), SourceError> {
+    fn validate(self, user_rule: Option<u16>) -> Result<(), SourceError> {
         if !(1..=super::MAX_CONNECTIONS_PER_FILE).contains(&self.default_connections)
             || !(super::MIN_CONNECTIONS_PER_FILE..=super::MAX_CONNECTIONS_PER_FILE)
                 .contains(&self.max_connections)
@@ -78,6 +79,10 @@ impl PoolConfig {
             || self.step_interval.is_zero()
             || self.min_split == 0
             || self.range_request_size == 0
+            || user_rule.is_some_and(|count| {
+                !(super::MIN_CONNECTIONS_PER_FILE..=super::MAX_CONNECTIONS_PER_FILE)
+                    .contains(&count)
+            })
         {
             return Err(permanent("core.connections"));
         }
@@ -121,6 +126,12 @@ pub struct PoolJob {
     pub resumable: bool,
     /// Optional progress channel for bytes written.
     pub progress: Option<mpsc::Sender<u64>>,
+    /// Host key used for remembered limits, if the caller has one.
+    pub host: Option<String>,
+    /// Store used to remember refused host limits, if configured.
+    pub host_limits: Option<Arc<dyn HostLimits>>,
+    /// Explicit per-host connection count, which overrides a learned value.
+    pub user_rule: Option<u16>,
 }
 
 /// Runs the workers that transfer one file.
@@ -145,7 +156,22 @@ impl ConnectionPool {
         report: &Report,
         mut stop: Stop,
     ) -> Result<PoolResult, SourceError> {
-        self.config.validate()?;
+        self.config.validate(job.user_rule)?;
+        let mut config = self.config;
+        let remembered = match (&job.host, &job.host_limits, job.user_rule) {
+            (Some(host), Some(limits), None) => limits.get(host).await,
+            _ => None,
+        };
+        let host_cap = job.user_rule.or(remembered);
+        if let Some(rule) = job.user_rule {
+            config.max_connections = rule;
+            config.auto_start_connections = rule;
+            config.default_connections = rule;
+        } else if let Some(remembered) = remembered {
+            config.max_connections = config.max_connections.min(remembered);
+            config.auto_start_connections = config.auto_start_connections.min(remembered);
+            config.default_connections = config.default_connections.min(remembered);
+        }
         let size = job
             .item
             .size
@@ -162,16 +188,24 @@ impl ConnectionPool {
 
         let mut updates = report.connection_updates();
         let requested = *updates.borrow();
-        let desired = desired_count(requested, self.config)?;
+        let requested = if let Some(rule) = job.user_rule {
+            Some(rule)
+        } else if host_cap.is_some() {
+            requested.map(|count| count.min(config.max_connections))
+        } else {
+            requested
+        };
+        let desired = desired_count(requested, config)?;
         PoolState::new(
             job,
             desired,
-            requested.is_none() && self.config.auto_tuning,
+            requested.is_none() && config.auto_tuning,
             size,
             report.attempt(),
-            self.config,
+            config,
+            host_cap.is_some(),
         )
-        .run(self.config, report, &mut updates, &mut stop)
+        .run(config, report, &mut updates, &mut stop)
         .await
     }
 }
@@ -207,6 +241,10 @@ struct PoolState {
     watching_updates: bool,
     seed_workers: u16,
     tuner: AutoTuner,
+    host: Option<String>,
+    host_limits: Option<Arc<dyn HostLimits>>,
+    user_rule: Option<u16>,
+    host_limited: bool,
 }
 
 impl PoolState {
@@ -217,7 +255,11 @@ impl PoolState {
         size: u64,
         attempt: u32,
         config: PoolConfig,
+        host_limited: bool,
     ) -> Self {
+        let host = job.host.clone();
+        let host_limits = job.host_limits.clone();
+        let user_rule = job.user_rule;
         let resumable = job.resumable;
         let automatic = automatic && resumable;
         let desired = if job.resumable { requested } else { 1 };
@@ -268,6 +310,10 @@ impl PoolState {
             watching_updates: true,
             seed_workers: if job.resumable { desired } else { 0 },
             tuner: AutoTuner::new(),
+            host,
+            host_limits,
+            user_rule,
+            host_limited,
         }
     }
 
@@ -286,7 +332,7 @@ impl PoolState {
                 PoolWake::Resized(changed) => self.apply_resize(changed, updates, config)?,
                 PoolWake::Checkpoint => self.checkpoint(report).await,
                 PoolWake::Event(Some(event)) => self.handle_event(event, report, config).await,
-                PoolWake::Tune => self.apply_tuning(config),
+                PoolWake::Tune => self.apply_tuning(config).await,
                 PoolWake::Event(None) => break,
             }
         }
@@ -373,7 +419,8 @@ impl PoolState {
             self.watching_updates = false;
             return Ok(());
         }
-        let requested = *updates.borrow_and_update();
+        let mut requested = *updates.borrow_and_update();
+        requested = capped_request(requested, config, self.host_limited);
         self.desired = desired_count(requested, config)?;
         self.automatic = requested.is_none() && config.auto_tuning && self.resumable;
         if self.automatic {
@@ -481,26 +528,52 @@ impl PoolState {
         self.resolve_race_after_end(id).await;
         self.return_unfinished(ended_assignment);
         if let Err(error) = result {
-            if is_refusal(&error) && self.automatic {
-                let now = Instant::now();
-                self.desired = self.tuner.refused(self.desired, now, config);
-                self.factory.drain_to(self.desired, &mut self.workers);
-            } else {
-                self.fail(error);
-            }
+            self.handle_failure(error, config).await;
         }
         if self.ending.is_none() && (!self.automatic || !self.tuner.is_paused(Instant::now())) {
             self.factory.spawn_to(self.desired, &mut self.workers);
         }
     }
 
-    fn apply_tuning(&mut self, config: PoolConfig) {
+    async fn handle_failure(&mut self, error: SourceError, config: PoolConfig) {
+        if is_refusal(&error) && self.automatic {
+            let now = Instant::now();
+            self.remember_limit(self.desired).await;
+            self.desired = self.tuner.refused(self.desired, now, config);
+            self.factory.drain_to(self.desired, &mut self.workers);
+            return;
+        }
+        if self.automatic && is_transient(&error) {
+            self.remember_limit(self.desired).await;
+        }
+        self.fail(error);
+    }
+
+    async fn apply_tuning(&mut self, config: PoolConfig) {
         let now = Instant::now();
-        self.desired = self.tuner.next(self.desired, now, config);
+        let current = self.desired;
+        let next = self.tuner.next(current, now, config);
+        remember_slowdown(
+            self.host.as_deref(),
+            self.host_limits.as_deref(),
+            self.user_rule,
+            current,
+            next,
+        )
+        .await;
+        self.desired = next;
         if self.tuner.is_paused(now) {
             self.factory.drain_to(self.desired, &mut self.workers);
         } else {
             self.factory.resize(self.desired, &mut self.workers);
+        }
+    }
+
+    async fn remember_limit(&self, current: u16) {
+        if self.user_rule.is_none()
+            && let (Some(host), Some(limits)) = (&self.host, &self.host_limits)
+        {
+            limits.learn(host, current).await;
         }
     }
 
@@ -556,6 +629,21 @@ impl PoolState {
         self.failure = Some(error);
         self.ending = Some(PoolEnd::Stopped);
         stop_workers(&mut self.workers);
+    }
+}
+
+async fn remember_slowdown(
+    host: Option<&str>,
+    limits: Option<&dyn HostLimits>,
+    user_rule: Option<u16>,
+    current: u16,
+    next: u16,
+) {
+    if next >= current || user_rule.is_some() {
+        return;
+    }
+    if let (Some(host), Some(limits)) = (host, limits) {
+        limits.learn(host, current).await;
     }
 }
 
@@ -634,6 +722,14 @@ fn desired_count(requested: Option<u16>, config: PoolConfig) -> Result<u16, Sour
         return Err(permanent("core.connections"));
     }
     Ok(count)
+}
+
+fn capped_request(requested: Option<u16>, config: PoolConfig, host_limited: bool) -> Option<u16> {
+    if host_limited {
+        requested.map(|count| count.min(config.max_connections))
+    } else {
+        requested
+    }
 }
 
 struct AutoTuner {
@@ -717,6 +813,10 @@ impl AutoTuner {
 
 fn is_refusal(error: &SourceError) -> bool {
     matches!(error, SourceError::Permanent(failure) if failure.code == "source.refused")
+}
+
+fn is_transient(error: &SourceError) -> bool {
+    matches!(error, SourceError::Transient { .. })
 }
 
 fn missing_pieces(saved: &[SavedPiece]) -> Vec<Piece> {
@@ -1066,11 +1166,13 @@ fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AutoTuner, PoolConfig, WorkerSlot, active_count, desired_count, drain_workers_to,
-        initial_prefix, is_refusal, minimum_take, missing_pieces, mpsc, prefix_take,
-        seed_range_size, should_continue, wait_for_tuning, watch,
+        AutoTuner, PoolConfig, WorkerSlot, active_count, capped_request, desired_count,
+        drain_workers_to, initial_prefix, is_refusal, is_transient, minimum_take, missing_pieces,
+        mpsc, prefix_take, remember_slowdown, seed_range_size, should_continue, wait_for_tuning,
+        watch,
     };
     use crate::{
+        hosts::{HostLimits, HostLimitsMemory},
         planner::{DEFAULT_MIN_SPLIT, Piece, WorkerId},
         resume::SavedPiece,
         worker::{
@@ -1091,6 +1193,20 @@ mod tests {
             active: None,
             draining,
         }
+    }
+
+    #[tokio::test]
+    async fn slowdown_is_remembered_only_for_an_unruled_host() {
+        let limits = HostLimitsMemory::default();
+        remember_slowdown(Some("a.com"), Some(&limits), None, 8, 4).await;
+        assert_eq!(limits.get("a.com").await, Some(7));
+        remember_slowdown(Some("same.com"), Some(&limits), None, 8, 8).await;
+        remember_slowdown(Some("ruled.com"), Some(&limits), Some(4), 8, 4).await;
+        remember_slowdown(None, Some(&limits), None, 8, 4).await;
+        remember_slowdown(Some("no-store.com"), None, None, 8, 4).await;
+        assert_eq!(limits.get("same.com").await, None);
+        assert_eq!(limits.get("ruled.com").await, None);
+        assert_eq!(limits.get("no-store.com").await, None);
     }
 
     #[test]
@@ -1195,6 +1311,17 @@ mod tests {
     }
 
     #[test]
+    fn resize_requests_stay_below_a_host_limit_only_when_one_is_set() {
+        let config = PoolConfig {
+            max_connections: 8,
+            ..PoolConfig::default()
+        };
+        assert_eq!(capped_request(Some(12), config, true), Some(8));
+        assert_eq!(capped_request(Some(12), config, false), Some(12));
+        assert_eq!(capped_request(None, config, true), None);
+    }
+
+    #[test]
     fn a_refusal_lowers_the_count_and_pauses_new_growth_until_the_configured_time() {
         let config = PoolConfig::default();
         let now = std::time::Instant::now();
@@ -1213,9 +1340,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_catalogued_refusal_code_is_adaptive() {
+    fn permanent_refusals_are_adaptive_and_transient_responses_are_remembered() {
         assert!(is_refusal(&super::permanent("source.refused")));
         assert!(!is_refusal(&super::permanent("source.busy")));
+        assert!(!is_refusal(&crate::source::SourceError::Transient {
+            retry_after_secs: Some(3),
+        }));
+        assert!(!is_refusal(&crate::source::SourceError::Changed));
+        assert!(!is_refusal(&crate::source::SourceError::AuthRequired));
+        assert!(is_transient(&crate::source::SourceError::Transient {
+            retry_after_secs: None,
+        }));
+        assert!(!is_transient(&crate::source::SourceError::Changed));
     }
 
     #[test]
@@ -1278,14 +1414,22 @@ mod tests {
             },
         ];
         for config in invalid {
-            let error = config.validate().unwrap_err();
+            let error = config.validate(None).unwrap_err();
             assert!(matches!(
                 error,
                 crate::source::SourceError::Permanent(ref failure)
                     if failure.code == "core.connections"
             ));
         }
-        assert!(config.validate().is_ok());
+        assert!(config.validate(None).is_ok());
+        let error = config
+            .validate(Some(MAX_CONNECTIONS_PER_FILE + 1))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::source::SourceError::Permanent(ref failure)
+                if failure.code == "core.connections"
+        ));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 use xd_core::{
     control::{Desired, Event, Events, Failure, Plan, Snapshot, State, Stop, Target},
     files::FileHandle,
+    hosts::{HostLimits, HostLimitsMemory},
     lane::{Endpoint, Lane, LaneError, Stream as Connection},
     planner::RacePolicy,
     resume::{Mark, SavedPiece},
@@ -268,8 +269,16 @@ impl FileHandle for MemoryFile {
 struct PoolWork {
     source: Arc<dyn Source>,
     config: PoolConfig,
+    host: Option<HostContext>,
     writer: Mutex<Option<Arc<AsyncMutex<Writer>>>>,
     file: Mutex<Option<MemoryFile>>,
+}
+
+#[derive(Clone)]
+struct HostContext {
+    host: Option<String>,
+    limits: Arc<dyn HostLimits>,
+    user_rule: Option<u16>,
 }
 
 #[async_trait]
@@ -323,6 +332,12 @@ impl Work for PoolWork {
                 pieces,
                 resumable: true,
                 progress: None,
+                host: self.host.as_ref().and_then(|context| context.host.clone()),
+                host_limits: self
+                    .host
+                    .as_ref()
+                    .map(|context| Arc::clone(&context.limits)),
+                user_rule: self.host.as_ref().and_then(|context| context.user_rule),
             },
             &report,
             stop,
@@ -443,12 +458,166 @@ async fn start_range_pool(
     let work = Arc::new(PoolWork {
         source: Arc::new(RangeServer(state.clone())),
         config,
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });
     let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
     supervisor.adopt(snapshot(connections), None).await;
     (state, supervisor)
+}
+
+async fn start_host_range_pool(
+    limits: Arc<dyn HostLimits>,
+    user_rule: Option<u16>,
+) -> (Arc<StateOfServer>, Supervisor) {
+    let state = Arc::new(StateOfServer::default());
+    let work = Arc::new(PoolWork {
+        source: Arc::new(RangeServer(state.clone())),
+        config: PoolConfig {
+            auto_start_connections: 16,
+            max_connections: 32,
+            step_interval: Duration::from_secs(3600),
+            ..test_pool_config()
+        },
+        host: Some(HostContext {
+            host: Some("a.com".into()),
+            limits,
+            user_rule,
+        }),
+        writer: Mutex::default(),
+        file: Mutex::default(),
+    });
+    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
+    supervisor.adopt(snapshot(None), None).await;
+    (state, supervisor)
+}
+
+async fn start_refusing_pool(
+    source: Arc<dyn Source>,
+    limits: Arc<dyn HostLimits>,
+    host: Option<&str>,
+    user_rule: Option<u16>,
+    config: PoolConfig,
+) -> Supervisor {
+    let work = Arc::new(PoolWork {
+        source,
+        config,
+        host: Some(HostContext {
+            host: host.map(str::to_owned),
+            limits,
+            user_rule,
+        }),
+        writer: Mutex::default(),
+        file: Mutex::default(),
+    });
+    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
+    supervisor.adopt(snapshot(None), None).await;
+    supervisor
+}
+
+#[tokio::test]
+async fn a_refusal_limit_caps_the_next_download_at_eight_ac1() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    limits.learn("a.com", 9).await;
+    let (state, supervisor) = start_host_range_pool(limits, None).await;
+    wait_for_active(&state, 8).await;
+    assert_eq!(state.active.load(Ordering::SeqCst), 8);
+    supervisor.close().await;
+}
+
+#[tokio::test]
+async fn a_per_host_user_rule_wins_over_the_learned_limit_ac2() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    limits.learn("a.com", 9).await;
+
+    let (four_state, four_supervisor) = start_host_range_pool(limits.clone(), Some(4)).await;
+    wait_for_active(&four_state, 4).await;
+    assert_eq!(four_state.active.load(Ordering::SeqCst), 4);
+    four_supervisor.close().await;
+
+    let (twelve_state, twelve_supervisor) = start_host_range_pool(limits, Some(12)).await;
+    wait_for_active(&twelve_state, 12).await;
+    assert_eq!(twelve_state.active.load(Ordering::SeqCst), 12);
+    twelve_supervisor.close().await;
+}
+
+#[tokio::test]
+async fn an_automatic_refusal_is_learned_for_its_host() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    let source = Arc::new(RefusedOnceSource::new());
+    let supervisor = start_refusing_pool(
+        source.clone(),
+        limits.clone(),
+        Some("a.com"),
+        None,
+        test_pool_config(),
+    )
+    .await;
+    source.wait_for_calls(8).await;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while limits.get("a.com").await != Some(7) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the automatic refusal should be remembered");
+    assert_eq!(limits.get("a.com").await, Some(7));
+    supervisor.close().await;
+}
+
+#[tokio::test]
+async fn a_transient_busy_response_is_remembered_before_failure() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    let source = Arc::new(RefusedOnceSource::transient_once());
+    let supervisor = start_refusing_pool(
+        source.clone(),
+        limits.clone(),
+        Some("a.com"),
+        None,
+        test_pool_config(),
+    )
+    .await;
+    wait_for_state(&supervisor, State::Failed).await;
+    assert_eq!(limits.get("a.com").await, Some(7));
+    supervisor.close().await;
+}
+
+#[tokio::test]
+async fn a_refusal_without_a_host_does_not_learn_a_limit() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    let source = Arc::new(RefusedOnceSource::new());
+    let supervisor = start_refusing_pool(
+        source.clone(),
+        limits.clone(),
+        None,
+        None,
+        test_pool_config(),
+    )
+    .await;
+    source.wait_for_calls(8).await;
+    while source.accepted.load(Ordering::SeqCst) < 7 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(limits.get("a.com").await, None);
+    supervisor.close().await;
+}
+
+#[tokio::test]
+async fn a_user_rule_refusal_does_not_change_the_learned_limit() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    let source = Arc::new(RefusedOnceSource::new());
+    let supervisor = start_refusing_pool(
+        source,
+        limits.clone(),
+        Some("a.com"),
+        Some(4),
+        test_pool_config(),
+    )
+    .await;
+    wait_for_state(&supervisor, State::Failed).await;
+    assert_eq!(limits.get("a.com").await, None);
+    supervisor.close().await;
 }
 
 async fn wait_for_active(state: &StateOfServer, expected: usize) {
@@ -485,6 +654,7 @@ struct RefusedOnceSource {
     opened: Notify,
     always_refuse: bool,
     failure_code: &'static str,
+    transient_once: bool,
 }
 
 impl RefusedOnceSource {
@@ -495,12 +665,20 @@ impl RefusedOnceSource {
             opened: Notify::new(),
             always_refuse: false,
             failure_code: "source.refused",
+            transient_once: false,
         }
     }
 
     fn always_refuse() -> Self {
         Self {
             always_refuse: true,
+            ..Self::new()
+        }
+    }
+
+    fn transient_once() -> Self {
+        Self {
+            transient_once: true,
             ..Self::new()
         }
     }
@@ -557,7 +735,13 @@ impl RangedSource for RefusedOnceSource {
         let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
         self.opened.notify_one();
         if self.always_refuse || attempt == 0 {
-            return Err(SourceError::Permanent(Failure::new(self.failure_code)));
+            return Err(if self.transient_once {
+                SourceError::Transient {
+                    retry_after_secs: Some(1),
+                }
+            } else {
+                SourceError::Permanent(Failure::new(self.failure_code))
+            });
         }
         self.accepted.fetch_add(1, Ordering::SeqCst);
         Ok(Opened {
@@ -577,6 +761,7 @@ async fn ac1_eight_workers_resize_to_four_at_fifty_percent_without_overlapping_r
     let work = Arc::new(PoolWork {
         source: source.clone(),
         config: test_pool_config(),
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });
@@ -666,6 +851,7 @@ async fn ac1_pool_grows_from_four_to_eight_open_connections() {
     let work = Arc::new(PoolWork {
         source,
         config: test_pool_config(),
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });
@@ -765,6 +951,7 @@ async fn runtime_resize_selects_explicit_count_then_restores_automatic_selection
             step_interval: Duration::from_secs(3600),
             ..test_pool_config()
         },
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });
@@ -797,18 +984,18 @@ async fn runtime_resize_selects_explicit_count_then_restores_automatic_selection
 #[tokio::test]
 async fn a_refused_connection_reduces_automatic_workers_and_pauses_growth() {
     let source = Arc::new(RefusedOnceSource::new());
-    let work = Arc::new(PoolWork {
-        source: source.clone(),
-        config: PoolConfig {
+    let supervisor = start_refusing_pool(
+        source.clone(),
+        Arc::new(HostLimitsMemory::default()),
+        None,
+        None,
+        PoolConfig {
             step_interval: Duration::from_millis(20),
             refusal_pause: Duration::from_millis(600),
             ..test_pool_config()
         },
-        writer: Mutex::default(),
-        file: Mutex::default(),
-    });
-    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
-    supervisor.adopt(snapshot(None), None).await;
+    )
+    .await;
     source.wait_for_calls(8).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(source.accepted.load(Ordering::SeqCst), 7);
@@ -824,18 +1011,18 @@ async fn a_refused_connection_reduces_automatic_workers_and_pauses_growth() {
 #[tokio::test]
 async fn automatic_pool_retries_after_refusals_leave_no_workers() {
     let source = Arc::new(RefusedOnceSource::always_refuse());
-    let work = Arc::new(PoolWork {
-        source: source.clone(),
-        config: PoolConfig {
+    let supervisor = start_refusing_pool(
+        source.clone(),
+        Arc::new(HostLimitsMemory::default()),
+        None,
+        None,
+        PoolConfig {
             step_interval: Duration::from_millis(20),
             refusal_pause: Duration::from_millis(200),
             ..test_pool_config()
         },
-        writer: Mutex::default(),
-        file: Mutex::default(),
-    });
-    let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
-    supervisor.adopt(snapshot(None), None).await;
+    )
+    .await;
     source.wait_for_calls(8).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(source.accepted.load(Ordering::SeqCst), 0);
@@ -853,6 +1040,7 @@ async fn non_refusal_errors_remain_fatal_in_automatic_mode() {
     let work = Arc::new(PoolWork {
         source,
         config: test_pool_config(),
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });
@@ -878,6 +1066,7 @@ async fn explicit_connection_count_keeps_refusal_as_a_download_failure() {
     let work = Arc::new(PoolWork {
         source: source.clone(),
         config: test_pool_config(),
+        host: None,
         writer: Mutex::default(),
         file: Mutex::default(),
     });

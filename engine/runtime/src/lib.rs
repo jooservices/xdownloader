@@ -321,7 +321,9 @@ async fn core(
     let registry = Arc::new(RwLock::new(Registry::default()));
     let disk: Arc<dyn Files> = files.clone();
     let work = Arc::new(
-        transfer::Transfer::new(registry.clone(), disk.clone(), hub.clone()).with_log(log),
+        transfer::Transfer::new(registry.clone(), disk.clone(), hub.clone())
+            .with_log(log)
+            .with_host_limits(Arc::new(store::SqliteHostLimits::new(pool.clone()))),
     );
     let commands = Arc::new(
         commands::Commands::with_clock(store.clone(), work, events.clone(), clock)

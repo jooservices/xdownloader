@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use xd_api_kit::ProgressHub;
 use xd_core::control::{Failure, Snapshot, Stop};
 use xd_core::files::{FileHandle, Files, OnExisting, Place, Removal};
+use xd_core::hosts::{HostLimits, HostLimitsMemory};
 use xd_core::lane::Lane;
 use xd_core::module::{Choice, Registry};
 use xd_core::resume::{Mark, SavedPiece, Validator};
@@ -53,6 +54,7 @@ pub(crate) struct Transfer {
     hub: Arc<ProgressHub>,
     log: Option<Arc<crate::Log>>,
     pool_config: PoolConfig,
+    host_limits: Arc<dyn HostLimits>,
     live: Lock<HashMap<String, Shared>>,
 }
 
@@ -68,8 +70,14 @@ impl Transfer {
             hub,
             log: None,
             pool_config: runtime_pool_config(),
+            host_limits: Arc::new(HostLimitsMemory::default()),
             live: Lock::default(),
         }
+    }
+
+    pub(crate) fn with_host_limits(mut self, limits: Arc<dyn HostLimits>) -> Self {
+        self.host_limits = limits;
+        self
     }
 
     pub(crate) fn with_log(mut self, log: Arc<crate::Log>) -> Self {
@@ -163,6 +171,9 @@ impl Transfer {
                     pieces,
                     resumable,
                     progress: Some(progress),
+                    host: host_key(d.request.site()),
+                    host_limits: Some(Arc::clone(&self.host_limits)),
+                    user_rule: None,
                 },
                 report,
                 stop,
@@ -174,6 +185,25 @@ impl Transfer {
             PoolEnd::Complete => Ended::Done,
             PoolEnd::Stopped => Ended::Stopped,
         })
+    }
+}
+
+fn host_key(site: &str) -> Option<String> {
+    http::Uri::try_from(site)
+        .ok()?
+        .host()
+        .map(str::to_ascii_lowercase)
+}
+
+#[cfg(test)]
+mod host_key_tests {
+    use super::host_key;
+
+    #[test]
+    fn host_keys_keep_the_authority_and_ignore_links_without_a_scheme() {
+        assert_eq!(host_key("https://A.com:8443"), Some("a.com".into()));
+        assert_eq!(host_key("a.com"), None);
+        assert_eq!(host_key("https://"), None);
     }
 }
 
