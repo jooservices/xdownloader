@@ -436,12 +436,19 @@ async fn real_http_source_403_tries_plain_then_full_headers_then_returns_ac1() {
     assert_eq!(event["version"], 1);
     assert_eq!(event["subject"], capture_id);
     assert_eq!(event["data"]["link"], link);
+    assert_eq!(
+        event["data"]["tried"],
+        json!(["full_headers", "browser_like"])
+    );
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let reqs = server.requests();
-    // Two tries of the engine, then one look at the last answer: it was no human check.
-    assert_eq!(reqs.len(), 3, "{reqs:?}");
+    // Three tries of the engine (the third is the browser-like connection), then one look at the
+    // last answer: it was no human check.
+    assert_eq!(reqs.len(), 4, "{reqs:?}");
+    assert_eq!(reqs[2].header("cookie"), Some("sid=1"));
     assert_eq!(reqs[2].header("user-agent"), Some("BrowserUA/123"));
+    assert_eq!(reqs[3].header("user-agent"), Some("BrowserUA/123"));
     assert_eq!(reqs[0].header("cookie"), Some("sid=1"));
     assert_eq!(reqs[0].header("referer"), None);
     assert_ne!(reqs[0].header("user-agent"), Some("BrowserUA/123"));

@@ -207,7 +207,8 @@ async fn ask(
     call_api(&world.api, routes, method, uri, key, body.as_ref()).await
 }
 
-/// Offers a capture and fails its first two downloads with a refusal, so the ladder is used up.
+/// Offers a capture and fails its first three downloads with a refusal (plain, full headers,
+/// browser-like), so the ladder is used up.
 async fn used_up(world: &World, stub: bool, key: &str) -> String {
     let (status, made) = ask(world, stub, Method::POST, "/captures", Some(key)).await;
     assert_eq!(status, 201);
@@ -217,6 +218,9 @@ async fn used_up(world: &World, stub: bool, key: &str) -> String {
     let (_, second) = ask(world, stub, Method::GET, &format!("/captures/{id}"), None).await;
     assert_eq!(second["state"], "waiting");
     world.fake.set("dl_2", State::Failed, 0, refused());
+    let (_, third) = ask(world, stub, Method::GET, &format!("/captures/{id}"), None).await;
+    assert_eq!(third["state"], "waiting");
+    world.fake.set("dl_3", State::Failed, 0, refused());
     id
 }
 
@@ -239,15 +243,15 @@ async fn ac1_a_check_page_holds_the_download_and_the_browser_does_not_get_it_bac
     let (_, shown) = ask(&world, true, Method::GET, &format!("/captures/{id}"), None).await;
     assert_eq!(shown["state"], "receiving");
     assert_eq!(shown["reason"], HUMAN_CHECK);
-    assert_eq!(shown["download_id"], "dl_2");
+    assert_eq!(shown["download_id"], "dl_3");
     let other = world.fake.other.lock().unwrap().clone();
-    assert!(other.contains(&"set dl_2".to_owned()), "{other:?}");
+    assert!(other.contains(&"set dl_3".to_owned()), "{other:?}");
     assert!(
-        other.contains(&format!("hold {HUMAN_CHECK} dl_2")),
+        other.contains(&format!("hold {HUMAN_CHECK} dl_3")),
         "{other:?}"
     );
     assert_eq!(kinds(&world).await, vec![EVENT.to_owned()]);
-    assert_eq!(world.fake.count(), 2, "the held download is not replaced");
+    assert_eq!(world.fake.count(), 3, "the held download is not replaced");
     // Receiving is final: a repeated look changes nothing.
     let (_, again) = ask(&world, true, Method::GET, &format!("/captures/{id}"), None).await;
     assert_eq!(again, shown);

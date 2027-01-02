@@ -1,10 +1,12 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
 use crate::{
-    HttpSource,
+    HttpSource, browser,
     kerberos::{offers_negotiate, settings},
     ntlm::offers_ntlm,
 };
 use bytes::Bytes;
+use futures_util::StreamExt;
+use http_body_util::BodyStream;
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode, Uri,
     body::Incoming,
@@ -18,27 +20,55 @@ use url::Url;
 use xd_core::{
     control::Failure,
     lane::Lane,
-    source::{Purpose, Request, SourceError},
+    source::{ByteStream, Purpose, Request, SourceError},
 };
-use xd_net_kit::{InsecureTls, Proxy, bad_link, insecure_tls_of, next_hop, proxy_of};
+use xd_net_kit::{
+    InsecureTls, Proxy, bad_link, insecure_tls_of, interrupted, is_browser_like, next_hop, proxy_of,
+};
+
+/// What one request got, whichever connection it used: the head, and the body as it arrives.
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: ByteStream,
+}
+
+impl Answer {
+    fn of_hyper(response: Response<Incoming>) -> Self {
+        let (head, body) = response.into_parts();
+        let body = BodyStream::new(body)
+            .filter_map(|frame| async move {
+                match frame {
+                    Ok(frame) => frame.into_data().ok().map(Ok),
+                    Err(_) => Some(Err(interrupted())),
+                }
+            })
+            .boxed();
+        Self {
+            status: head.status,
+            headers: head.headers,
+            body,
+        }
+    }
+}
 
 /// The answer that ended the redirects, and the address it came from.
 pub(crate) struct Fetched {
-    pub(crate) response: Response<Incoming>,
+    pub(crate) answer: Answer,
     pub(crate) url: Url,
 }
 
 /// What is sent to one address.
 pub(crate) struct Plan<'a> {
     pub(crate) url: &'a Url,
-    method: &'a Method,
-    headers: &'a [(String, String)],
-    body: &'a Bytes,
-    range: &'a str,
-    if_range: Option<&'a str>,
-    purpose: Purpose,
-    proxy: Option<&'a Proxy>,
-    insecure_tls: bool,
+    pub(crate) method: &'a Method,
+    pub(crate) headers: &'a [(String, String)],
+    pub(crate) body: &'a Bytes,
+    pub(crate) range: &'a str,
+    pub(crate) if_range: Option<&'a str>,
+    pub(crate) purpose: Purpose,
+    pub(crate) proxy: Option<&'a Proxy>,
+    pub(crate) insecure_tls: bool,
 }
 
 /// Headers the source sets itself, so the ones of the browser never replace them.
@@ -81,11 +111,10 @@ impl HttpSource {
                 proxy: proxy.as_ref(),
                 insecure_tls,
             };
-            let response = self.client.send(lane, build_request(&plan)).await?;
-            let response = self.signed_in(req, &plan, response, lane).await?;
-            let status = response.status();
-            let Some(location) = redirect_location(&response) else {
-                return Ok(Fetched { response, url });
+            let answer = self.exchange(req, &plan, lane).await?;
+            let status = answer.status;
+            let Some(location) = redirect_location(status, &answer.headers) else {
+                return Ok(Fetched { answer, url });
             };
             let (next, kept) =
                 next_hop(&url, &location, &headers, hop).map_err(SourceError::Permanent)?;
@@ -102,6 +131,22 @@ impl HttpSource {
 }
 
 impl HttpSource {
+    /// Sends one plan over the connection that the request asks for: the normal one, or the one
+    /// that sends the handshake of a browser. This is the one place that chooses.
+    async fn exchange(
+        &self,
+        req: &Request,
+        plan: &Plan<'_>,
+        lane: &dyn Lane,
+    ) -> Result<Answer, SourceError> {
+        if is_browser_like(req) {
+            return browser::send(&self.certificates, lane, plan).await;
+        }
+        let response = self.client.send(lane, build_request(plan)).await?;
+        let response = self.signed_in(req, plan, response, lane).await?;
+        Ok(Answer::of_hyper(response))
+    }
+
     /// `401` with `Negotiate` or `NTLM` for a request with a credential, at the origin of the link,
     /// is answered with a sign-in: Kerberos when the server offers `Negotiate` and the request has
     /// its settings, else NTLM of a new connection. This is the one place that decides; every other
@@ -170,6 +215,18 @@ fn address(url: &Url) -> String {
 }
 
 fn request_headers(plan: &Plan<'_>) -> HeaderMap {
+    let mut headers = own_headers(plan);
+    let agent = concat!("xdownloader/", env!("CARGO_PKG_VERSION"));
+    headers
+        .entry(USER_AGENT)
+        .or_insert(HeaderValue::from_static(agent));
+    headers
+}
+
+/// The headers of the request, without the ones the source sets itself, and with those: the
+/// encoding `identity` so a range is always bytes of the file, `Range` and `If-Range`. No
+/// `User-Agent` is added.
+pub(crate) fn own_headers(plan: &Plan<'_>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in plan.headers {
         if OWN_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
@@ -181,10 +238,6 @@ fn request_headers(plan: &Plan<'_>) -> HeaderMap {
             headers.append(name, value);
         }
     }
-    let agent = concat!("xdownloader/", env!("CARGO_PKG_VERSION"));
-    headers
-        .entry(USER_AGENT)
-        .or_insert(HeaderValue::from_static(agent));
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
     headers.extend(header_of(RANGE, Some(plan.range)));
     headers.extend(header_of(IF_RANGE, plan.if_range));
@@ -197,9 +250,9 @@ fn header_of(name: HeaderName, value: Option<&str>) -> Option<(HeaderName, Heade
     Some((name, value))
 }
 
-fn redirect_location(response: &Response<Incoming>) -> Option<String> {
-    let redirect = matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
-    let location = response.headers().get(LOCATION)?;
+fn redirect_location(status: StatusCode, headers: &HeaderMap) -> Option<String> {
+    let redirect = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+    let location = headers.get(LOCATION)?;
     redirect.then(|| String::from_utf8_lossy(location.as_bytes()).into_owned())
 }
 

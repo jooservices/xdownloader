@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use xd_core::control::{Desired, Event, New, Plan, Target};
 use xd_core::source::Request;
+use xd_net_kit::BROWSER_LIKE_OPTION;
 use xd_store_kit::{Migration, Pool, StoreError, append};
 
 use crate::domain::capture::{Capture, State};
@@ -83,7 +84,9 @@ impl RetryData {
         }
     }
 
-    pub(crate) fn into_full_new(self) -> Result<New, StoreError> {
+    /// The new download of the way `way`. The way `BrowserLike` asks for the connection of a
+    /// browser on top of the full headers; every other option, the proxy too, stays.
+    pub(crate) fn into_full_new(self, way: Try) -> Result<New, StoreError> {
         let body = self
             .body
             .map(|text| {
@@ -93,6 +96,10 @@ impl RetryData {
                     .map_err(|error| StoreError::Damaged(error.to_string()))
             })
             .transpose()?;
+        let mut options = self.options;
+        if way == Try::BrowserLike {
+            options.insert(BROWSER_LIKE_OPTION.to_owned(), serde_json::json!(true));
+        }
         let request = full_request(
             Request {
                 link: self.link,
@@ -100,7 +107,7 @@ impl RetryData {
                 page: self.page,
                 headers: Vec::new(),
                 body,
-                options: self.options,
+                options,
                 ..Request::default()
             },
             &self.headers,
@@ -625,5 +632,42 @@ mod tests {
     fn encode_json_propagates_serialization_error() {
         let error = encode_json(&BadSerialize).unwrap_err();
         assert_eq!(error.code(), "store.failed");
+    }
+
+    fn retry_data() -> RetryData {
+        let mut options = BTreeMap::new();
+        options.insert(
+            "proxy".to_owned(),
+            serde_json::json!({"type": "http", "host": "p.test", "port": 8080}),
+        );
+        RetryData {
+            link: "https://a.test/f".to_owned(),
+            method: "GET".to_owned(),
+            page: Some("https://a.test/".to_owned()),
+            headers: vec![("X-Test".to_owned(), "1".to_owned())],
+            body: None,
+            options,
+            target: Target::default(),
+            owner: "u".to_owned(),
+            by: "b".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_browser_like_way_keeps_the_proxy_and_adds_the_option_ac2() {
+        let new = retry_data().into_full_new(Try::BrowserLike).unwrap();
+        assert_eq!(
+            new.request.options.get(BROWSER_LIKE_OPTION),
+            Some(&serde_json::json!(true))
+        );
+        assert!(new.request.options.contains_key("proxy"));
+        assert!(new.request.headers.iter().any(|(name, _)| name == "X-Test"));
+    }
+
+    #[test]
+    fn the_full_headers_way_has_no_browser_like_option_ac2() {
+        let new = retry_data().into_full_new(Try::FullHeaders).unwrap();
+        assert!(!new.request.options.contains_key(BROWSER_LIKE_OPTION));
+        assert!(new.request.options.contains_key("proxy"));
     }
 }

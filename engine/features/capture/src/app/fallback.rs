@@ -15,8 +15,9 @@ use crate::domain::challenge::{HUMAN_CHECK, held_event, look_wanted};
 use crate::domain::fallback::{REFUSED, Try, after, return_event};
 use crate::store::{self, RetryData};
 
-/// XDWL-156 (connect like a browser) is not implemented yet; flipping this enables `BrowserLike`.
-pub const CAN_BE_LIKE_A_BROWSER: bool = false;
+/// The source `http` has a connection that sends the handshake of a browser, so the way
+/// `BrowserLike` is tried after the full headers. It is a best effort and not a promise.
+pub const CAN_BE_LIKE_A_BROWSER: bool = true;
 
 fn refused(capture: Capture, failure: &Failure) -> Capture {
     Capture {
@@ -135,7 +136,7 @@ async fn finish_browser(
     tried: &[Try],
     link: &str,
 ) -> Result<Capture, StoreError> {
-    let event = return_event(&capture.id, link);
+    let event = return_event(&capture.id, link, tried);
     if store::finish_return(pool, &capture.id, download_id, REFUSED, tried, &event).await? {
         let _ = events.0.send(event);
         return Ok(Capture {
@@ -166,7 +167,7 @@ async fn retry_download(
     let _ = downloads
         .remove(&old_download_id, Some(Removal::Delete), None)
         .await;
-    let next = retry.into_full_new()?;
+    let next = retry.into_full_new(way)?;
     prev_tried.push(way);
     match downloads.add(next).await {
         Ok(new_id) => {

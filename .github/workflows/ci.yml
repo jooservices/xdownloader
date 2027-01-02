@@ -11,6 +11,9 @@ concurrency:
 # Owner rule 2026-12-25: nothing here has a time limit (no limit on a job or a step).
 # Rust caches are saved only by runs on main: a pull request cache can be read by no other branch and would evict the main caches.
 # macOS runs after a merge in its own file (macos.yml) and is not part of gate.
+# The engine builds BoringSSL (wreq, the browser-like connection) and needs cmake, a C/C++ compiler and
+# libclang. The images have them: Ubuntu 24.04 has cmake 3.31.6, gcc 13 and clang 18 with libclang1-18;
+# Windows 2025 has cmake 3.31.6, Visual Studio 2022 and LLVM 20.1.8. Only NASM is missing on Windows.
 jobs:
   # Stage 1: fast checks as one matrix with fail-fast: one failure cancels the others and stage 2 never starts.
   # Each entry is a group of the gates in tools/gates (the same files run on a developer machine):
@@ -102,6 +105,14 @@ jobs:
         with:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install NASM 2.16.03, which BoringSSL needs on Windows, checked against its SHA-256
+        shell: bash
+        run: |
+          name=nasm-2.16.03-win64
+          curl -sSfLO "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/$name.zip"
+          echo "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6  $name.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP/nasm" "$name.zip"
+          cygpath -w "$RUNNER_TEMP/nasm/nasm-2.16.03" >> "$GITHUB_PATH"
       - name: Install cargo-nextest 0.9.154
         shell: bash
         run: |
@@ -192,6 +203,14 @@ jobs:
         run: npx playwright install chromium
       - name: Test the web packages
         run: npm test
+      - name: Install NASM 2.16.03, which BoringSSL needs on Windows, checked against its SHA-256
+        shell: bash
+        run: |
+          name=nasm-2.16.03-win64
+          curl -sSfLO "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/$name.zip"
+          echo "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6  $name.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP/nasm" "$name.zip"
+          cygpath -w "$RUNNER_TEMP/nasm/nasm-2.16.03" >> "$GITHUB_PATH"
       - name: Install the Rust toolchain of rust-toolchain.toml (the engine browser test builds the engine)
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install

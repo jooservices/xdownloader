@@ -49,8 +49,12 @@ impl Lane for DirectLane {
         Ok(Box::new(stream))
     }
 
+    /// No card is chosen: the system decides, so a source with own sockets may use this lane.
     fn binding(&self) -> Option<Binding> {
-        None
+        Some(Binding {
+            device: None,
+            address: None,
+        })
     }
 }
 

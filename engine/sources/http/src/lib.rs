@@ -1,5 +1,7 @@
 //! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane,
-//! with HTTP/2 when the server offers it.
+//! with HTTP/2 when the server offers it. A request with `options["browser_like"] = true` goes
+//! through a connection that sends the TLS handshake of Chrome instead; see `browser`.
+mod browser;
 mod fetch;
 mod header;
 mod kerberos;
@@ -10,6 +12,7 @@ mod probe;
 mod sniff;
 mod validator;
 
+use browser::Certificates;
 pub use name::file_name;
 use ntlm::Refused;
 pub use open::{ContentRange, content_range};
@@ -29,6 +32,7 @@ use xd_core::{
 /// Loads ordinary web links over one connection per request: HTTP/2 when the server offers it.
 pub struct HttpSource {
     client: Client,
+    certificates: Certificates,
     secrets: Option<Arc<dyn Secrets>>,
     refused: Refused,
 }
@@ -36,7 +40,7 @@ pub struct HttpSource {
 impl HttpSource {
     /// Trusts the certificates of the system.
     pub fn new() -> Self {
-        Self::with_client(Client::system())
+        Self::with_client(Client::system(), Certificates::system())
     }
 
     /// Trusts only this certificate (DER), for example the one of a test server.
@@ -44,12 +48,16 @@ impl HttpSource {
     /// # Errors
     /// When the bytes are not a certificate.
     pub fn trusting(certificate: &[u8]) -> Result<Self, rustls::Error> {
-        Ok(Self::with_client(Client::trusting(certificate)?))
+        Ok(Self::with_client(
+            Client::trusting(certificate)?,
+            Certificates::only(certificate),
+        ))
     }
 
-    fn with_client(client: Client) -> Self {
+    fn with_client(client: Client, certificates: Certificates) -> Self {
         Self {
             client,
+            certificates,
             secrets: None,
             refused: Refused::new(),
         }

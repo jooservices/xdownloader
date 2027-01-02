@@ -8,6 +8,8 @@ permissions:
 concurrency:
   group: macos-${{ github.ref }}
   cancel-in-progress: true
+# The engine builds BoringSSL (wreq) and needs cmake, a C/C++ compiler and libclang: the image of macos-15
+# has cmake 4.5.1 and the compilers and libclang of Xcode, so no install step is needed.
 jobs:
   test:
     name: test (macos-15)

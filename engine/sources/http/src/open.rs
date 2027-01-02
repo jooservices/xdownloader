@@ -1,21 +1,19 @@
 //! Sends one range and reports what really came.
 use crate::{
     HttpSource,
-    fetch::{bad_response, check_status},
+    fetch::{Answer, bad_response, check_status},
     probe::content_length,
     validator::{if_range, validator},
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use http_body_util::BodyStream;
-use hyper::{HeaderMap, body::Incoming, header::CONTENT_RANGE};
+use hyper::{HeaderMap, header::CONTENT_RANGE};
 use std::ops::Range;
 use xd_core::{
     lane::Lane,
     resume::Validator,
-    source::{ByteStream, Item, Opened, RangedSource, Request, SourceError},
+    source::{Item, Opened, RangedSource, Request, SourceError},
 };
-use xd_net_kit::interrupted;
 
 /// A part of a file as the server tells it in `Content-Range`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,14 +62,17 @@ impl RangedSource for HttpSource {
         let fetched = self
             .fetch(req, &wanted, version.and_then(if_range), lane)
             .await?;
-        let status = fetched.response.status();
-        check_status(status, fetched.response.headers())?;
-        let headers = fetched.response.headers().clone();
+        let Answer {
+            status,
+            headers,
+            body,
+        } = fetched.answer;
+        check_status(status, &headers)?;
         let (start, size) = position(status.as_u16(), &headers)?;
         let version = validator(&headers);
         same_version(item.validator.as_ref(), version.as_ref())?;
         Ok(Opened {
-            stream: byte_stream(fetched.response.into_body()),
+            stream: body,
             start,
             size,
             validator: version,
@@ -106,15 +107,4 @@ fn same_version(old: Option<&Validator>, new: Option<&Validator>) -> Result<(), 
         (Some(old), Some(new)) if old.value != new.value => Err(SourceError::Changed),
         _ => Ok(()),
     }
-}
-
-fn byte_stream(body: Incoming) -> ByteStream {
-    BodyStream::new(body)
-        .filter_map(|frame| async move {
-            match frame {
-                Ok(frame) => frame.into_data().ok().map(Ok),
-                Err(_) => Some(Err(interrupted())),
-            }
-        })
-        .boxed()
 }

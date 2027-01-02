@@ -1,10 +1,17 @@
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use std::{net::IpAddr, ops::Range};
-use tokio::net::TcpStream;
+use std::{
+    net::IpAddr,
+    ops::Range,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+};
 use xd_core::{
     control::Failure,
-    lane::{Endpoint, Lane, LaneError, Stream},
+    lane::{Binding, Endpoint, Lane, LaneError, Stream},
     source::{Item, Opened, Probe, Request, Source, SourceError, Transfer},
 };
 use xd_source_http::HttpSource;
@@ -96,10 +103,21 @@ pub async fn open_with(
     item: &Item,
     range: Range<u64>,
 ) -> Result<Opened, SourceError> {
+    open_with_lane(source, req, item, range, &TcpLane).await
+}
+
+/// Like [`open_with`], over the lane given.
+pub async fn open_with_lane(
+    source: &HttpSource,
+    req: &Request,
+    item: &Item,
+    range: Range<u64>,
+    lane: &dyn Lane,
+) -> Result<Opened, SourceError> {
     let Transfer::Ranged(ranged) = source.transfer() else {
         panic!("the http source is ranged");
     };
-    ranged.open(req, item, range, &TcpLane).await
+    ranged.open(req, item, range, lane).await
 }
 
 /// Every byte of an answer.
@@ -118,4 +136,108 @@ pub fn sent(seen: &SeenRequest, name: &str) -> Option<String> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.clone())
+}
+
+/// A plain HTTP proxy that forwards `http://` requests; it logs the first line of each.
+async fn forward_one(stream: TcpStream, log: Arc<Mutex<Vec<String>>>) {
+    let mut reader = BufReader::new(stream);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let first = req_line.trim().to_owned();
+    log.lock().unwrap().push(first.clone());
+    let mut header_block = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        header_block.push_str(&line);
+    }
+    let parts: Vec<&str> = first.split_whitespace().collect();
+    if parts.len() != 3 {
+        return;
+    }
+    let Some(rest) = parts[1].strip_prefix("http://") else {
+        return;
+    };
+    let (auth, path) = rest.find('/').map_or((rest, "/"), |idx| rest.split_at(idx));
+    let Ok(mut upstream) = TcpStream::connect(auth).await else {
+        return;
+    };
+    let head = format!("{} {path} {}\r\n{header_block}\r\n", parts[0], parts[2]);
+    if upstream.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut client = reader.into_inner();
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+pub async fn start_proxy() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log_loop = Arc::clone(&log);
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            tokio::spawn(forward_one(conn, Arc::clone(&log_loop)));
+        }
+    });
+    (port, log)
+}
+
+/// A lane for a source with its own sockets (`wreq`): it looks names up and has a binding, and it
+/// fails the test when anything calls `connect`.
+pub struct BoundLane {
+    pub binding: Option<(Option<String>, Option<IpAddr>)>,
+    pub names: Option<Vec<IpAddr>>,
+}
+
+impl BoundLane {
+    /// No card chosen, and every name is `127.0.0.1`.
+    pub fn loopback() -> Self {
+        Self {
+            binding: Some((None, None)),
+            names: Some(vec![IpAddr::from([127, 0, 0, 1])]),
+        }
+    }
+
+    pub fn bound_to(address: IpAddr) -> Self {
+        Self {
+            binding: Some((None, Some(address))),
+            ..Self::loopback()
+        }
+    }
+}
+
+#[async_trait]
+impl Lane for BoundLane {
+    fn id(&self) -> &str {
+        "bound"
+    }
+
+    async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
+        Ok(self.names.clone())
+    }
+
+    async fn connect(&self, _to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+        panic!("a browser-like connection never calls Lane::connect");
+    }
+
+    fn binding(&self) -> Option<Binding> {
+        self.binding
+            .clone()
+            .map(|(device, address)| Binding { device, address })
+    }
+}
+
+/// The same request with the switch of the browser-like connection turned on.
+pub fn like_a_browser(link: &str) -> Request {
+    let mut req = request(link);
+    req.options.insert(
+        xd_net_kit::BROWSER_LIKE_OPTION.to_owned(),
+        serde_json::json!(true),
+    );
+    req
 }

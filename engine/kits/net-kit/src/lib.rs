@@ -16,17 +16,29 @@ use tokio::time::{Sleep, sleep};
 use xd_core::{
     control::Failure,
     lane::{Endpoint, Lane, LaneError, Stream},
-    source::Purpose,
+    source::{Purpose, Request},
 };
 
 pub use address::is_private;
-pub use http::{Client, bad_link, interrupted};
+pub use http::{Client, bad_link, connect_error, interrupted, system_certificates};
 pub use kdc::exchange;
 pub use listing::{ListedEntry, Listing, PAGE, page, parse_list, parse_mlsd};
 pub use proxy::{PROXY_OPTION, Proxy, ProxyKind, is_bypassed, proxy_of};
 pub use redirect::next_hop;
 pub use session::Session;
 pub use tls::{InsecureTls, TLS_OPTION, TlsOptions, insecure_tls_of, insecure_tls_value};
+
+/// Key in `Request::options` that asks for the connection of a browser.
+pub const BROWSER_LIKE_OPTION: &str = "browser_like";
+
+/// `true` only when `options["browser_like"]` is the JSON value `true`; anything else, or no key,
+/// is the normal connection.
+#[must_use]
+pub fn is_browser_like(req: &Request) -> bool {
+    req.options
+        .get(BROWSER_LIKE_OPTION)
+        .is_some_and(|value| value.as_bool() == Some(true))
+}
 
 const STAGGER: Duration = Duration::from_millis(250);
 
@@ -36,11 +48,28 @@ pub async fn connect(
     to: &Endpoint,
     purpose: Purpose,
 ) -> Result<Box<dyn Stream>, Failure> {
-    let addresses = resolved_addresses(lane, to, purpose).await?;
+    let addresses = resolve(lane, to, purpose).await?;
     race_addresses(lane, to, &addresses).await
 }
 
-async fn resolved_addresses(
+/// A host that names the home network is refused for a page, without any lookup.
+///
+/// # Errors
+/// `network.private_address`.
+pub fn refuse_private_host(host: &str, purpose: Purpose) -> Result<(), Failure> {
+    if purpose == Purpose::Page && http::is_private_host(host) {
+        return Err(private_address());
+    }
+    Ok(())
+}
+
+/// Looks the name of `to` up through the lane. A page never gets a private address, also not by
+/// a name. An empty answer means that the lane looks names up itself when it connects.
+///
+/// # Errors
+/// `network.private_address` for a page, `network.unreachable` when nothing is left, or the
+/// failure of the lane.
+pub async fn resolve(
     lane: &dyn Lane,
     to: &Endpoint,
     purpose: Purpose,
