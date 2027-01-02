@@ -9,7 +9,7 @@ use crate::{
     lane::Lane,
     planner::{self, Next, Piece, RacePolicy, WorkerId},
     resume::SavedPiece,
-    source::{Item, Request, Source, SourceError, Transfer},
+    source::{Item, Request, Source, SourceError, Transfer, TransientReason},
     supervisor::Report,
     transition::Signal,
     tuner::{self, Sample},
@@ -543,7 +543,7 @@ impl PoolState {
             self.factory.drain_to(self.desired, &mut self.workers);
             return;
         }
-        if self.automatic && is_transient(&error) {
+        if self.automatic && is_server_busy(&error) {
             self.remember_limit(self.desired).await;
         }
         self.fail(error);
@@ -815,8 +815,14 @@ fn is_refusal(error: &SourceError) -> bool {
     matches!(error, SourceError::Permanent(failure) if failure.code == "source.refused")
 }
 
-fn is_transient(error: &SourceError) -> bool {
-    matches!(error, SourceError::Transient { .. })
+fn is_server_busy(error: &SourceError) -> bool {
+    matches!(
+        error,
+        SourceError::Transient {
+            reason: TransientReason::ServerBusy,
+            ..
+        }
+    )
 }
 
 fn missing_pieces(saved: &[SavedPiece]) -> Vec<Piece> {
@@ -907,6 +913,7 @@ impl WorkerFactory {
                 }
             }
             let result = run.await.unwrap_or(Err(SourceError::Transient {
+                reason: TransientReason::Interrupted,
                 retry_after_secs: None,
             }));
             let _ = events.send(WorkerEvent::Ended { id, result }).await;
@@ -1167,7 +1174,7 @@ fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
 mod tests {
     use super::{
         AutoTuner, PoolConfig, WorkerSlot, active_count, capped_request, desired_count,
-        drain_workers_to, initial_prefix, is_refusal, is_transient, minimum_take, missing_pieces,
+        drain_workers_to, initial_prefix, is_refusal, is_server_busy, minimum_take, missing_pieces,
         mpsc, prefix_take, remember_slowdown, seed_range_size, should_continue, wait_for_tuning,
         watch,
     };
@@ -1344,14 +1351,20 @@ mod tests {
         assert!(is_refusal(&super::permanent("source.refused")));
         assert!(!is_refusal(&super::permanent("source.busy")));
         assert!(!is_refusal(&crate::source::SourceError::Transient {
+            reason: crate::source::TransientReason::Interrupted,
             retry_after_secs: Some(3),
         }));
         assert!(!is_refusal(&crate::source::SourceError::Changed));
         assert!(!is_refusal(&crate::source::SourceError::AuthRequired));
-        assert!(is_transient(&crate::source::SourceError::Transient {
+        assert!(is_server_busy(&crate::source::SourceError::Transient {
+            reason: crate::source::TransientReason::ServerBusy,
             retry_after_secs: None,
         }));
-        assert!(!is_transient(&crate::source::SourceError::Changed));
+        assert!(!is_server_busy(&crate::source::SourceError::Transient {
+            reason: crate::source::TransientReason::Interrupted,
+            retry_after_secs: None,
+        }));
+        assert!(!is_server_busy(&crate::source::SourceError::Changed));
     }
 
     #[test]

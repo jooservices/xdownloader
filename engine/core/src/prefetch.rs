@@ -1380,6 +1380,7 @@ mod tests {
             (|| SourceError::Changed, false, "source.changed"),
             (
                 || SourceError::Transient {
+                    reason: crate::source::TransientReason::Interrupted,
                     retry_after_secs: None,
                 },
                 false,

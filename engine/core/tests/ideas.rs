@@ -158,6 +158,7 @@ impl ManagedSource for Zeta {
             .unwrap()
             .clone()
             .ok_or(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None,
             })?;
         cx.budget.take(file.len() as u32).await;

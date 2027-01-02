@@ -185,7 +185,8 @@ async fn a_request_that_may_change_something_is_not_sent_again_after_goaway() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
     assert_eq!(front.goaways(), 1);

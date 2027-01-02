@@ -4,7 +4,9 @@ use crate::{
     control::{Failure, Stop},
     lane::Lane,
     planner::WorkerId,
-    source::{ByteStream, Item, RangedSource, Request, Source, SourceError, Transfer},
+    source::{
+        ByteStream, Item, RangedSource, Request, Source, SourceError, Transfer, TransientReason,
+    },
     writer::Chunk,
 };
 use bytes::Bytes;
@@ -229,6 +231,7 @@ async fn read_range(
                 Ok(false)
             } else {
                 Err(SourceError::Transient {
+                    reason: TransientReason::Interrupted,
                     retry_after_secs: None,
                 })
             };
@@ -261,6 +264,7 @@ async fn send_chunks(
             .is_err()
         {
             return Err(SourceError::Transient {
+                reason: TransientReason::Interrupted,
                 retry_after_secs: None,
             });
         }

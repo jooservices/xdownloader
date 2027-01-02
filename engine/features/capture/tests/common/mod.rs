@@ -132,6 +132,7 @@ impl Source for WireSource {
             }),
             404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
             _ => Err(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None,
             }),
         }

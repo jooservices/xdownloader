@@ -310,6 +310,7 @@ impl Stream for PacedStream {
         {
             self.fail_after = None;
             return Poll::Ready(Some(Err(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None,
             })));
         }

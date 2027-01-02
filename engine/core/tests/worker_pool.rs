@@ -567,7 +567,24 @@ async fn an_automatic_refusal_is_learned_for_its_host() {
 }
 
 #[tokio::test]
-async fn a_transient_busy_response_is_remembered_before_failure() {
+async fn a_cut_connection_does_not_store_a_host_limit_ac1() {
+    let limits = Arc::new(HostLimitsMemory::default());
+    let supervisor = start_refusing_pool(
+        Arc::new(CutConnectionSource),
+        limits.clone(),
+        Some("a.com"),
+        None,
+        test_pool_config(),
+    )
+    .await;
+
+    wait_for_state(&supervisor, State::Failed).await;
+    assert_eq!(limits.get("a.com").await, None);
+    supervisor.close().await;
+}
+
+#[tokio::test]
+async fn a_503_busy_response_remembers_the_current_host_limit_ac2() {
     let limits = Arc::new(HostLimitsMemory::default());
     let source = Arc::new(RefusedOnceSource::transient_once());
     let supervisor = start_refusing_pool(
@@ -645,6 +662,55 @@ impl Stream for PendingStream {
 
     fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Poll::Pending
+    }
+}
+
+struct EndedStream;
+
+impl Stream for EndedStream {
+    type Item = Result<Bytes, SourceError>;
+
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(None)
+    }
+}
+
+struct CutConnectionSource;
+
+#[async_trait]
+impl Source for CutConnectionSource {
+    fn id(&self) -> &str {
+        "cut-connection-test"
+    }
+
+    fn fit(&self, _: &Request) -> Fit {
+        Fit::Exact
+    }
+
+    async fn probe(&self, _: &Request, _: &dyn Lane) -> Result<Probe, SourceError> {
+        Ok(pool_probe())
+    }
+
+    fn transfer(&self) -> Transfer<'_> {
+        Transfer::Ranged(self)
+    }
+}
+
+#[async_trait]
+impl RangedSource for CutConnectionSource {
+    async fn open(
+        &self,
+        _: &Request,
+        _: &Item,
+        range: Range<u64>,
+        _: &dyn Lane,
+    ) -> Result<Opened, SourceError> {
+        Ok(Opened {
+            stream: Box::pin(EndedStream),
+            start: range.start,
+            size: Some(SIZE),
+            validator: None,
+        })
     }
 }
 
@@ -737,6 +803,7 @@ impl RangedSource for RefusedOnceSource {
         if self.always_refuse || attempt == 0 {
             return Err(if self.transient_once {
                 SourceError::Transient {
+                    reason: xd_core::source::TransientReason::ServerBusy,
                     retry_after_secs: Some(1),
                 }
             } else {

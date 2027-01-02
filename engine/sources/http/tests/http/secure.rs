@@ -83,7 +83,8 @@ async fn a_server_that_hangs_up_during_the_handshake_is_transient() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
 }

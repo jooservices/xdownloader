@@ -12,7 +12,7 @@ use url::Url;
 use xd_core::{
     control::Failure,
     lane::Lane,
-    source::{Request, SourceError},
+    source::{Request, SourceError, TransientReason},
 };
 use xd_net_kit::{Client, ListedEntry};
 
@@ -101,6 +101,7 @@ fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), SourceErr
         403 => Err(SourceError::Permanent(Failure::new("remote.denied"))),
         404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
         429 | 503 => Err(SourceError::Transient {
+            reason: TransientReason::ServerBusy,
             retry_after_secs: headers
                 .get(RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
@@ -109,5 +110,28 @@ fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), SourceErr
         other => Err(SourceError::Permanent(
             Failure::new("source.refused").with("status", other),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_status;
+    use hyper::{HeaderMap, StatusCode};
+    use xd_core::source::{SourceError, TransientReason};
+
+    #[test]
+    fn busy_statuses_are_marked_server_busy() {
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(matches!(
+                check_status(status, &HeaderMap::new()),
+                Err(SourceError::Transient {
+                    reason: TransientReason::ServerBusy,
+                    ..
+                })
+            ));
+        }
     }
 }

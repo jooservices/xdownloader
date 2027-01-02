@@ -147,7 +147,8 @@ fn is_transient(error: &SourceError) -> bool {
     matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     )
 }

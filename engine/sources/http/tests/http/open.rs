@@ -119,7 +119,8 @@ async fn open_maps_the_status_of_the_server() {
     assert!(matches!(
         busy,
         SourceError::Transient {
-            retry_after_secs: Some(3)
+            reason: xd_core::source::TransientReason::ServerBusy,
+            retry_after_secs: Some(3),
         }
     ));
 }
@@ -150,7 +151,8 @@ async fn open_of_a_cut_connection_gives_data_and_then_a_transient_error() {
                 broke = matches!(
                     error,
                     SourceError::Transient {
-                        retry_after_secs: None
+                        reason: xd_core::source::TransientReason::Interrupted,
+                        retry_after_secs: None,
                     }
                 );
                 break;

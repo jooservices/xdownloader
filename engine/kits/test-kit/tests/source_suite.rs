@@ -106,6 +106,7 @@ impl Sample {
 
 fn transient() -> SourceError {
     SourceError::Transient {
+        reason: xd_core::source::TransientReason::Interrupted,
         retry_after_secs: None,
     }
 }

@@ -396,6 +396,7 @@ async fn the_other_failures_of_a_listing_have_their_codes() {
         (|| SourceError::AuthRequired, 401, "source.sign_in"),
         (
             || SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None,
             },
             502,

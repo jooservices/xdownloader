@@ -402,6 +402,7 @@ fn zip_index_failures_have_a_code_ac2() {
         "source.sign_in"
     );
     let transient = SourceError::Transient {
+        reason: xd_core::source::TransientReason::Interrupted,
         retry_after_secs: None,
     };
     assert_eq!(code(ZipError::Source(transient)), "source.unreachable");

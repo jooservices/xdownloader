@@ -48,6 +48,7 @@ impl Remote {
         while (got.len() as u64) < want {
             let Some(chunk) = stream.next().await else {
                 return Err(SourceError::Transient {
+                    reason: xd_core::source::TransientReason::Interrupted,
                     retry_after_secs: None,
                 });
             };

@@ -173,7 +173,10 @@ async fn a_busy_server_is_transient_with_the_wait_it_asked_for() {
             .unwrap();
         assert!(matches!(
             error,
-            SourceError::Transient { retry_after_secs } if retry_after_secs == wait
+            SourceError::Transient {
+                reason: xd_core::source::TransientReason::ServerBusy,
+                retry_after_secs,
+            } if retry_after_secs == wait
         ));
     }
 }
