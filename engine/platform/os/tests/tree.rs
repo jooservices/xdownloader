@@ -3,7 +3,7 @@
 //! The test program is this very test file: with `XD_TREE_ROLE` set, the tests `helper_parent`
 //! and `helper_child` do not end at once but start the tree or wait. Without it they pass.
 use std::env;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use xd_platform_os::fake::FakeProcesses;
@@ -23,6 +23,16 @@ fn helper_parent() {
     sleep(Duration::from_secs(120));
 }
 
+#[cfg(unix)]
+#[test]
+fn helper_exiting_leader() {
+    if env::var(ROLE).as_deref() != Ok("exiting_leader") {
+        return;
+    }
+    let marker = env::var("XD_TREE_MARKER").unwrap();
+    let _children: Vec<Child> = vec![spawn_in_group("child", &marker, "helper_child", false)];
+}
+
 #[test]
 fn helper_child() {
     if env::var(ROLE).as_deref() == Ok("child") {
@@ -31,13 +41,23 @@ fn helper_child() {
 }
 
 fn spawn(role: &str, marker: &str, test: &str) -> Child {
+    spawn_in_group(role, marker, test, true)
+}
+
+fn spawn_in_group(role: &str, marker: &str, test: &str, own_group: bool) -> Child {
     let mut command = Command::new(env::current_exe().unwrap());
     command
         .args(["--exact", test, "--nocapture", "--test-threads=1", marker])
         .env(ROLE, role)
         .env("XD_TREE_MARKER", marker);
+    if !own_group {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    }
     #[cfg(unix)]
-    {
+    if own_group {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
@@ -97,6 +117,27 @@ fn kill_tree_ends_the_program_and_both_children_and_memory_sums_them() {
         kill_tree(parent.id()).is_ok(),
         "a process that is gone is no error"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn kill_tree_ends_group_children_after_the_leader_was_reaped() {
+    let marker = marker("reaped-leader");
+    let mut leader = spawn("exiting_leader", &marker, "helper_exiting_leader");
+    let leader_pid = leader.id();
+    assert!(leader.wait().unwrap().success());
+    wait_for("child survives the reaped leader", || {
+        marked(&marker)
+            .iter()
+            .any(|process| process.pid != leader_pid)
+    });
+    assert_eq!(tree_memory_mib(leader_pid), None);
+
+    kill_tree(leader_pid).unwrap();
+    wait_for("no process left after kill_tree on reaped leader", || {
+        marked(&marker).is_empty()
+    });
+    assert!(kill_tree(u32::MAX).is_ok());
 }
 
 #[test]

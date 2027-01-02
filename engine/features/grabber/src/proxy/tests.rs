@@ -299,6 +299,7 @@ fn every_failure_of_net_kit_becomes_a_code() {
     assert_eq!(failure_of(permanent).code, "network.private_address");
     for error in [
         SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
             retry_after_secs: None,
         },
         SourceError::Changed,

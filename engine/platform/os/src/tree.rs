@@ -30,12 +30,10 @@ fn real(system: &sysinfo::System) -> impl Iterator<Item = (&Pid, &sysinfo::Proce
         .filter(|(_, process)| process.thread_kind().is_none())
 }
 
-/// The process and all its descendants; empty when the process is gone.
-fn members(system: &sysinfo::System, root: u32) -> Vec<Pid> {
+/// Every living process in `system` whose ancestor chain contains `root`, including `root` when it
+/// still lives.
+fn descendants(system: &sysinfo::System, root: u32) -> Vec<Pid> {
     let root = Pid::from_u32(root);
-    if system.process(root).is_none() {
-        return Vec::new();
-    }
     let mut found = vec![root];
     let mut next = 0;
     while let Some(&parent) = found.get(next) {
@@ -47,6 +45,17 @@ fn members(system: &sysinfo::System, root: u32) -> Vec<Pid> {
         }
     }
     found
+        .into_iter()
+        .filter(|pid| system.process(*pid).is_some())
+        .collect()
+}
+
+/// The process and all its descendants; empty when the process is gone.
+fn members(system: &sysinfo::System, root: u32) -> Vec<Pid> {
+    if system.process(Pid::from_u32(root)).is_none() {
+        return Vec::new();
+    }
+    descendants(system, root)
 }
 
 /// Proportional set size of one process in bytes: shared pages count in part.
@@ -153,14 +162,16 @@ pub fn processes() -> Vec<Process> {
 
 /// Ends the process and all its descendants at once. A process that is gone already is no error.
 ///
-/// Unix: the program was started in its own process group, so the group is killed, and each
-/// descendant that the list shows is killed too. Windows: `taskkill /T /F /PID`, run without a shell.
+/// Unix: the program was started in its own process group, so the group of `pid` is killed directly
+/// (also after the group leader was reaped, ignoring `ESRCH`), and each descendant that the list
+/// shows is killed too. Windows: `taskkill /T /F /PID` for `pid` and any remaining descendant whose
+/// parent chain still names `pid`, run without a shell.
 ///
 /// # Errors
 /// The system refused to end a process, or `taskkill` could not run.
 pub fn kill_tree(pid: u32) -> io::Result<()> {
     let system = snapshot(ProcessRefreshKind::nothing())?;
-    let tree: Vec<u32> = members(&system, pid)
+    let tree: Vec<u32> = descendants(&system, pid)
         .iter()
         .map(|member| member.as_u32())
         .collect();
@@ -170,7 +181,7 @@ pub fn kill_tree(pid: u32) -> io::Result<()> {
 #[cfg(unix)]
 fn end(pid: u32, tree: &[u32]) -> io::Result<()> {
     use rustix::io::Errno;
-    use rustix::process::{Pid as Raw, Signal, getpgid, kill_process, kill_process_group};
+    use rustix::process::{Pid as Raw, Signal, kill_process, kill_process_group};
 
     let raw = |pid: u32| i32::try_from(pid).ok().and_then(Raw::from_raw);
     let mut outcome = Ok(());
@@ -178,9 +189,7 @@ fn end(pid: u32, tree: &[u32]) -> io::Result<()> {
         Ok(()) | Err(Errno::SRCH) => {}
         Err(error) => outcome = Err(io::Error::from(error)),
     };
-    if let Some(leader) = raw(pid)
-        && getpgid(Some(leader)) == Ok(leader)
-    {
+    if let Some(leader) = raw(pid) {
         note(kill_process_group(leader, Signal::KILL));
     }
     for member in tree.iter().filter_map(|member| raw(*member)) {
@@ -190,7 +199,7 @@ fn end(pid: u32, tree: &[u32]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn end(pid: u32, _tree: &[u32]) -> io::Result<()> {
+fn taskkill(pid: u32) -> io::Result<()> {
     let status = std::process::Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdout(std::process::Stdio::null())
@@ -201,6 +210,17 @@ fn end(pid: u32, _tree: &[u32]) -> io::Result<()> {
         Some(0 | 128) => Ok(()),
         _ => Err(io::Error::other("taskkill failed")),
     }
+}
+
+#[cfg(windows)]
+fn end(pid: u32, tree: &[u32]) -> io::Result<()> {
+    taskkill(pid)?;
+    for &member in tree {
+        if member != pid {
+            taskkill(member)?;
+        }
+    }
+    Ok(())
 }
 
 /// The two things a watchdog does to a tree, so that a test can put a fake in their place.

@@ -97,8 +97,9 @@ fn random_name() -> String {
     format!("{:016x}", hash.finish())
 }
 
-/// A browser that runs. Its tree is killed when it is dropped, if [`Browser::end`] did not do it or
-/// the process was waited for already (then its pid is no longer ours).
+/// A browser that runs. Its tree is killed by [`Browser::end`] or when it is dropped, also when
+/// the main process already ended and was reaped (on Unix its process group stays until every
+/// child ends).
 pub(crate) struct Browser {
     child: Child,
     pid: u32,
@@ -106,6 +107,7 @@ pub(crate) struct Browser {
     processes: Arc<dyn Processes>,
     drain: Option<JoinHandle<()>>,
     ended: bool,
+    killed: bool,
 }
 
 impl Drop for Browser {
@@ -113,8 +115,8 @@ impl Drop for Browser {
         if let Some(drain) = &self.drain {
             drain.abort();
         }
-        if !self.ended {
-            // Only when the scan was dropped before it ended: the pid is still ours.
+        if !self.killed {
+            // Kill the tree also when the main process already ended: its children may still live.
             let _ = self.processes.kill_tree(self.pid);
         }
     }
@@ -154,6 +156,7 @@ impl Browser {
             processes,
             drain: None,
             ended: false,
+            killed: false,
         };
         let mut stderr = stderr.ok_or_else(crashed)?;
         browser.socket = browser.wait_for_socket(profile, &mut stderr).await?;
@@ -202,10 +205,12 @@ impl Browser {
         self.ended = true;
     }
 
-    /// Kills the whole tree and waits for the process, so nothing of the browser is left.
+    /// Kills the whole tree (also when the main process already ended) and waits for the process if
+    /// it has not been reaped yet, so nothing of the browser is left.
     pub(crate) async fn end(mut self) {
+        let _ = self.processes.kill_tree(self.pid);
+        self.killed = true;
         if !self.ended {
-            let _ = self.processes.kill_tree(self.pid);
             let _ = self.child.wait().await;
             self.ended = true;
         }
@@ -316,5 +321,55 @@ mod tests {
             read_socket(&file).as_deref(),
             Some("ws://127.0.0.1:43210/devtools/browser/abc")
         );
+    }
+
+    fn short_browser() -> (Browser, Arc<xd_platform_os::fake::FakeProcesses>) {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let fake = Arc::new(xd_platform_os::fake::FakeProcesses::answering([]));
+        let browser = Browser {
+            child,
+            pid,
+            socket: String::new(),
+            processes: Arc::clone(&fake) as Arc<dyn Processes>,
+            drain: None,
+            ended: false,
+            killed: false,
+        };
+        (browser, fake)
+    }
+
+    #[tokio::test]
+    async fn end_kills_the_tree_also_after_the_browser_exited() {
+        let (mut browser, fake) = short_browser();
+        let pid = browser.pid();
+        browser.exited().await;
+        assert!(browser.ended);
+        browser.end().await;
+        assert_eq!(*fake.killed.lock().unwrap(), [pid]);
+    }
+
+    #[tokio::test]
+    async fn drop_kills_the_tree_also_after_the_browser_exited() {
+        let (mut browser, fake) = short_browser();
+        let pid = browser.pid();
+        browser.exited().await;
+        assert!(browser.ended);
+        drop(browser);
+        assert_eq!(*fake.killed.lock().unwrap(), [pid]);
+    }
+
+    #[tokio::test]
+    async fn end_kills_and_reaps_when_not_yet_ended() {
+        let (browser, fake) = short_browser();
+        let pid = browser.pid();
+        browser.end().await;
+        assert_eq!(*fake.killed.lock().unwrap(), [pid]);
     }
 }
