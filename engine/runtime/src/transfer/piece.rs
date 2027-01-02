@@ -7,9 +7,11 @@ use xd_core::{control::Failure, source::SourceError};
 pub(super) fn failure_of(error: SourceError) -> Failure {
     match error {
         SourceError::Transient {
+            reason: _,
             retry_after_secs: None,
         } => Failure::new("source.interrupted"),
         SourceError::Transient {
+            reason: _,
             retry_after_secs: Some(seconds),
         } => Failure::new("source.busy").with("retry_after", seconds),
         SourceError::Changed => Failure::new("source.changed"),
@@ -27,12 +29,14 @@ mod tests {
     fn every_source_error_has_its_code() {
         assert_eq!(
             failure_of(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None
             })
             .code,
             "source.interrupted"
         );
         let busy = failure_of(SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
             retry_after_secs: Some(7),
         });
         assert_eq!(busy.code, "source.busy");

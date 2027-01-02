@@ -11,7 +11,7 @@ use std::{
 };
 use xd_core::{
     lane::{Binding, Endpoint, Lane},
-    source::{ByteStream, Purpose, SourceError},
+    source::{ByteStream, Purpose, SourceError, TransientReason},
 };
 
 const MEMORY_FOR: Duration = Duration::from_secs(24 * 60 * 60);
@@ -234,6 +234,7 @@ impl H3Client {
 
 fn interrupted() -> SourceError {
     SourceError::Transient {
+        reason: TransientReason::Interrupted,
         retry_after_secs: None,
     }
 }
@@ -247,6 +248,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_h3_transport_failure_is_interrupted() {
+        assert!(matches!(
+            interrupted(),
+            SourceError::Transient {
+                reason: TransientReason::Interrupted,
+                retry_after_secs: None,
+            }
+        ));
+    }
 
     #[test]
     fn alt_svc_h3_port_is_read_without_accepting_another_host_ac1() {

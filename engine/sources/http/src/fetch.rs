@@ -25,7 +25,7 @@ use url::Url;
 use xd_core::{
     control::Failure,
     lane::Lane,
-    source::{ByteStream, Purpose, Request, SourceError},
+    source::{ByteStream, Purpose, Request, SourceError, TransientReason},
 };
 use xd_net_kit::{
     InsecureTls, Proxy, bad_link, insecure_tls_of, interrupted, is_browser_like, next_hop, proxy_of,
@@ -413,6 +413,7 @@ pub(crate) fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<()
         401 => Err(SourceError::AuthRequired),
         404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
         429 | 503 => Err(SourceError::Transient {
+            reason: TransientReason::ServerBusy,
             retry_after_secs: retry_after(headers),
         }),
         other => Err(SourceError::Permanent(
@@ -447,6 +448,22 @@ mod tests {
     use std::net::IpAddr;
     use xd_core::lane::{Binding, Endpoint, LaneError, Stream};
     use xd_net_kit::{Proxy, ProxyKind};
+
+    #[test]
+    fn busy_statuses_are_marked_server_busy() {
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(matches!(
+                check_status(status, &HeaderMap::new()),
+                Err(SourceError::Transient {
+                    reason: TransientReason::ServerBusy,
+                    ..
+                })
+            ));
+        }
+    }
 
     struct Bound;
 

@@ -121,6 +121,7 @@ impl Fetch for MemoryFetch {
                 let items = vec![
                     Ok(Bytes::from(data)),
                     Err(SourceError::Transient {
+                        reason: xd_core::source::TransientReason::Interrupted,
                         retry_after_secs: None,
                     }),
                 ];

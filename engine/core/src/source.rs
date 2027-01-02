@@ -11,11 +11,22 @@ use std::{collections::BTreeMap, ops::Range, pin::Pin};
 
 /// Data as it arrives.
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, SourceError>> + Send>>;
+/// Why a transient source error happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransientReason {
+    /// The server asked the client to slow down with HTTP 429 or 503.
+    ServerBusy,
+    /// The connection or another operation ended without a server busy response.
+    Interrupted,
+}
+
 /// Why a source stopped.
 #[derive(Debug)]
 pub enum SourceError {
     /// Worth another try.
     Transient {
+        /// Whether the server was busy or the operation was interrupted.
+        reason: TransientReason,
         /// Waiting time the server asked for.
         retry_after_secs: Option<u64>,
     },

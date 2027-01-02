@@ -476,6 +476,7 @@ fn check_status(status: StatusCode) -> Result<(), SourceError> {
         401 => Err(SourceError::AuthRequired),
         404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
         429 | 503 => Err(SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
             retry_after_secs: None,
         }),
         code => Err(SourceError::Permanent(

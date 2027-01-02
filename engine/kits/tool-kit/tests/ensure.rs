@@ -30,6 +30,7 @@ impl Fault {
     fn error(&self) -> SourceError {
         match self {
             Fault::Interrupted => SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: Some(5),
             },
             Fault::Changed => SourceError::Changed,

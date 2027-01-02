@@ -200,7 +200,21 @@ async fn a_busy_server_is_tried_again_later() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: Some(7)
+            reason: xd_core::source::TransientReason::ServerBusy,
+            retry_after_secs: Some(7),
+        }
+    ));
+    let server = Mini::start(vec![reply(429, &[("Retry-After", "5")], "")]).await;
+    let error = source(Ok(CREDENTIAL))
+        .probe(&server.request(LINK, true), &TcpLane)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        SourceError::Transient {
+            reason: xd_core::source::TransientReason::ServerBusy,
+            retry_after_secs: Some(5),
         }
     ));
     for header in [vec![("Retry-After", "é")], vec![]] {
@@ -213,7 +227,8 @@ async fn a_busy_server_is_tried_again_later() {
         assert!(matches!(
             error,
             SourceError::Transient {
-                retry_after_secs: None
+                reason: xd_core::source::TransientReason::ServerBusy,
+                retry_after_secs: None,
             }
         ));
     }
@@ -226,7 +241,8 @@ async fn a_busy_server_is_tried_again_later() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
 }

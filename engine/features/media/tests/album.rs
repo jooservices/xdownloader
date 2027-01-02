@@ -753,7 +753,10 @@ async fn test_album_http_error_statuses_and_transport_failures() {
         .await
         .expect_err("429")
     {
-        SourceError::Transient { retry_after_secs } => assert_eq!(retry_after_secs, Some(7)),
+        SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs,
+        } => assert_eq!(retry_after_secs, Some(7)),
         other => panic!("expected transient 429, got {other:?}"),
     }
     match fast_album()
@@ -761,7 +764,10 @@ async fn test_album_http_error_statuses_and_transport_failures() {
         .await
         .expect_err("503")
     {
-        SourceError::Transient { retry_after_secs } => assert_eq!(retry_after_secs, None),
+        SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs,
+        } => assert_eq!(retry_after_secs, None),
         other => panic!("expected transient 503, got {other:?}"),
     }
 

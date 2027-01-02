@@ -184,6 +184,7 @@ async fn a_changed_file_is_not_known() {
 async fn a_failure_worth_another_try_is_not_known() {
     let answer = answer_of(|| {
         Err(SourceError::Transient {
+            reason: xd_core::source::TransientReason::Interrupted,
             retry_after_secs: Some(3),
         })
     })

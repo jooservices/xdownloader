@@ -382,6 +382,7 @@ impl Source for FakeSource {
                 Failure::new("source.missing").with("status", 404),
             )),
             _ => Err(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: None,
             }),
         }

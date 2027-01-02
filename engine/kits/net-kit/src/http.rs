@@ -26,7 +26,7 @@ use tokio_rustls::TlsConnector;
 use xd_core::{
     control::Failure,
     lane::{Endpoint, Lane, Stream},
-    source::{Purpose, SourceError},
+    source::{Purpose, SourceError, TransientReason},
 };
 
 use crate::{
@@ -542,6 +542,7 @@ fn tls_error(error: std::io::Error) -> SourceError {
 /// The connection broke: worth another try.
 pub fn interrupted() -> SourceError {
     SourceError::Transient {
+        reason: TransientReason::Interrupted,
         retry_after_secs: None,
     }
 }
@@ -549,4 +550,21 @@ pub fn interrupted() -> SourceError {
 /// The address is not one this client can open.
 pub fn bad_link() -> SourceError {
     SourceError::Permanent(Failure::new("source.bad_link"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interrupted;
+    use xd_core::source::{SourceError, TransientReason};
+
+    #[test]
+    fn transport_failures_are_interrupted() {
+        assert!(matches!(
+            interrupted(),
+            SourceError::Transient {
+                reason: TransientReason::Interrupted,
+                retry_after_secs: None,
+            }
+        ));
+    }
 }

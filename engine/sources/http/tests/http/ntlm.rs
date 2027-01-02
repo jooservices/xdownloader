@@ -241,7 +241,8 @@ async fn a_connection_that_breaks_between_the_steps_is_transient_and_the_next_tr
         matches!(
             error,
             SourceError::Transient {
-                retry_after_secs: None
+                reason: xd_core::source::TransientReason::Interrupted,
+                retry_after_secs: None,
             }
         ),
         "{error:?}"

@@ -168,7 +168,8 @@ async fn a_server_that_closes_the_connection_ends_the_next_send_with_the_transie
     assert!(matches!(
         error.unwrap(),
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
 }

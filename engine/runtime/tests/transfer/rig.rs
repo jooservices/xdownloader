@@ -204,6 +204,7 @@ impl RangedSource for FakeSource {
         let plan = self.script.plan.lock().unwrap().clone();
         if plan.open_error.is_some() {
             return Err(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: Some(7),
             });
         }
@@ -218,6 +219,7 @@ impl RangedSource for FakeSource {
         let ending: ByteStream = match plan.after.clone() {
             Some((_, Ending::Cut)) => stream::iter(chunks)
                 .chain(stream::iter([Err(SourceError::Transient {
+                    reason: xd_core::source::TransientReason::Interrupted,
                     retry_after_secs: None,
                 })]))
                 .boxed(),

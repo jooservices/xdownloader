@@ -357,6 +357,7 @@ mod tests {
     fn test_source_to_tool_error_maps_all_variants() {
         assert_eq!(
             source_to_tool_error(SourceError::Transient {
+                reason: xd_core::source::TransientReason::Interrupted,
                 retry_after_secs: Some(1)
             }),
             ToolError::Network(Failure::new("source.interrupted"))

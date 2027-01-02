@@ -22,7 +22,7 @@ use url::Url;
 use xd_core::{
     control::Failure,
     lane::{Endpoint, Lane},
-    source::{Purpose, SourceError},
+    source::{Purpose, SourceError, TransientReason},
 };
 use xd_net_kit::connect;
 
@@ -165,7 +165,12 @@ fn refusal(status: u16, headers: &HeaderMap, body: &str, now: i64) -> SourceErro
         412 => SourceError::Changed,
         416 => SourceError::Permanent(Failure::new("range.unsatisfiable")),
         403 => SourceError::Permanent(denied(body, now)),
-        500 | 502 | 503 | 504 | 429 => SourceError::Transient {
+        429 | 503 => SourceError::Transient {
+            reason: TransientReason::ServerBusy,
+            retry_after_secs: retry_after(headers),
+        },
+        500 | 502 | 504 => SourceError::Transient {
+            reason: TransientReason::Interrupted,
             retry_after_secs: retry_after(headers),
         },
         other => SourceError::Permanent(Failure::new("source.refused").with("status", other)),
@@ -223,6 +228,36 @@ pub(crate) fn bad_link() -> SourceError {
 /// The connection broke: worth another try.
 pub(crate) fn interrupted() -> SourceError {
     SourceError::Transient {
+        reason: TransientReason::Interrupted,
         retry_after_secs: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refusal;
+    use hyper::HeaderMap;
+    use xd_core::source::{SourceError, TransientReason};
+
+    #[test]
+    fn busy_and_interrupted_statuses_have_distinct_reasons() {
+        for status in [429, 503] {
+            assert!(matches!(
+                refusal(status, &HeaderMap::new(), "", 0),
+                SourceError::Transient {
+                    reason: TransientReason::ServerBusy,
+                    ..
+                }
+            ));
+        }
+        for status in [500, 502, 504] {
+            assert!(matches!(
+                refusal(status, &HeaderMap::new(), "", 0),
+                SourceError::Transient {
+                    reason: TransientReason::Interrupted,
+                    ..
+                }
+            ));
+        }
     }
 }

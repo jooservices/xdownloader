@@ -269,7 +269,8 @@ async fn probe_maps_the_status_of_the_server() {
             matches!(
                 error,
                 SourceError::Transient {
-                    retry_after_secs: None
+                    reason: xd_core::source::TransientReason::ServerBusy,
+                    retry_after_secs: None,
                 }
             ),
             "{path}"
@@ -309,14 +310,18 @@ async fn probe_reads_the_wait_the_server_asks_for() {
     let waits = [("/n", Some(7)), ("/past", Some(0)), ("/junk", None)];
     for (path, expected) in waits {
         match probe_of(&server, path).await.err().unwrap() {
-            SourceError::Transient { retry_after_secs } => {
+            SourceError::Transient {
+                retry_after_secs, ..
+            } => {
                 assert_eq!(retry_after_secs, expected, "{path}");
             }
             other => panic!("{path}: {other:?}"),
         }
     }
     match probe_of(&server, "/future").await.err().unwrap() {
-        SourceError::Transient { retry_after_secs } => {
+        SourceError::Transient {
+            retry_after_secs, ..
+        } => {
             assert!(retry_after_secs.unwrap() > 1_000_000_000);
         }
         other => panic!("{other:?}"),
@@ -337,7 +342,8 @@ async fn probe_of_a_connection_that_breaks_is_transient() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
 }
@@ -354,7 +360,8 @@ async fn probe_of_a_lane_that_cannot_connect() {
     assert!(matches!(
         error,
         SourceError::Transient {
-            retry_after_secs: None
+            reason: xd_core::source::TransientReason::Interrupted,
+            retry_after_secs: None,
         }
     ));
     for (lane_error, code) in [
