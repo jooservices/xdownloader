@@ -4,6 +4,8 @@ pub mod admission;
 pub mod control;
 pub mod dedupe;
 pub mod files;
+/// Remembers connection caps reported by remote hosts.
+pub mod hosts;
 pub mod lane;
 pub mod module;
 pub mod names;

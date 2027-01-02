@@ -17,7 +17,7 @@ use xd_test_kit::store_suite::{DownloadStore, StoreError};
 use super::page::{Key, build, place_key, token};
 use super::row::{COLUMNS, Raw, mark_of, mark_text, request_text, state_of};
 
-const MIGRATIONS: [Migration; 6] = [
+const MIGRATIONS: [Migration; 7] = [
     Migration {
         module: "core",
         version: 1,
@@ -47,6 +47,11 @@ const MIGRATIONS: [Migration; 6] = [
         module: "core",
         version: 6,
         sql: include_str!("finished_at.sql"),
+    },
+    Migration {
+        module: "core",
+        version: 7,
+        sql: include_str!("hosts.sql"),
     },
 ];
 
