@@ -24,14 +24,17 @@ pub fn default_sites() -> Vec<String> {
     DEFAULT_SITES.iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// Parses `link` when it is an `http` or `https` URL.
+#[must_use]
+pub(crate) fn parse_http_url(link: &str) -> Option<Url> {
+    let url = Url::parse(link).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
 /// Returns the lowercase host of an `http` or `https` URL, or `None` otherwise.
 #[must_use]
 pub(crate) fn http_host(link: &str) -> Option<String> {
-    let url = Url::parse(link).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
-    url.host_str().map(str::to_ascii_lowercase)
+    parse_http_url(link).and_then(|url| url.host_str().map(str::to_ascii_lowercase))
 }
 
 /// Returns `true` when `link` is a syntactically valid `http` or `https` URL.
