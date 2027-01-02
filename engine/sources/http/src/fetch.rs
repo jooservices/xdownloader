@@ -1,4 +1,5 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
+use crate::h3;
 use crate::{
     HttpSource, browser,
     kerberos::{offers_negotiate, settings},
@@ -15,6 +16,7 @@ use hyper::{
         USER_AGENT,
     },
 };
+use std::time::Duration;
 use std::time::SystemTime;
 use url::Url;
 use xd_core::{
@@ -25,6 +27,8 @@ use xd_core::{
 use xd_net_kit::{
     InsecureTls, Proxy, bad_link, insecure_tls_of, interrupted, is_browser_like, next_hop, proxy_of,
 };
+
+const H3_CONNECT_LIMIT: Duration = Duration::from_secs(1);
 
 /// What one request got, whichever connection it used: the head, and the body as it arrives.
 pub(crate) struct Answer {
@@ -44,6 +48,15 @@ impl Answer {
                 }
             })
             .boxed();
+        Self {
+            status: head.status,
+            headers: head.headers,
+            body,
+        }
+    }
+
+    fn of_h3(response: Response<ByteStream>) -> Self {
+        let (head, body) = response.into_parts();
         Self {
             status: head.status,
             headers: head.headers,
@@ -142,9 +155,82 @@ impl HttpSource {
         if is_browser_like(req) {
             return browser::send(&self.certificates, lane, plan).await;
         }
+        if self.can_try_h3(req, plan, lane)
+            && let Some(answer) = self.try_h3(plan, lane).await
+        {
+            return Ok(answer);
+        }
         let response = self.client.send(lane, build_request(plan)).await?;
+        self.remember_offer(req, plan, &response);
         let response = self.signed_in(req, plan, response, lane).await?;
         Ok(Answer::of_hyper(response))
+    }
+
+    fn can_try_h3(&self, req: &Request, plan: &Plan<'_>, lane: &dyn Lane) -> bool {
+        self.h3_enabled
+            && plan.url.scheme() == "https"
+            && plan.method.is_idempotent()
+            && !is_browser_like(req)
+            && req.credential.is_none()
+            && plan.proxy.is_none()
+            && !plan.insecure_tls
+            && !plan
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            && lane.binding().is_some()
+    }
+
+    async fn try_h3(&self, plan: &Plan<'_>, lane: &dyn Lane) -> Option<Answer> {
+        let host = plan.url.host_str()?;
+        let key = origin_key(plan.url);
+        let port = self.h3_offers.port(&key)?;
+        if self.h3_memory.result(&key) == Some(false) {
+            return None;
+        }
+        let endpoint = xd_core::lane::Endpoint {
+            host: host.to_owned(),
+            port,
+        };
+        let client = h3::connect_on_lane(
+            &endpoint,
+            lane.binding(),
+            lane,
+            plan.purpose,
+            H3_CONNECT_LIMIT,
+            self.h3_certificate.as_deref(),
+        )
+        .await;
+        let Some(client) = client else {
+            self.h3_memory.remember(&key, false);
+            return None;
+        };
+        match client.send(build_request(plan)).await {
+            Ok(response) => {
+                self.h3_memory.remember(&key, true);
+                Some(Answer::of_h3(response))
+            }
+            Err(_) => {
+                self.h3_memory.remember(&key, false);
+                None
+            }
+        }
+    }
+
+    fn remember_offer(&self, req: &Request, plan: &Plan<'_>, response: &Response<Incoming>) {
+        if !self.h3_enabled || req.credential.is_some() || plan.proxy.is_some() || plan.insecure_tls
+        {
+            return;
+        }
+        let Some(port) = response
+            .headers()
+            .get("alt-svc")
+            .and_then(|value| value.to_str().ok())
+            .and_then(h3::offers_h3)
+        else {
+            return;
+        };
+        self.h3_offers.remember(&origin_key(plan.url), port);
     }
 
     /// `401` with `Negotiate` or `NTLM` for a request with a credential, at the origin of the link,
@@ -175,6 +261,14 @@ impl HttpSource {
         }
         Ok(response)
     }
+}
+
+fn origin_key(url: &Url) -> String {
+    format!(
+        "{}:{}",
+        url.host_str().unwrap_or_default().to_ascii_lowercase(),
+        url.port_or_known_default().unwrap_or_default()
+    )
 }
 
 /// The password goes only to the origin of the link of the request, never after a redirect.
@@ -299,6 +393,127 @@ pub(crate) fn bad_response() -> SourceError {
 mod tests {
     use super::*;
     use crate::ntlm::authorized;
+    use std::net::IpAddr;
+    use xd_core::lane::{Binding, Endpoint, LaneError, Stream};
+    use xd_net_kit::{Proxy, ProxyKind};
+
+    struct Bound;
+
+    struct Unbound;
+
+    #[async_trait::async_trait]
+    impl Lane for Bound {
+        fn id(&self) -> &str {
+            "bound"
+        }
+
+        async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
+            Ok(Some(vec![IpAddr::from([127, 0, 0, 1])]))
+        }
+
+        async fn connect(&self, _to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+            Err(LaneError::Unreachable)
+        }
+
+        fn binding(&self) -> Option<Binding> {
+            Some(Binding {
+                device: None,
+                address: Some(IpAddr::from([127, 0, 0, 1])),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Lane for Unbound {
+        fn id(&self) -> &str {
+            "unbound"
+        }
+
+        async fn lookup(&self, _host: &str) -> Result<Option<Vec<IpAddr>>, LaneError> {
+            Ok(None)
+        }
+
+        async fn connect(&self, _to: &Endpoint) -> Result<Box<dyn Stream>, LaneError> {
+            Err(LaneError::Unreachable)
+        }
+    }
+
+    fn h3_plan<'a>(
+        url: &'a Url,
+        method: &'a Method,
+        headers: &'a [(String, String)],
+        body: &'a Bytes,
+    ) -> Plan<'a> {
+        Plan {
+            url,
+            method,
+            headers,
+            body,
+            range: "bytes=0-0",
+            if_range: None,
+            purpose: Purpose::User,
+            proxy: None,
+            insecure_tls: false,
+        }
+    }
+
+    #[test]
+    fn h3_requires_the_switch_https_an_idempotent_method_and_a_bound_lane_ac1() {
+        let source = HttpSource::new().with_h3(true);
+        let url = Url::parse("https://files.test/a").unwrap();
+        let plain = Url::parse("http://files.test/a").unwrap();
+        let method = Method::GET;
+        let post = Method::POST;
+        let headers = vec![];
+        let body = Bytes::new();
+        let request = Request::default();
+        let mut plan = h3_plan(&url, &method, &headers, &body);
+        assert!(source.can_try_h3(&request, &plan, &Bound));
+        assert!(!HttpSource::new().can_try_h3(&request, &plan, &Bound));
+        assert!(!source.can_try_h3(&request, &plan, &Unbound));
+        plan.url = &plain;
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+        plan.url = &url;
+        plan.method = &post;
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+    }
+
+    #[test]
+    fn h3_uses_http2_for_browser_proxy_tls_consent_and_connection_auth_ac1() {
+        let source = HttpSource::new().with_h3(true);
+        let url = Url::parse("https://files.test/a").unwrap();
+        let method = Method::GET;
+        let headers = vec![];
+        let body = Bytes::new();
+        let mut request = Request::default();
+        let mut plan = h3_plan(&url, &method, &headers, &body);
+        request.options.insert(
+            xd_net_kit::BROWSER_LIKE_OPTION.to_owned(),
+            serde_json::json!(true),
+        );
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+        request.options.clear();
+        request.credential = Some("credential-ref".to_owned());
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+        request.credential = None;
+        plan.insecure_tls = true;
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+        plan.insecure_tls = false;
+        let proxy = Proxy {
+            kind: ProxyKind::Http,
+            host: Some("proxy.test".to_owned()),
+            port: Some(8080),
+            pac_url: None,
+            credential: None,
+            bypass: Vec::new(),
+        };
+        plan.proxy = Some(&proxy);
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+        plan.proxy = None;
+        let authorization = vec![("Authorization".to_owned(), "Negotiate token".to_owned())];
+        plan.headers = &authorization;
+        assert!(!source.can_try_h3(&request, &plan, &Bound));
+    }
 
     #[test]
     fn a_signed_request_holds_the_header_but_the_plan_and_the_request_never_do_ac3() {
