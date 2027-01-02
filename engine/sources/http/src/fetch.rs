@@ -4,6 +4,7 @@ use crate::{
     HttpSource, auth,
     auth::{basic::Basic, digest::Digest},
     browser,
+    cookies::with_cookies,
     kerberos::{offers_negotiate, settings},
     ntlm::offers_ntlm,
 };
@@ -107,6 +108,18 @@ impl HttpSource {
         if_range: Option<&str>,
         lane: &dyn Lane,
     ) -> Result<Fetched, SourceError> {
+        let jar = self.cookie_jar(req).await?;
+        // A cookie file is not a password: without it the sign-in path has nothing to answer.
+        let without_credential;
+        let req = if jar.is_some() {
+            without_credential = Request {
+                credential: None,
+                ..req.clone()
+            };
+            &without_credential
+        } else {
+            req
+        };
         let mut url = Url::parse(&req.link).map_err(|_| bad_link())?;
         let proxy = proxy_of(req).map_err(SourceError::Permanent)?;
         let mut insecure_tls = insecure_tls_of(req);
@@ -115,10 +128,13 @@ impl HttpSource {
         let mut body = req.body.clone().unwrap_or_default();
         let mut hop = 0;
         loop {
+            let sent = jar
+                .as_deref()
+                .map_or_else(|| headers.clone(), |jar| with_cookies(&headers, jar, &url));
             let plan = Plan {
                 url: &url,
                 method: &method,
-                headers: &headers,
+                headers: &sent,
                 body: &body,
                 range,
                 if_range,

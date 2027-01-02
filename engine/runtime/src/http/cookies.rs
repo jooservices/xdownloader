@@ -12,13 +12,13 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use xd_api_kit::{ApiState, Problem};
 use xd_core::control::{Secret, Secrets};
+use xd_source_http::COOKIE_REFERENCE_PREFIX;
 
 use super::credentials::{Credential, CredentialMethod, insert_many, secret_problem};
 use super::operations::new_id;
 use super::wire::ProblemBody;
 
 const MAX_COOKIE_FILE: usize = 1024 * 1024;
-const HTTP_ONLY_PREFIX: &str = "#HttpOnly_";
 
 /// Multipart upload body for `POST /cookies`.
 #[derive(Serialize, ToSchema)]
@@ -34,90 +34,22 @@ fn invalid_line(line: usize) -> Problem {
     Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "cookies.invalid").with("line", line)
 }
 
-fn is_bool_flag(raw: &str) -> bool {
-    raw.eq_ignore_ascii_case("TRUE") || raw.eq_ignore_ascii_case("FALSE")
-}
-
-fn has_control(raw: &str) -> bool {
-    raw.bytes().any(|b| b.is_ascii_control())
-}
-
-fn normalize_domain(raw: &str) -> Option<String> {
-    if raw.is_empty()
-        || has_control(raw)
-        || raw
-            .chars()
-            .any(|c| c.is_whitespace() || "/?#@\\".contains(c))
-    {
-        return None;
-    }
-    let trimmed = raw.trim_start_matches('.').to_ascii_lowercase();
-    let valid = !trimmed.is_empty() && !trimmed.ends_with('.') && !trimmed.contains("..");
-    valid.then_some(trimmed)
-}
-
-fn is_valid_path(raw: &str) -> bool {
-    raw.starts_with('/') && !has_control(raw)
-}
-
-fn is_valid_name(raw: &str) -> bool {
-    !raw.is_empty()
-        && !has_control(raw)
-        && !raw
-            .chars()
-            .any(|c| c.is_whitespace() || c == '=' || c == ';')
-}
-
-fn parse_cookie_fields(body: &str, http_only: bool) -> Option<(String, String)> {
-    let parts: Vec<&str> = body.split('\t').collect();
-    if parts.len() != 7 {
-        return None;
-    }
-    let site = normalize_domain(parts[0])?;
-    let valid = is_bool_flag(parts[1])
-        && is_valid_path(parts[2])
-        && is_bool_flag(parts[3])
-        && parts[4].parse::<u64>().is_ok()
-        && is_valid_name(parts[5])
-        && !has_control(parts[6]);
-    if !valid {
-        return None;
-    }
-    let prefix = if http_only { HTTP_ONLY_PREFIX } else { "" };
-    Some((site, format!("{prefix}{body}")))
-}
-
-fn parse_cookie_line(raw: &str, line_no: usize) -> Result<Option<(String, String)>, usize> {
-    let line = if line_no == 1 {
-        raw.strip_prefix('\u{feff}').unwrap_or(raw)
-    } else {
-        raw
-    };
-    if line.trim().is_empty() {
-        return Ok(None);
-    }
-    if let Some(rest) = line.strip_prefix(HTTP_ONLY_PREFIX) {
-        return parse_cookie_fields(rest, true).map(Some).ok_or(line_no);
-    }
-    if line.trim_start().starts_with('#') {
-        return Ok(None);
-    }
-    parse_cookie_fields(line, false).map(Some).ok_or(line_no)
-}
-
-/// Parses a Netscape HTTP cookie file and groups canonical cookie lines by normalized site.
+/// Parses a Netscape HTTP cookie file with the parser of the source and groups the canonical
+/// cookie lines by site.
 ///
 /// # Errors
 /// Returns the 1-based line number of the first invalid line (or `1` if the file has no cookies).
 pub(super) fn parse_netscape(text: &str) -> Result<BTreeMap<String, Vec<String>>, usize> {
-    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (index, line) in text.lines().enumerate() {
-        if let Some((site, canonical)) = parse_cookie_line(line, index + 1)? {
-            grouped.entry(site).or_default().push(canonical);
-        }
-    }
-    if grouped.is_empty() {
+    let cookies = xd_source_http::parse_netscape(text).map_err(|error| error.line)?;
+    if cookies.is_empty() {
         return Err(1);
+    }
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for cookie in cookies {
+        grouped
+            .entry(cookie.domain.clone())
+            .or_default()
+            .push(cookie.to_line());
     }
     Ok(grouped)
 }
@@ -175,7 +107,7 @@ async fn store_grouped(
     let mut stored_ids = Vec::with_capacity(grouped.len());
     let mut credentials = Vec::with_capacity(grouped.len());
     for (site, lines) in grouped {
-        let id = new_id("cr_");
+        let id = new_id(COOKIE_REFERENCE_PREFIX);
         let payload = Secret(lines.join("\n"));
         let reference = match secrets.put(&id, payload).await {
             Ok(reference) => reference,
