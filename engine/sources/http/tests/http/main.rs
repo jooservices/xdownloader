@@ -3,6 +3,7 @@ mod browser;
 mod browser_lane;
 mod browser_proxy;
 mod common;
+mod cookies;
 mod date;
 mod fingerprint;
 mod front;

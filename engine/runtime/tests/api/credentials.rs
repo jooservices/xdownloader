@@ -635,3 +635,39 @@ async fn test_delete_handles_missing_and_locked_secrets_and_bad_cookie_uploads()
         "1"
     );
 }
+
+#[tokio::test]
+async fn test_cookies_file_with_a_two_field_third_line_is_refused_and_nothing_is_stored_ac2() {
+    let rig = rig().await;
+    let vault = Arc::new(MemoryVault::new());
+    let mounted = credentials(&rig.state.pool, vault.clone()).await.unwrap();
+    let (router, _) = assemble(mounted, rig.state.clone());
+
+    let jar = "# Netscape HTTP Cookie File\n\
+        .a.test\tTRUE\t/\tFALSE\t0\tsid\ttestvalue1\n\
+        two\tfields\n\
+        .b.test\tTRUE\t/\tFALSE\t0\tsid\ttestvalue2\n";
+    let form = cookie_multipart("twobnd", &[("file", Some("cookies.txt"), jar)]);
+    let answer = post_cookies(&router, "twobnd", form, Role::Admin).await;
+    let values = answer.problem(422, "cookies.invalid");
+    assert_eq!(values["line"], "3");
+    assert!(!answer.body.to_string().contains("testvalue"));
+
+    let list = send_as(
+        &router,
+        Method::GET,
+        "/api/v1/credentials",
+        &[],
+        None,
+        Role::Admin,
+    )
+    .await;
+    assert_eq!(list.body, json!([]));
+
+    // A good file makes references the source knows as cookie files.
+    let good = ".a.test\tTRUE\t/\tFALSE\t0\tsid\ttestvalue1\n";
+    let form = cookie_multipart("goodbnd", &[("file", Some("cookies.txt"), good)]);
+    let created = post_cookies(&router, "goodbnd", form, Role::Admin).await;
+    let id = created.body[0]["id"].as_str().unwrap();
+    assert!(id.starts_with(xd_source_http::COOKIE_REFERENCE_PREFIX));
+}

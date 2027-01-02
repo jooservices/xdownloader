@@ -3,6 +3,7 @@
 //! through a connection that sends the TLS handshake of Chrome instead; see `browser`.
 pub mod auth;
 mod browser;
+mod cookies;
 mod fetch;
 pub mod h3;
 mod header;
@@ -16,6 +17,9 @@ mod validator;
 
 use auth::digest::NonceCounts;
 use browser::Certificates;
+pub use cookies::{
+    COOKIE_REFERENCE_PREFIX, Cookie, LineError, for_link, header_value, parse_netscape,
+};
 use h3::{H3Memory, H3Offers};
 pub use name::file_name;
 use ntlm::Refused;
