@@ -27,6 +27,10 @@ fn no_browser_at_all_is_crawl_browser_missing() {
         .env(ROLE, "1")
         .env("PATH", "")
         .env_remove("XD_TEST_BROWSER")
+        // On Windows the search also reads these three places: point them where nothing is.
+        .env("ProgramFiles", "no-such-folder")
+        .env("ProgramFiles(x86)", "no-such-folder")
+        .env("LOCALAPPDATA", "no-such-folder")
         .status()
         .unwrap();
     assert!(status.success());
