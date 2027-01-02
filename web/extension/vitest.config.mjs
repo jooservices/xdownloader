@@ -39,6 +39,8 @@ export default defineConfig({
         "popup/shared.tsx",
         "popup/media-model.ts",
         "popup/PopupMedia.tsx",
+        "popup/downloads-model.ts",
+        "popup/PopupDownloads.tsx",
         "browsers/index.ts",
         "e2e/build-web.ts",
         "permissions/options.ts",
