@@ -180,7 +180,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Probe'
         '401':
-          description: source.sign_in, access.no_key
+          description: source.sign_in, source.basic_refused, access.no_key
           content:
             application/problem+json:
               schema:
@@ -4040,7 +4040,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/FileEntry'
         '401':
-          description: access.no_key, source.sign_in
+          description: access.no_key, source.sign_in, source.basic_refused
           content:
             application/problem+json:
               schema:
@@ -4096,7 +4096,7 @@ paths:
                 items:
                   $ref: '#/components/schemas/FileEntry'
         '401':
-          description: access.no_key, source.sign_in
+          description: access.no_key, source.sign_in, source.basic_refused
           content:
             application/problem+json:
               schema:

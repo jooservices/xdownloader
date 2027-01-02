@@ -1,3 +1,4 @@
+mod auth;
 mod browser;
 mod browser_lane;
 mod browser_proxy;

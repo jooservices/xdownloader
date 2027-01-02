@@ -192,8 +192,7 @@ async fn the_messages_of_one_sign_in_use_keep_alive_on_one_connection_ac1() {
 }
 
 #[tokio::test]
-async fn without_a_credential_or_with_only_basic_the_result_is_sign_in_and_no_authorization_goes_out_ac1()
- {
+async fn without_a_credential_sign_in_is_required_and_basic_over_http_is_refused_ac1_ac2() {
     let ntlm = NtlmServer::start().await;
     let source = signing(&Vault::holding(ALICE));
     let error = source
@@ -212,11 +211,11 @@ async fn without_a_credential_or_with_only_basic_the_result_is_sign_in_and_no_au
         .await
         .err()
         .unwrap();
-    assert_eq!(code(error), "source.sign_in");
+    assert_eq!(code(error), "source.basic_refused");
     assert!(basic.seen().iter().all(|e| e.seen == Seen::Plain));
     assert!(
         vault.asked.lock().unwrap().is_empty(),
-        "the store is not opened for a scheme that is not NTLM"
+        "the store is not opened for Basic over HTTP without the rule"
     );
 }
 

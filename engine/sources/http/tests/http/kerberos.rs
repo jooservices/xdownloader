@@ -191,7 +191,7 @@ async fn kerberos_runs_when_the_server_offers_ntlm_too_and_ntlm_runs_without_set
 }
 
 #[tokio::test]
-async fn without_a_credential_or_settings_or_with_only_basic_the_result_is_sign_in_ac1() {
+async fn without_a_credential_or_settings_is_sign_in_and_basic_over_http_is_refused_ac1_ac2() {
     let world = World::start(Mode::Negotiate).await;
     let mut no_credential = world.request();
     no_credential.credential = None;
@@ -209,13 +209,13 @@ async fn without_a_credential_or_settings_or_with_only_basic_the_result_is_sign_
     let basic = World::start(Mode::Basic).await;
     assert_eq!(
         code(basic.probe(&basic.request()).await.err().unwrap()),
-        "source.sign_in"
+        "source.basic_refused"
     );
     assert_eq!(basic.kdc.connections(), 0);
     assert!(basic.web.authorized().is_empty());
     assert!(
         basic.vault.asked().is_empty(),
-        "the store is not opened for Basic"
+        "the store is not opened for Basic over HTTP without the rule"
     );
 }
 
