@@ -13,6 +13,8 @@ pub mod source;
 pub mod step;
 pub mod supervisor;
 pub mod transition;
+/// Chooses a connection count from measured transfer speeds.
+pub mod tuner;
 pub mod worker;
 pub mod writer;
 
