@@ -5,6 +5,7 @@ mod common;
 mod date;
 mod fingerprint;
 mod front;
+mod h3;
 mod http2;
 mod if_range;
 mod kerberos;

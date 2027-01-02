@@ -3,6 +3,7 @@
 //! through a connection that sends the TLS handshake of Chrome instead; see `browser`.
 mod browser;
 mod fetch;
+pub mod h3;
 mod header;
 mod kerberos;
 mod name;
@@ -13,6 +14,7 @@ mod sniff;
 mod validator;
 
 use browser::Certificates;
+use h3::{H3Memory, H3Offers};
 pub use name::file_name;
 use ntlm::Refused;
 pub use open::{ContentRange, content_range};
@@ -33,6 +35,10 @@ use xd_core::{
 pub struct HttpSource {
     client: Client,
     certificates: Certificates,
+    h3_enabled: bool,
+    h3_memory: H3Memory,
+    h3_offers: H3Offers,
+    h3_certificate: Option<Vec<u8>>,
     secrets: Option<Arc<dyn Secrets>>,
     refused: Refused,
 }
@@ -48,16 +54,22 @@ impl HttpSource {
     /// # Errors
     /// When the bytes are not a certificate.
     pub fn trusting(certificate: &[u8]) -> Result<Self, rustls::Error> {
-        Ok(Self::with_client(
+        let mut source = Self::with_client(
             Client::trusting(certificate)?,
             Certificates::only(certificate),
-        ))
+        );
+        source.h3_certificate = Some(certificate.to_vec());
+        Ok(source)
     }
 
     fn with_client(client: Client, certificates: Certificates) -> Self {
         Self {
             client,
             certificates,
+            h3_enabled: false,
+            h3_memory: H3Memory::default(),
+            h3_offers: H3Offers::default(),
+            h3_certificate: None,
             secrets: None,
             refused: Refused::new(),
         }
@@ -75,6 +87,13 @@ impl HttpSource {
     #[must_use]
     pub fn with_h2(mut self, on: bool) -> Self {
         self.client = self.client.with_h2(on);
+        self
+    }
+
+    /// Turns HTTP/3 on. It is off by default and falls back to the configured HTTP client.
+    #[must_use]
+    pub fn with_h3(mut self, on: bool) -> Self {
+        self.h3_enabled = on;
         self
     }
 }

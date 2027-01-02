@@ -4,10 +4,10 @@ use tokio::io::DuplexStream;
 use url::Url;
 use xd_core::{
     control::Failure,
-    lane::{Endpoint, Lane, LaneError, Stream},
+    lane::{Binding, Endpoint, Lane, LaneError, Stream},
     source::Purpose,
 };
-use xd_net_kit::{connect, next_hop};
+use xd_net_kit::{bind_udp, connect, next_hop};
 
 struct TestLane {
     answers: HashMap<String, Option<Vec<IpAddr>>>,
@@ -179,6 +179,22 @@ fn redirect_limit_returns_the_stable_failure_code() {
     let failure: Failure = next_hop(&from, "/y", &[], 10).unwrap_err();
 
     assert_eq!(failure.code, "source.redirects");
+}
+
+#[test]
+fn udp_socket_uses_the_lane_address_and_rejects_another_address_family() {
+    let binding = Binding {
+        device: None,
+        address: Some(ip("127.0.0.1")),
+    };
+    let socket = bind_udp(&binding, ip("127.0.0.1")).unwrap();
+    assert_eq!(socket.local_addr().unwrap().ip(), ip("127.0.0.1"));
+    assert!(bind_udp(&binding, ip("::1")).is_err());
+    let empty_device = Binding {
+        device: Some(String::new()),
+        address: None,
+    };
+    assert!(bind_udp(&empty_device, ip("127.0.0.1")).is_err());
 }
 
 // The clock is controlled: the one second is the stagger of the library, not the speed of the machine.
