@@ -476,7 +476,7 @@ fn check_status(status: StatusCode) -> Result<(), SourceError> {
         401 => Err(SourceError::AuthRequired),
         404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
         429 | 503 => Err(SourceError::Transient {
-            reason: xd_core::source::TransientReason::Interrupted,
+            reason: xd_core::source::TransientReason::ServerBusy,
             retry_after_secs: None,
         }),
         code => Err(SourceError::Permanent(
@@ -1066,4 +1066,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn new_id() -> String {
     let part = || RandomState::new().build_hasher().finish();
     format!("res_{:016x}{:010x}", part(), part() & 0xff_ffff_ffff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttling_statuses_are_server_busy() {
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(matches!(
+                check_status(status),
+                Err(SourceError::Transient {
+                    reason: xd_core::source::TransientReason::ServerBusy,
+                    retry_after_secs: None,
+                })
+            ));
+        }
+    }
 }

@@ -482,7 +482,7 @@ fn check_status(status: StatusCode, headers: &HeaderMap) -> Result<(), SourceErr
         401 | 403 => Err(SourceError::Permanent(Failure::new("media.sign_in"))),
         404 | 410 => Err(SourceError::Permanent(Failure::new("source.missing"))),
         429 | 503 => Err(SourceError::Transient {
-            reason: xd_core::source::TransientReason::Interrupted,
+            reason: xd_core::source::TransientReason::ServerBusy,
             retry_after_secs: headers
                 .get(RETRY_AFTER)
                 .and_then(|val| val.to_str().ok())

@@ -747,14 +747,14 @@ async fn test_album_http_error_statuses_and_transport_failures() {
         }
     }
 
-    // 429 with Retry-After -> Transient(Some(7)); 503 -> Transient(None)
+    // Both throttling statuses are ServerBusy; 429 also preserves Retry-After.
     match fast_album()
         .expand(&user_req(format!("{}/rate", server.origin)), &TcpLane)
         .await
         .expect_err("429")
     {
         SourceError::Transient {
-            reason: xd_core::source::TransientReason::Interrupted,
+            reason: xd_core::source::TransientReason::ServerBusy,
             retry_after_secs,
         } => assert_eq!(retry_after_secs, Some(7)),
         other => panic!("expected transient 429, got {other:?}"),
@@ -765,7 +765,7 @@ async fn test_album_http_error_statuses_and_transport_failures() {
         .expect_err("503")
     {
         SourceError::Transient {
-            reason: xd_core::source::TransientReason::Interrupted,
+            reason: xd_core::source::TransientReason::ServerBusy,
             retry_after_secs,
         } => assert_eq!(retry_after_secs, None),
         other => panic!("expected transient 503, got {other:?}"),
