@@ -12,8 +12,22 @@ fn helper_find_without_a_browser() {
     if std::env::var_os(ROLE).is_none() {
         return;
     }
-    let error = Scanner::find(None).err().expect("no browser is found");
-    assert_eq!(code(&error).0, "crawl.browser_missing");
+    let found = Scanner::find(None);
+    let seen: Vec<String> = [
+        "PATH",
+        "XD_TEST_BROWSER",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ]
+    .iter()
+    .map(|name| format!("{name}={:?}", std::env::var_os(name)))
+    .collect();
+    let error = found
+        .as_ref()
+        .err()
+        .unwrap_or_else(|| panic!("a browser was found: {found:?}; {seen:?}"));
+    assert_eq!(code(error).0, "crawl.browser_missing");
 }
 
 #[test]
@@ -42,7 +56,7 @@ fn a_setting_that_is_a_folder_or_not_an_executable_is_crawl_browser_missing() {
     let text = folder.path().join("notes.txt");
     std::fs::write(&text, "not a program").unwrap();
     for path in [folder.path(), text.as_path(), Path::new("/no/such/browser")] {
-        let error = Scanner::find(Some(path)).err().expect("not a browser");
+        let error = Scanner::find(Some(path)).expect_err("not a browser");
         assert_eq!(
             code(&error).0,
             "crawl.browser_missing",

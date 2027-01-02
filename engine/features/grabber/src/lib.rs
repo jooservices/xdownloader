@@ -92,6 +92,16 @@ pub struct Scanner {
     processes: Arc<dyn Processes>,
 }
 
+impl std::fmt::Debug for Scanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scanner")
+            .field("browser", &self.browser)
+            .field("limits", &self.limits)
+            .field("work_dir", &self.work_dir)
+            .finish_non_exhaustive()
+    }
+}
+
 pub(crate) fn failure(code: &str) -> SourceError {
     SourceError::Permanent(Failure::new(code))
 }
