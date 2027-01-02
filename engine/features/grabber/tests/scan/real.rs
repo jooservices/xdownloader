@@ -271,12 +271,11 @@ async fn a_normal_page_finishes_under_the_default_memory_limit() {
     let rendered = scanner(&work)
         .with_limits(limits(20, 1024))
         .scan(&request(&site.url("/static")), lane)
-        .await
-        .unwrap();
+        .await;
     let peak = memory.stop();
-    assert_eq!(links(&rendered).len(), 3);
-    assert_clean(&work);
     eprintln!("PSS of the tree of /static with the limit 1024 MiB: {peak} MiB at most");
+    assert_eq!(links(&rendered.unwrap()).len(), 3);
+    assert_clean(&work);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

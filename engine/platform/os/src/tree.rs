@@ -68,14 +68,50 @@ fn physical_bytes(pid: Pid, fallback: u64) -> u64 {
         .map_or(fallback, |kib| kib * 1024)
 }
 
-/// Physical memory of one process in bytes (the working set on Windows).
-#[cfg(not(target_os = "linux"))]
+/// Physical memory of one process in bytes that only this process uses (the private working set
+/// on Windows). The working set counts the pages of the system libraries for every process of a
+/// tree again, as the resident size does on Linux, so it says about twice too much for a browser.
+#[cfg(windows)]
+fn physical_bytes(pid: Pid, fallback: u64) -> u64 {
+    private_working_set(pid.as_u32()).unwrap_or(fallback)
+}
+
+#[cfg(windows)]
+fn private_working_set(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: the handle is checked before its use and closed once; the counters are a plain
+    // structure of numbers that the call fills, and `cb` tells it how big the structure is.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>()).ok()?;
+        counters.cb = size;
+        let filled = GetProcessMemoryInfo(
+            handle,
+            std::ptr::from_mut(&mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size,
+        );
+        CloseHandle(handle);
+        (filled != 0).then_some(counters.PrivateWorkingSetSize as u64)
+    }
+}
+
+/// Physical memory of one process in bytes, where no better number is known.
+#[cfg(not(any(target_os = "linux", windows)))]
 fn physical_bytes(_pid: Pid, fallback: u64) -> u64 {
     fallback
 }
 
 /// The physical memory in MiB of the process and all its descendants together: the proportional
-/// set size on Linux (`/proc/<pid>/smaps_rollup`), the working set of each process on Windows.
+/// set size on Linux (`/proc/<pid>/smaps_rollup`), the private working set of each process on Windows.
 /// `None` when the process is gone.
 ///
 /// The sum of the resident sizes is not used: pages that processes share would count once for each.

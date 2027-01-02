@@ -6461,6 +6461,7 @@ dependencies = [
  "rustix",
  "sysinfo",
  "tokio",
+ "windows-sys 0.61.2",
  "xd-core",
 ]
 

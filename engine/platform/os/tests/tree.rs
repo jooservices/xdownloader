@@ -88,7 +88,6 @@ fn kill_tree_ends_the_program_and_both_children_and_memory_sums_them() {
         whole >= parts,
         "the tree {whole} is at least its two children {parts}"
     );
-    assert!(whole > 0);
 
     kill_tree(parent.id()).unwrap();
     parent.wait().unwrap();
@@ -118,7 +117,8 @@ fn a_process_that_is_gone_has_no_memory_and_the_list_names_the_live_ones() {
 #[test]
 fn the_system_adapter_and_the_fake_answer_the_same_questions() {
     let own = std::process::id();
-    assert!(SystemProcesses.tree_memory_mib(own).unwrap() > 0);
+    // The number is in whole MiB: a small program may round down to 0.
+    assert!(SystemProcesses.tree_memory_mib(own).is_some());
     let fake = FakeProcesses::answering([Some(1023), None]);
     assert_eq!(fake.tree_memory_mib(7), Some(1023));
     assert_eq!(fake.tree_memory_mib(7), None);

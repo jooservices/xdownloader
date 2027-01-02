@@ -32,22 +32,24 @@ fn helper_find_without_a_browser() {
 
 #[test]
 fn no_browser_at_all_is_crawl_browser_missing() {
-    let status = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "--exact",
             "find::helper_find_without_a_browser",
             "--nocapture",
         ])
         .env(ROLE, "1")
-        .env("PATH", "")
-        .env_remove("XD_TEST_BROWSER")
-        // On Windows the search also reads these three places: point them where nothing is.
-        .env("ProgramFiles", "no-such-folder")
-        .env("ProgramFiles(x86)", "no-such-folder")
-        .env("LOCALAPPDATA", "no-such-folder")
-        .status()
-        .unwrap();
-    assert!(status.success());
+        .env("PATH", "");
+    if cfg!(windows) {
+        // The Program Files folder of Windows cannot be hidden from a program, and a Windows
+        // computer always has Chrome or Edge in it: the override that names nothing stops the
+        // search before those places.
+        command.env("XD_TEST_BROWSER", "no-such-browser");
+    } else {
+        command.env_remove("XD_TEST_BROWSER");
+    }
+    assert!(command.status().unwrap().success());
 }
 
 #[test]
