@@ -50,11 +50,11 @@ pub struct MediaMeta {
 }
 
 #[derive(Clone, Deserialize)]
-struct RawFormat {
+pub(crate) struct RawFormat {
     #[serde(default)]
     format_id: String,
     #[serde(default)]
-    url: Option<String>,
+    pub(crate) url: Option<String>,
     #[serde(default)]
     ext: Option<String>,
     #[serde(default)]
@@ -78,19 +78,23 @@ struct RawFormat {
 }
 
 #[derive(Deserialize)]
-struct RawInfo {
+pub(crate) struct RawInfo {
+    #[serde(default, rename = "_type")]
+    pub(crate) kind: Option<String>,
     #[serde(default)]
-    id: Option<String>,
+    pub(crate) id: Option<String>,
     #[serde(default)]
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     #[serde(default)]
-    webpage_url: Option<String>,
+    pub(crate) webpage_url: Option<String>,
+    #[serde(default)]
+    pub(crate) availability: Option<String>,
     #[serde(flatten)]
-    direct: RawFormat,
+    pub(crate) direct: RawFormat,
     #[serde(default)]
     formats: Vec<RawFormat>,
     #[serde(default)]
-    entries: Vec<RawInfo>,
+    pub(crate) entries: Option<Vec<Option<RawInfo>>>,
 }
 
 /// Extracts [`MediaMeta`] stored in `found.request.options["yt-dlp"]`.
@@ -100,7 +104,7 @@ pub fn media_meta(found: &Found) -> Option<MediaMeta> {
     serde_json::from_value(value.clone()).ok()
 }
 
-fn clean_text(raw: Option<&str>) -> Option<String> {
+pub(crate) fn clean_text(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
@@ -309,8 +313,9 @@ fn fallback_format(info: &RawInfo) -> Option<RawFormat> {
 }
 
 fn collect_info(info: &RawInfo, out: &mut Vec<Found>) {
-    if !info.entries.is_empty() {
-        for entry in &info.entries {
+    let entries = info.entries.as_deref().unwrap_or(&[]);
+    if !entries.is_empty() {
+        for entry in entries.iter().flatten() {
             collect_info(entry, out);
         }
         return;
@@ -362,18 +367,23 @@ fn collect_info(info: &RawInfo, out: &mut Vec<Found>) {
     }
 }
 
+/// Parses a raw `yt-dlp -J` JSON object into [`RawInfo`].
+pub(crate) fn parse_raw_info(json: &str) -> Result<RawInfo, Failure> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| Failure::new("media.damaged"))?;
+    if !value.is_object() {
+        return Err(Failure::new("media.damaged"));
+    }
+    serde_json::from_value(value).map_err(|_| Failure::new("media.damaged"))
+}
+
 /// Parses `yt-dlp -J` JSON output into downloadable media entries.
 ///
 /// # Errors
 /// `media.damaged` when `json` is not valid JSON or not an object; `media.empty` when no usable
 /// media streams are present.
 pub fn read(json: &str) -> Result<Vec<Found>, Failure> {
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| Failure::new("media.damaged"))?;
-    if !value.is_object() {
-        return Err(Failure::new("media.damaged"));
-    }
-    let info: RawInfo = serde_json::from_value(value).map_err(|_| Failure::new("media.damaged"))?;
+    let info = parse_raw_info(json)?;
     let mut out = Vec::new();
     collect_info(&info, &mut out);
     if out.is_empty() {
