@@ -3604,7 +3604,7 @@ export interface operations {
                     "application/json": components["schemas"]["Probe"];
                 };
             };
-            /** @description source.sign_in, access.no_key */
+            /** @description source.sign_in, source.basic_refused, access.no_key */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8149,7 +8149,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"][];
                 };
             };
-            /** @description access.no_key, source.sign_in */
+            /** @description access.no_key, source.sign_in, source.basic_refused */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -8232,7 +8232,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileEntry"][];
                 };
             };
-            /** @description access.no_key, source.sign_in */
+            /** @description access.no_key, source.sign_in, source.basic_refused */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -9385,7 +9385,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description source.sign_in, access.no_key */
+            /** @description source.sign_in, source.basic_refused, access.no_key */
             401: {
                 headers: {
                     [name: string]: unknown;

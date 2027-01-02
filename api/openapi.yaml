@@ -5109,7 +5109,7 @@ paths:
                 - items
                 - next
         '401':
-          description: source.sign_in, access.no_key
+          description: source.sign_in, source.basic_refused, access.no_key
           content:
             application/problem+json:
               schema:
