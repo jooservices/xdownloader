@@ -56,7 +56,7 @@ impl Default for PoolConfig {
         Self {
             default_connections: DEFAULT_CONNECTIONS_PER_FILE,
             auto_tuning: true,
-            auto_start_connections: 4,
+            auto_start_connections: DEFAULT_CONNECTIONS_PER_FILE,
             max_connections: super::MAX_CONNECTIONS_PER_FILE,
             step_interval: Duration::from_secs(3),
             refusal_pause: Duration::from_secs(60),
@@ -129,7 +129,7 @@ pub struct ConnectionPool {
 }
 
 impl ConnectionPool {
-    /// Builds a pool. Automatic selection starts at four; its fixed fallback is eight.
+    /// Builds a pool. Automatic selection and its fixed fallback start at eight.
     pub fn new(config: PoolConfig) -> Self {
         Self { config }
     }
@@ -1098,7 +1098,7 @@ mod tests {
         let config = PoolConfig::default();
         assert_eq!(config.default_connections, DEFAULT_CONNECTIONS_PER_FILE);
         assert!(config.auto_tuning);
-        assert_eq!(config.auto_start_connections, 4);
+        assert_eq!(config.auto_start_connections, DEFAULT_CONNECTIONS_PER_FILE);
         assert_eq!(config.max_connections, MAX_CONNECTIONS_PER_FILE);
         assert_eq!(config.step_interval, std::time::Duration::from_secs(3));
         assert_eq!(config.refusal_pause, std::time::Duration::from_secs(60));
@@ -1150,7 +1150,10 @@ mod tests {
     #[test]
     fn automatic_count_uses_the_configured_start_and_off_uses_the_fixed_default() {
         let config = PoolConfig::default();
-        assert_eq!(desired_count(None, config).unwrap(), 4);
+        assert_eq!(
+            desired_count(None, config).unwrap(),
+            DEFAULT_CONNECTIONS_PER_FILE
+        );
         assert_eq!(
             desired_count(
                 None,
