@@ -26,7 +26,7 @@ use xd_core::{
     },
     supervisor::{Keep, Report, Supervisor, Work},
     transition::Signal,
-    worker::{ConnectionPool, PoolConfig, PoolEnd, PoolJob},
+    worker::{ConnectionPool, DEFAULT_CONNECTIONS_PER_FILE, PoolConfig, PoolEnd, PoolJob},
     writer::Writer,
 };
 
@@ -699,9 +699,10 @@ async fn ac1_pool_grows_from_four_to_eight_open_connections() {
 }
 
 #[tokio::test]
-async fn pool_uses_automatic_start_when_plan_count_is_none() {
+async fn pool_uses_configured_automatic_start_when_plan_count_is_none() {
     let (state, supervisor) = start_range_pool(
         PoolConfig {
+            auto_start_connections: 4,
             max_connections: 4,
             step_interval: Duration::from_secs(3600),
             ..test_pool_config()
@@ -710,6 +711,24 @@ async fn pool_uses_automatic_start_when_plan_count_is_none() {
     )
     .await;
     wait_for_active(&state, 4).await;
+    state.resumed.store(true, Ordering::SeqCst);
+    state.resume.notify_waiters();
+    wait_for_state(&supervisor, State::Completed).await;
+}
+
+#[tokio::test]
+async fn default_pool_starts_eight_workers_for_a_resumable_download() {
+    let (state, supervisor) = start_range_pool(PoolConfig::default(), None).await;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        wait_for_active(&state, usize::from(DEFAULT_CONNECTIONS_PER_FILE)),
+    )
+    .await
+    .expect("the default pool should open eight ranged worker requests");
+    assert_eq!(
+        state.active.load(Ordering::SeqCst),
+        usize::from(DEFAULT_CONNECTIONS_PER_FILE)
+    );
     state.resumed.store(true, Ordering::SeqCst);
     state.resume.notify_waiters();
     wait_for_state(&supervisor, State::Completed).await;
@@ -755,7 +774,7 @@ async fn runtime_resize_selects_explicit_count_then_restores_automatic_selection
         Events(broadcast::channel(16).0),
     );
     supervisor.adopt(snapshot(None), None).await;
-    wait_for_active(&state, 4).await;
+    wait_for_active(&state, usize::from(DEFAULT_CONNECTIONS_PER_FILE)).await;
     while state.sent.load(Ordering::SeqCst) < SIZE / 2 {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
@@ -770,7 +789,7 @@ async fn runtime_resize_selects_explicit_count_then_restores_automatic_selection
     state.resume.notify_waiters();
     supervisor.resize("dl_test", None).await.unwrap();
     tokio::task::yield_now().await;
-    wait_for_active(&state, 4).await;
+    wait_for_active(&state, usize::from(DEFAULT_CONNECTIONS_PER_FILE)).await;
     wait_for_state(&supervisor, State::Completed).await;
     supervisor.close().await;
 }
@@ -790,15 +809,15 @@ async fn a_refused_connection_reduces_automatic_workers_and_pauses_growth() {
     });
     let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
     supervisor.adopt(snapshot(None), None).await;
-    source.wait_for_calls(4).await;
+    source.wait_for_calls(8).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(source.accepted.load(Ordering::SeqCst), 3);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(source.accepted.load(Ordering::SeqCst), 7);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 8);
     assert_eq!(supervisor.state("dl_test").await, Some(State::Running));
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(source.calls.load(Ordering::SeqCst), 4);
-    source.wait_for_calls(5).await;
-    assert_eq!(source.calls.load(Ordering::SeqCst), 5);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 8);
+    source.wait_for_calls(9).await;
+    assert!(source.calls.load(Ordering::SeqCst) >= 9);
     supervisor.close().await;
 }
 
@@ -817,14 +836,14 @@ async fn automatic_pool_retries_after_refusals_leave_no_workers() {
     });
     let supervisor = Supervisor::new(Arc::new(MemoryKeep), work, Events(broadcast::channel(16).0));
     supervisor.adopt(snapshot(None), None).await;
-    source.wait_for_calls(4).await;
+    source.wait_for_calls(8).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(source.accepted.load(Ordering::SeqCst), 0);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 8);
     assert_eq!(supervisor.state("dl_test").await, Some(State::Running));
 
-    source.wait_for_calls(5).await;
-    assert!(source.calls.load(Ordering::SeqCst) >= 5);
+    source.wait_for_calls(9).await;
+    assert!(source.calls.load(Ordering::SeqCst) >= 9);
     supervisor.close().await;
 }
 
