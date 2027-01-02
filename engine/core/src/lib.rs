@@ -10,6 +10,7 @@ pub mod lane;
 pub mod module;
 pub mod names;
 pub mod planner;
+pub mod prefetch;
 pub mod resume;
 pub mod source;
 pub mod step;
