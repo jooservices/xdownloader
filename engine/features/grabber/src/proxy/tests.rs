@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use std::net::Ipv4Addr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use xd_core::lane::{LaneError, Stream};
+use xd_core::source::TransientReason;
 
 const PUBLIC: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
 
@@ -300,6 +301,7 @@ fn every_failure_of_net_kit_becomes_a_code() {
     for error in [
         SourceError::Transient {
             retry_after_secs: None,
+            reason: TransientReason::Interrupted,
         },
         SourceError::Changed,
         SourceError::AuthRequired,

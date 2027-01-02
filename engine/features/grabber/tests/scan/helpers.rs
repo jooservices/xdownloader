@@ -1,17 +1,25 @@
 //! What every test needs: a scanner, a recording lane, the links of a page, and the check that a
 //! scan left nothing behind.
 use async_trait::async_trait;
+#[cfg(not(target_os = "macos"))]
 use scraper::{Html, Selector};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
+#[cfg(not(target_os = "macos"))]
+use std::sync::Arc;
+use std::sync::Mutex;
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::net::TcpStream;
+#[cfg(not(target_os = "macos"))]
 use url::Url;
 use xd_core::lane::{Endpoint, Lane, LaneError, Stream};
 use xd_core::source::{Request, SourceError};
+#[cfg(not(target_os = "macos"))]
 use xd_feature_grabber::{Limits, Rendered, Scanner};
 
 /// A lane that connects like the normal one and writes down every connection it opens.
@@ -39,6 +47,7 @@ impl Lane for RecordingLane {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl RecordingLane {
     pub fn reached(&self, host: &str) -> bool {
         self.connects
@@ -57,6 +66,7 @@ impl RecordingLane {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The scanner of the tests: the browser of the computer, in a work folder of its own.
 pub fn scanner(work: &TempDir) -> Scanner {
     Scanner::find(None)
@@ -95,6 +105,7 @@ pub fn code(error: &SourceError) -> (String, Vec<(String, String)>) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn failed(result: Result<Rendered, SourceError>) -> (String, Vec<(String, String)>) {
     match result {
         Ok(_) => panic!("the scan should have failed"),
@@ -102,6 +113,7 @@ pub fn failed(result: Result<Rendered, SourceError>) -> (String, Vec<(String, St
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The links of the page as a reader of HTML finds them: `a` with `href`, in page order, joined
 /// with the base of the page after its scripts (the `base` tag when there is one).
 pub fn links(rendered: &Rendered) -> Vec<String> {
@@ -146,6 +158,7 @@ pub fn assert_clean(work: &TempDir) {
     assert!(names.is_empty(), "the work folder is not empty: {names:?}");
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Every file below `dir`, for a test that watches the disk.
 pub fn files_below(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -166,6 +179,7 @@ pub fn files_below(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The root process of the browser of a scan in `work` (it has the port of the DevTools in its
 /// command line and is no helper of the browser), if it runs.
 pub fn browser_root(work: &Path) -> Option<u32> {
@@ -180,12 +194,14 @@ pub fn browser_root(work: &Path) -> Option<u32> {
         .map(|process| process.pid)
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Watches the browser of a scan and remembers the most memory its tree used, in MiB.
 pub struct MemoryWatch {
     peak: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl MemoryWatch {
     pub fn start(work: &Path) -> Self {
         let peak = Arc::new(AtomicU64::new(0));
@@ -213,6 +229,7 @@ impl MemoryWatch {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn limits(page_secs: u64, memory_mib: u64) -> Limits {
     Limits {
         page: Duration::from_secs(page_secs),

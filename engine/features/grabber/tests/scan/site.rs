@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 /// and counts what it gets.
 pub struct Canary {
     pub port: u16,
+    #[cfg(not(target_os = "macos"))]
     pub hits: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
@@ -30,9 +31,15 @@ impl Canary {
                 });
             }
         });
-        Self { port, hits, task }
+        Self {
+            port,
+            #[cfg(not(target_os = "macos"))]
+            hits,
+            task,
+        }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn seen(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
@@ -47,6 +54,7 @@ impl Drop for Canary {
 /// The site of the test data.
 pub struct Site {
     pub port: u16,
+    #[cfg(not(target_os = "macos"))]
     pub canary: Canary,
     task: JoinHandle<()>,
 }
@@ -69,7 +77,12 @@ impl Site {
                 tokio::spawn(serve(stream, port, canary_port));
             }
         });
-        Self { port, canary, task }
+        Self {
+            port,
+            #[cfg(not(target_os = "macos"))]
+            canary,
+            task,
+        }
     }
 
     /// The address of a path of the site.
