@@ -16,6 +16,21 @@ pub enum Next {
     Nothing,
 }
 
+/// The download order used by [`next_in_order`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// Download pieces in fastest-completion order (the default speed-based planner).
+    Fastest,
+    /// Download the leading `head` bytes and trailing `tail` bytes first, then proceed in byte
+    /// order so media files can be previewed early.
+    InOrder {
+        /// Leading bytes from offset 0 to complete before the body.
+        head: u64,
+        /// Trailing bytes at the end of the file to complete before the body.
+        tail: u64,
+    },
+}
+
 /// A worker identifier used by the planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkerId(pub u32);
@@ -68,6 +83,33 @@ pub struct Piece {
 /// Selects the missing range with the longest estimated time remaining.
 pub fn next(map: &[Piece], free_speed: u64, min_split: u64) -> Next {
     next_with_policy(map, free_speed, min_split, RacePolicy::default())
+}
+
+/// Selects the next range in either fastest or head-and-tail-first sequential order.
+pub fn next_in_order(map: &[Piece], order: &Order, free_speed: u64) -> Next {
+    next_in_order_with_policy(
+        map,
+        order,
+        free_speed,
+        DEFAULT_MIN_SPLIT,
+        RacePolicy::default(),
+    )
+}
+
+/// Selects the next range in the given order using caller-supplied split and race settings.
+pub fn next_in_order_with_policy(
+    map: &[Piece],
+    order: &Order,
+    free_speed: u64,
+    min_split: u64,
+    policy: RacePolicy,
+) -> Next {
+    match *order {
+        Order::Fastest => next_with_policy(map, free_speed, min_split, policy),
+        Order::InOrder { head, tail } => {
+            in_order_next(map, head, tail, free_speed, min_split, policy)
+        }
+    }
 }
 
 /// Selects work with the supplied race thresholds.
@@ -215,6 +257,10 @@ fn effective_speeds(map: &[Piece], index: usize, free_speed: u64) -> (u64, u64) 
 }
 
 fn mean_speed(map: &[Piece], excluded: Option<usize>) -> u64 {
+    measured_mean_speed(map, excluded).unwrap_or(1)
+}
+
+fn measured_mean_speed(map: &[Piece], excluded: Option<usize>) -> Option<u64> {
     let mut total = 0_u128;
     let mut count = 0_u128;
     for (index, piece) in map.iter().enumerate() {
@@ -226,7 +272,158 @@ fn mean_speed(map: &[Piece], excluded: Option<usize>) -> u64 {
     total
         .checked_div(count)
         .map(|mean| mean.min(u128::from(u64::MAX)) as u64)
-        .unwrap_or(1)
+}
+
+fn in_order_next(
+    map: &[Piece],
+    head: u64,
+    tail: u64,
+    free_speed: u64,
+    min_split: u64,
+    policy: RacePolicy,
+) -> Next {
+    let Some(file_end) = known_file_end(map) else {
+        return Next::Nothing;
+    };
+    let head_end = head.min(file_end);
+    let tail_start = file_end.saturating_sub(tail).max(head_end);
+    let head_zone = 0..head_end;
+    let tail_zone = tail_start..file_end;
+    let body_zone = head_end..tail_start;
+
+    if let Some(range) = take_in_zone(map, &head_zone, free_speed, min_split, None) {
+        return Next::Take(range);
+    }
+    if let Some(range) = take_in_zone(map, &tail_zone, free_speed, min_split, None) {
+        return Next::Take(range);
+    }
+    if has_missing_in_zone(map, &head_zone) || has_missing_in_zone(map, &tail_zone) {
+        return race_in_zone(map, &head_zone, free_speed, policy)
+            .or_else(|| race_in_zone(map, &tail_zone, free_speed, policy))
+            .map_or(Next::Nothing, Next::Race);
+    }
+    let body_window = head.max(min_split.max(1));
+    if let Some(range) = take_in_zone(map, &body_zone, free_speed, min_split, Some(body_window)) {
+        return Next::Take(range);
+    }
+    race_in_zone(map, &body_zone, free_speed, policy).map_or(Next::Nothing, Next::Race)
+}
+
+fn known_file_end(map: &[Piece]) -> Option<u64> {
+    map.iter()
+        .filter(|piece| piece.end != u64::MAX && piece.end > piece.start)
+        .map(|piece| piece.end)
+        .max()
+}
+
+fn zone_overlap(piece: &Piece, zone: &Range<u64>) -> Option<Range<u64>> {
+    let missing = missing_range(piece)?;
+    let start = missing.start.max(zone.start);
+    let end = missing.end.min(zone.end);
+    (start < end).then_some(start..end)
+}
+
+fn has_missing_in_zone(map: &[Piece], zone: &Range<u64>) -> bool {
+    map.iter().any(|piece| zone_overlap(piece, zone).is_some())
+}
+
+fn earliest_unowned_overlap(map: &[Piece], zone: &Range<u64>) -> Option<(usize, Range<u64>)> {
+    let mut best: Option<(usize, Range<u64>)> = None;
+    for (index, piece) in map.iter().enumerate() {
+        if piece.worker.is_some() {
+            continue;
+        }
+        if let Some(overlap) = zone_overlap(piece, zone)
+            && best
+                .as_ref()
+                .is_none_or(|(_, current)| overlap.start < current.start)
+        {
+            best = Some((index, overlap));
+        }
+    }
+    best
+}
+
+fn take_in_zone(
+    map: &[Piece],
+    zone: &Range<u64>,
+    free_speed: u64,
+    min_split: u64,
+    max_window: Option<u64>,
+) -> Option<Range<u64>> {
+    let (index, overlap) = earliest_unowned_overlap(map, zone)?;
+    let (piece_speed, effective_free) = in_order_speeds(map, index, free_speed);
+    let take_len = in_order_take_length(
+        overlap.end - overlap.start,
+        effective_free,
+        piece_speed,
+        min_split,
+        max_window,
+    );
+    Some(overlap.start..overlap.start + take_len)
+}
+
+fn in_order_speeds(map: &[Piece], index: usize, free_speed: u64) -> (u64, u64) {
+    let measured_piece = map[index].bytes_per_sec;
+    let fallback = free_speed.max(1);
+    let piece_speed = if measured_piece == 0 {
+        measured_mean_speed(map, Some(index)).unwrap_or(fallback)
+    } else {
+        measured_piece
+    };
+    let effective_free = if free_speed == 0 {
+        measured_mean_speed(map, None).unwrap_or(1)
+    } else {
+        free_speed
+    };
+    (piece_speed, effective_free)
+}
+
+fn in_order_take_length(
+    length: u64,
+    free_speed: u64,
+    piece_speed: u64,
+    min_split: u64,
+    max_window: Option<u64>,
+) -> u64 {
+    let min_piece = min_split.max(1);
+    if length < min_piece.saturating_mul(2) {
+        return length;
+    }
+    let basis = max_window.map_or(length, |window| length.min(window));
+    let split = split_length(basis, free_speed, piece_speed);
+    split.max(min_piece).min(length - min_piece)
+}
+
+fn owned_missing_in_zone(piece: &Piece, zone: &Range<u64>) -> Option<Range<u64>> {
+    piece.worker?;
+    let missing = missing_range(piece)?;
+    let start = missing.start.max(zone.start);
+    let end = missing.end.min(zone.end);
+    (start < end).then_some(missing)
+}
+
+fn race_in_zone(
+    map: &[Piece],
+    zone: &Range<u64>,
+    free_speed: u64,
+    policy: RacePolicy,
+) -> Option<Range<u64>> {
+    let mut best: Option<Range<u64>> = None;
+    for (index, piece) in map.iter().enumerate() {
+        let Some(range) = owned_missing_in_zone(piece, zone) else {
+            continue;
+        };
+        let (piece_speed, effective_free) = in_order_speeds(map, index, free_speed);
+        if worth_a_race_with_policy(range.end - range.start, piece_speed, effective_free, policy)
+            && best
+                .as_ref()
+                .is_none_or(|current| range.start < current.start)
+        {
+            best = Some(range);
+        }
+    }
+    best
 }
 
 fn has_more_time(candidate: &Candidate, current: &Candidate) -> bool {
@@ -249,10 +446,12 @@ fn split_length(length: u64, free_speed: u64, piece_speed: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_MIN_SPLIT, Next, Piece, RacePolicy, WorkerId, next, next_race, worth_a_race,
-        worth_a_race_with_policy,
+        DEFAULT_MIN_SPLIT, Next, Order, Piece, RacePolicy, WorkerId, next, next_in_order,
+        next_in_order_with_policy, next_race, worth_a_race, worth_a_race_with_policy,
     };
     use std::ops::Range;
+
+    const MIB: u64 = 1024 * 1024;
 
     fn piece(start: u64, end: u64, done: u64, worker: Option<u32>, speed: u64) -> Piece {
         Piece {
@@ -540,5 +739,413 @@ mod tests {
     fn returns_nothing_for_empty_maps_and_zero_length_pieces() {
         assert_eq!(next(&[], 1, 0), Next::Nothing);
         assert_eq!(next(&[piece(0, 0, 0, None, 0)], 0, 0), Next::Nothing);
+    }
+
+    fn claim_piece(map: &mut Vec<Piece>, range: Range<u64>, worker: WorkerId, speed: u64) {
+        let index = map
+            .iter()
+            .position(|piece| piece.worker.is_none() && piece.end >= range.end)
+            .expect("Take must lie within one unowned piece");
+        let existing = map.remove(index);
+        assert!(existing.start <= range.start && range.end <= existing.end);
+        assert_eq!(existing.done, 0);
+        if existing.start < range.start {
+            map.push(piece(existing.start, range.start, 0, None, 0));
+        }
+        map.push(Piece {
+            start: range.start,
+            end: range.end,
+            done: 0,
+            worker: Some(worker),
+            bytes_per_sec: speed,
+        });
+        if range.end < existing.end {
+            map.push(piece(range.end, existing.end, 0, None, 0));
+        }
+        map.sort_by_key(|part| part.start);
+    }
+
+    fn range_complete(map: &[Piece], target: &Range<u64>) -> bool {
+        let completed: Vec<Range<u64>> = map
+            .iter()
+            .filter_map(|piece| {
+                let done_end = piece.start.saturating_add(piece.done).min(piece.end);
+                let start = piece.start.max(target.start);
+                let end = done_end.min(target.end);
+                (start < end).then_some(start..end)
+            })
+            .collect();
+        let merged = merge_adjacent(completed);
+        merged.len() == 1 && merged[0] == *target
+    }
+
+    fn priority_zones(file_size: u64, head: u64, tail: u64) -> (Range<u64>, Range<u64>) {
+        let head_end = head.min(file_size);
+        let tail_start = file_size.saturating_sub(tail).max(head_end);
+        (0..head_end, tail_start..file_size)
+    }
+
+    fn priority_complete(map: &[Piece], head: &Range<u64>, tail: &Range<u64>) -> bool {
+        let head_ok = head.is_empty() || range_complete(map, head);
+        let tail_ok = tail.is_empty() || range_complete(map, tail);
+        head_ok && tail_ok
+    }
+
+    fn dispatch_idle_workers(
+        map: &mut Vec<Piece>,
+        busy: &mut [Option<Range<u64>>],
+        order: Order,
+        step_bytes: u64,
+        zones: &(Range<u64>, Range<u64>),
+        requests: &mut Vec<(Range<u64>, bool)>,
+    ) {
+        for (slot, active) in busy.iter_mut().enumerate() {
+            if active.is_some() {
+                continue;
+            }
+            if let Next::Take(range) = next_in_order(map, &order, step_bytes) {
+                let done = priority_complete(map, &zones.0, &zones.1);
+                requests.push((range.clone(), done));
+                claim_piece(map, range.clone(), WorkerId(slot as u32), step_bytes);
+                *active = Some(range);
+            }
+        }
+    }
+
+    fn advance_busy_workers(map: &mut [Piece], busy: &mut [Option<Range<u64>>], step_bytes: u64) {
+        for (slot, active) in busy.iter_mut().enumerate() {
+            let Some(range) = active.clone() else {
+                continue;
+            };
+            let entry = map
+                .iter_mut()
+                .find(|p| p.worker == Some(WorkerId(slot as u32)) && p.start == range.start)
+                .expect("active worker owns its piece");
+            entry.done = entry
+                .done
+                .saturating_add(step_bytes)
+                .min(entry.end - entry.start);
+            if entry.done == entry.end - entry.start {
+                entry.worker = None;
+                *active = None;
+            }
+        }
+    }
+
+    fn simulate_in_order(
+        file_size: u64,
+        head: u64,
+        tail: u64,
+        connections: u32,
+        step_bytes: u64,
+    ) -> (Vec<Piece>, Vec<(Range<u64>, bool)>) {
+        let order = Order::InOrder { head, tail };
+        let mut map = vec![piece(0, file_size, 0, None, 0)];
+        let mut busy: Vec<Option<Range<u64>>> = vec![None; connections as usize];
+        let mut requests = Vec::new();
+        let zones = priority_zones(file_size, head, tail);
+
+        for _ in 0..10_000 {
+            dispatch_idle_workers(
+                &mut map,
+                &mut busy,
+                order,
+                step_bytes,
+                &zones,
+                &mut requests,
+            );
+            if busy.iter().all(Option::is_none) {
+                break;
+            }
+            advance_busy_workers(&mut map, &mut busy, step_bytes);
+        }
+        (map, requests)
+    }
+
+    #[test]
+    fn in_order_completes_head_and_tail_before_requesting_past_16_mib_ac1() {
+        let size = 100 * MIB;
+        let (map, requests) = simulate_in_order(size, 8 * MIB, 2 * MIB, 4, MIB);
+        assert!(range_complete(&map, &(0..size)));
+
+        for (range, priority_done) in &requests {
+            if range.start >= 16 * MIB && range.end <= 98 * MIB {
+                assert!(
+                    *priority_done,
+                    "requested {range:?} before 0..8 MiB and 98..100 MiB were complete"
+                );
+            }
+        }
+
+        let body_starts: Vec<u64> = requests
+            .iter()
+            .filter(|(r, _)| r.start >= 8 * MIB && r.end <= 98 * MIB)
+            .map(|(r, _)| r.start)
+            .collect();
+        assert!(!body_starts.is_empty());
+        assert!(body_starts.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let all_ranges: Vec<Range<u64>> = requests.into_iter().map(|(r, _)| r).collect();
+        assert_eq!(merge_adjacent(all_ranges), vec![0..size]);
+    }
+
+    #[test]
+    fn in_order_does_not_break_non_ranged_or_fastest_path_ac2() {
+        let unknown_unowned = [piece(0, u64::MAX, 0, None, 0)];
+        let unknown_owned = [piece(0, u64::MAX, 4096, Some(1), 500_000)];
+        let order = Order::InOrder {
+            head: 8 * MIB,
+            tail: 2 * MIB,
+        };
+        assert_eq!(
+            next_in_order(&unknown_unowned, &order, 10 * MIB),
+            Next::Nothing
+        );
+        assert_eq!(
+            next_in_order(&unknown_owned, &order, 10 * MIB),
+            Next::Nothing
+        );
+        assert_eq!(
+            next_in_order(&unknown_owned, &Order::Fastest, 10 * MIB),
+            Next::Nothing
+        );
+
+        let known_single = [piece(0, 100 * MIB, 0, Some(1), 5 * MIB)];
+        assert_eq!(next_in_order(&known_single, &order, 5 * MIB), Next::Nothing);
+
+        let normal_map = [
+            piece(0, 100 * MIB, 0, None, 10 * MIB),
+            piece(100 * MIB, 200 * MIB, 90 * MIB, Some(2), 10 * MIB),
+        ];
+        assert_eq!(
+            next_in_order(&normal_map, &Order::Fastest, 10 * MIB),
+            next(&normal_map, 10 * MIB, DEFAULT_MIN_SPLIT)
+        );
+    }
+
+    #[test]
+    fn in_order_supports_eight_connections_and_custom_head_tail() {
+        let size = 40 * MIB;
+        let (map, requests) = simulate_in_order(size, 4 * MIB, 3 * MIB, 8, MIB);
+        assert!(range_complete(&map, &(0..size)));
+
+        for (range, priority_done) in &requests {
+            if range.start >= 4 * MIB && range.end <= 37 * MIB {
+                assert!(
+                    *priority_done,
+                    "body range {range:?} requested before head/tail"
+                );
+            }
+        }
+        let body_starts: Vec<u64> = requests
+            .iter()
+            .filter(|(r, _)| r.start >= 4 * MIB && r.end <= 37 * MIB)
+            .map(|(r, _)| r.start)
+            .collect();
+        assert!(body_starts.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let (seq_map, _) = simulate_in_order(12 * MIB, 0, 0, 4, MIB);
+        assert!(range_complete(&seq_map, &(0..12 * MIB)));
+    }
+
+    #[test]
+    fn in_order_splits_by_measured_speed() {
+        let order = Order::InOrder {
+            head: 8 * MIB,
+            tail: 2 * MIB,
+        };
+        let fast_free = [piece(0, 100 * MIB, 0, None, 2 * MIB)];
+        assert_eq!(
+            next_in_order(&fast_free, &order, 6 * MIB),
+            Next::Take(0..6 * MIB)
+        );
+
+        let slow_free = [piece(0, 100 * MIB, 0, None, 6 * MIB)];
+        assert_eq!(
+            next_in_order(&slow_free, &order, 2 * MIB),
+            Next::Take(0..2 * MIB)
+        );
+
+        let estimated = [
+            piece(0, 8 * MIB, 0, None, 0),
+            piece(8 * MIB, 10 * MIB, 0, Some(1), 3 * MIB),
+        ];
+        assert_eq!(
+            next_in_order(&estimated, &order, MIB),
+            Next::Take(0..2 * MIB)
+        );
+        assert_eq!(next_in_order(&estimated, &order, 0), Next::Take(0..4 * MIB));
+
+        let unmeasured = [piece(0, 100 * MIB, 0, None, 0)];
+        assert_eq!(
+            next_in_order(&unmeasured, &order, 0),
+            Next::Take(0..4 * MIB)
+        );
+        assert_eq!(
+            next_in_order(&unmeasured, &order, 10 * MIB),
+            Next::Take(0..4 * MIB)
+        );
+
+        let body_fast = [
+            piece(0, 8 * MIB, 8 * MIB, None, 0),
+            piece(8 * MIB, 98 * MIB, 0, None, 2 * MIB),
+            piece(98 * MIB, 100 * MIB, 2 * MIB, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&body_fast, &order, 6 * MIB),
+            Next::Take(8 * MIB..14 * MIB)
+        );
+    }
+
+    #[test]
+    fn in_order_races_slow_head_tail_and_body_workers() {
+        let order = Order::InOrder {
+            head: 8 * MIB,
+            tail: 2 * MIB,
+        };
+        let slow_head = [
+            piece(4 * MIB, 8 * MIB, 0, Some(2), 100_000),
+            piece(0, 4 * MIB, 0, Some(1), 100_000),
+            piece(8 * MIB, 98 * MIB, 0, None, 0),
+            piece(98 * MIB, 100 * MIB, 2 * MIB, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&slow_head, &order, 5 * MIB),
+            Next::Race(0..4 * MIB)
+        );
+
+        let fresh_head = [
+            piece(0, 8 * MIB, 0, Some(1), 0),
+            piece(8 * MIB, 98 * MIB, 0, None, 0),
+            piece(98 * MIB, 100 * MIB, 2 * MIB, None, 0),
+        ];
+        assert_eq!(next_in_order(&fresh_head, &order, 10 * MIB), Next::Nothing);
+
+        let slow_tail = [
+            piece(0, 8 * MIB, 8 * MIB, None, 0),
+            piece(8 * MIB, 98 * MIB, 0, None, 0),
+            piece(98 * MIB, 100 * MIB, 0, Some(3), 100_000),
+        ];
+        assert_eq!(
+            next_in_order(&slow_tail, &order, 5 * MIB),
+            Next::Race(98 * MIB..100 * MIB)
+        );
+
+        let slow_body = [
+            piece(0, 8 * MIB, 8 * MIB, None, 0),
+            piece(8 * MIB, 50 * MIB, 0, Some(4), 100_000),
+            piece(50 * MIB, 98 * MIB, 0, Some(5), 100_000),
+            piece(98 * MIB, 100 * MIB, 2 * MIB, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&slow_body, &order, 5 * MIB),
+            Next::Race(8 * MIB..50 * MIB)
+        );
+        let slow_body_reversed = [
+            piece(0, 8 * MIB, 8 * MIB, None, 0),
+            piece(50 * MIB, 98 * MIB, 0, Some(5), 100_000),
+            piece(8 * MIB, 50 * MIB, 0, Some(4), 100_000),
+            piece(98 * MIB, 100 * MIB, 2 * MIB, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&slow_body_reversed, &order, 5 * MIB),
+            Next::Race(8 * MIB..50 * MIB)
+        );
+        assert!(!worth_a_race(0, 100, 1000));
+        assert!(!worth_a_race(1000, 0, 1000));
+        assert!(!worth_a_race(1000, 100, 0));
+
+        let strict = RacePolicy {
+            minimum_time_remaining: std::time::Duration::from_secs(600),
+            free_time_factor: 100,
+        };
+        assert_eq!(
+            next_in_order_with_policy(&slow_body, &order, 5 * MIB, DEFAULT_MIN_SPLIT, strict),
+            Next::Nothing
+        );
+    }
+
+    #[test]
+    fn in_order_handles_edge_zone_sizes_and_unsorted_maps() {
+        let small_file = [piece(0, 500, 0, None, 0)];
+        let small_order = Order::InOrder {
+            head: 100,
+            tail: 50,
+        };
+        assert_eq!(
+            next_in_order(&small_file, &small_order, 1000),
+            Next::Take(0..100)
+        );
+
+        let overlapping_zones = [piece(0, 5 * MIB, 0, None, 0)];
+        let big_order = Order::InOrder {
+            head: 8 * MIB,
+            tail: 2 * MIB,
+        };
+        assert_eq!(
+            next_in_order(&overlapping_zones, &big_order, MIB),
+            Next::Take(0..(5 * MIB) / 2)
+        );
+
+        let tail_only = Order::InOrder {
+            head: 0,
+            tail: 2 * MIB,
+        };
+        let full = [piece(0, 10 * MIB, 0, None, 0)];
+        assert_eq!(
+            next_in_order(&full, &tail_only, MIB),
+            Next::Take(8 * MIB..9 * MIB)
+        );
+
+        let head_only = Order::InOrder {
+            head: 2 * MIB,
+            tail: 0,
+        };
+        let head_done = [
+            piece(0, 2 * MIB, 2 * MIB, None, 0),
+            piece(2 * MIB, 10 * MIB, 0, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&head_done, &head_only, MIB),
+            Next::Take(2 * MIB..3 * MIB)
+        );
+
+        let sequential = Order::InOrder { head: 0, tail: 0 };
+        assert_eq!(next_in_order(&full, &sequential, MIB), Next::Take(0..MIB));
+
+        let unsorted = [
+            piece(4 * MIB, 8 * MIB, 0, None, 0),
+            piece(0, 4 * MIB, 2 * MIB, None, 0),
+            piece(6 * MIB, 8 * MIB, 0, None, 0),
+            piece(8 * MIB, 10 * MIB, 0, None, 0),
+        ];
+        assert_eq!(
+            next_in_order(&unsorted, &big_order, MIB),
+            Next::Take(2 * MIB..3 * MIB)
+        );
+
+        let empty: [Piece; 0] = [];
+        assert_eq!(next_in_order(&empty, &big_order, MIB), Next::Nothing);
+        assert_eq!(
+            next_in_order(
+                &[piece(0, 10 * MIB, 10 * MIB, None, 0)],
+                &Order::InOrder {
+                    head: u64::MAX,
+                    tail: u64::MAX,
+                },
+                MIB,
+            ),
+            Next::Nothing
+        );
+        assert_eq!(
+            next_in_order_with_policy(
+                &[piece(0, 10, 0, None, 0)],
+                &Order::InOrder { head: 0, tail: 0 },
+                1,
+                0,
+                RacePolicy::default(),
+            ),
+            Next::Take(0..1)
+        );
     }
 }
