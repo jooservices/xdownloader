@@ -1,0 +1,49 @@
+{
+  "id": "bbb",
+  "title": "Big Buck Bunny",
+  "webpage_url": "https://www.youtube.com/watch?v=bbb",
+  "http_headers": {
+    "User-Agent": "xDownloader-Test/1.0"
+  },
+  "formats": [
+    {
+      "format_id": "sb0",
+      "url": "https://cdn.example.com/bbb-storyboard.mhtml",
+      "ext": "mhtml",
+      "vcodec": "none",
+      "acodec": "none"
+    },
+    {
+      "format_id": "136",
+      "url": "https://cdn.example.com/bbb-720.mp4",
+      "ext": "mp4",
+      "height": 720,
+      "width": 1280,
+      "vcodec": "avc1.4d401f",
+      "acodec": "none",
+      "filesize": 26000000,
+      "tbr": 2100.5
+    },
+    {
+      "format_id": "137",
+      "url": "https://cdn.example.com/bbb-1080.mp4",
+      "ext": "mp4",
+      "height": 1080,
+      "width": 1920,
+      "vcodec": "avc1.640028",
+      "acodec": "none",
+      "filesize": 52000000,
+      "tbr": 4200.0
+    },
+    {
+      "format_id": "140",
+      "url": "https://cdn.example.com/bbb-en.m4a",
+      "ext": "m4a",
+      "vcodec": "none",
+      "acodec": "mp4a.40.2",
+      "language": "en",
+      "filesize": 4000000,
+      "abr": 128.0
+    }
+  ]
+}

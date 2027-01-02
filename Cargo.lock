@@ -6275,6 +6275,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "xd-feature-media"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "url",
+ "xd-core",
+ "xd-tool-kit",
+]
+
+[[package]]
 name = "xd-feature-schedule"
 version = "0.1.0"
 dependencies = [
