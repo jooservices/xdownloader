@@ -1,6 +1,7 @@
 //! HTTP and HTTPS source: probes a link with the first byte, then sends ranges, over the stream of a lane,
 //! with HTTP/2 when the server offers it. A request with `options["browser_like"] = true` goes
 //! through a connection that sends the TLS handshake of Chrome instead; see `browser`.
+pub mod auth;
 mod browser;
 mod fetch;
 pub mod h3;
@@ -13,6 +14,7 @@ mod probe;
 mod sniff;
 mod validator;
 
+use auth::digest::NonceCounts;
 use browser::Certificates;
 use h3::{H3Memory, H3Offers};
 pub use name::file_name;
@@ -41,6 +43,7 @@ pub struct HttpSource {
     h3_certificate: Option<Vec<u8>>,
     secrets: Option<Arc<dyn Secrets>>,
     refused: Refused,
+    digest_counts: Arc<NonceCounts>,
 }
 
 impl HttpSource {
@@ -72,6 +75,7 @@ impl HttpSource {
             h3_certificate: None,
             secrets: None,
             refused: Refused::new(),
+            digest_counts: Arc::new(NonceCounts::new()),
         }
     }
 

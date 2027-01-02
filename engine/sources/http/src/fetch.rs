@@ -1,7 +1,9 @@
 //! One request with its redirects: the request is built here, the connection is the client's.
 use crate::h3;
 use crate::{
-    HttpSource, browser,
+    HttpSource, auth,
+    auth::{basic::Basic, digest::Digest},
+    browser,
     kerberos::{offers_negotiate, settings},
     ntlm::offers_ntlm,
 };
@@ -233,10 +235,8 @@ impl HttpSource {
         self.h3_offers.remember(&origin_key(plan.url), port);
     }
 
-    /// `401` with `Negotiate` or `NTLM` for a request with a credential, at the origin of the link,
-    /// is answered with a sign-in: Kerberos when the server offers `Negotiate` and the request has
-    /// its settings, else NTLM of a new connection. This is the one place that decides; every other
-    /// answer goes on as it is.
+    /// A same-origin `401` with an offered sign-in is answered here. This is the one place that
+    /// chooses Kerberos, NTLM, Digest, or Basic; every other answer goes on as it is.
     async fn signed_in(
         &self,
         req: &Request,
@@ -258,6 +258,41 @@ impl HttpSource {
         }
         if offers_ntlm(headers) {
             return self.sign_in_ntlm(reference, plan, lane).await;
+        }
+        let digest = auth::challenges(headers, "Digest")
+            .into_iter()
+            .find(|challenge| Digest::supports(challenge));
+        if let Some(challenge) = digest {
+            let mut authenticator = Digest::for_origin(
+                self.digest_counts.clone(),
+                plan.url.origin().ascii_serialization(),
+            );
+            return self
+                .sign_in_password(
+                    reference,
+                    "Digest",
+                    &challenge,
+                    &mut authenticator,
+                    plan,
+                    lane,
+                )
+                .await;
+        }
+        if let Some(challenge) = auth::challenge(headers, "Basic") {
+            if plan.url.scheme() != "https" && !auth::allow_basic_over_http(req) {
+                return Err(SourceError::Permanent(Failure::new("source.basic_refused")));
+            }
+            let mut authenticator = Basic::new();
+            return self
+                .sign_in_password(
+                    reference,
+                    "Basic",
+                    &challenge,
+                    &mut authenticator,
+                    plan,
+                    lane,
+                )
+                .await;
         }
         Ok(response)
     }
