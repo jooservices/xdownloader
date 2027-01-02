@@ -11,9 +11,15 @@ use crate::{
     source::{Item, Request, Source, SourceError, Transfer},
     supervisor::Report,
     transition::Signal,
+    tuner::{self, Sample},
     writer::{Chunk, Writer},
 };
-use std::{collections::BTreeMap, ops::Range, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -23,8 +29,20 @@ const CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// Worker-pool inputs that the caller may tune.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoolConfig {
-    /// Used when the plan asks for automatic connection selection.
+    /// Fixed fallback count when automatic selection is disabled.
     pub default_connections: u16,
+    /// Whether automatic connection selection is enabled for plans with no explicit count.
+    pub auto_tuning: bool,
+    /// Initial count when automatic selection starts.
+    pub auto_start_connections: u16,
+    /// Highest count the automatic tuner may select.
+    pub max_connections: u16,
+    /// Time between automatic speed measurements and count changes.
+    pub step_interval: Duration,
+    /// Time to wait before automatic selection probes above a refused count again.
+    pub refusal_pause: Duration,
+    /// Required percentage increase before automatic selection grows the count.
+    pub growth_threshold_percent: u16,
     /// Minimum range length the planner can split or consider for a race.
     pub min_split: u64,
     /// The maximum number of bytes requested by one source open.
@@ -37,6 +55,12 @@ impl Default for PoolConfig {
     fn default() -> Self {
         Self {
             default_connections: DEFAULT_CONNECTIONS_PER_FILE,
+            auto_tuning: true,
+            auto_start_connections: 4,
+            max_connections: super::MAX_CONNECTIONS_PER_FILE,
+            step_interval: Duration::from_secs(3),
+            refusal_pause: Duration::from_secs(60),
+            growth_threshold_percent: 10,
             min_split: planner::DEFAULT_MIN_SPLIT,
             range_request_size: DEFAULT_RANGE_REQUEST_SIZE,
             race_policy: RacePolicy::default(),
@@ -47,6 +71,11 @@ impl Default for PoolConfig {
 impl PoolConfig {
     fn validate(self) -> Result<(), SourceError> {
         if !(1..=super::MAX_CONNECTIONS_PER_FILE).contains(&self.default_connections)
+            || !(super::MIN_CONNECTIONS_PER_FILE..=super::MAX_CONNECTIONS_PER_FILE)
+                .contains(&self.max_connections)
+            || !(super::MIN_CONNECTIONS_PER_FILE..=self.max_connections)
+                .contains(&self.auto_start_connections)
+            || self.step_interval.is_zero()
             || self.min_split == 0
             || self.range_request_size == 0
         {
@@ -100,7 +129,7 @@ pub struct ConnectionPool {
 }
 
 impl ConnectionPool {
-    /// Builds a pool. The default config uses eight connections and the planner default split.
+    /// Builds a pool. Automatic selection starts at four; its fixed fallback is eight.
     pub fn new(config: PoolConfig) -> Self {
         Self { config }
     }
@@ -132,10 +161,18 @@ impl ConnectionPool {
         }
 
         let mut updates = report.connection_updates();
-        let desired = desired_count(*updates.borrow(), self.config.default_connections)?;
-        PoolState::new(job, desired, size, report.attempt(), self.config)
-            .run(self.config, report, &mut updates, &mut stop)
-            .await
+        let requested = *updates.borrow();
+        let desired = desired_count(requested, self.config)?;
+        PoolState::new(
+            job,
+            desired,
+            requested.is_none() && self.config.auto_tuning,
+            size,
+            report.attempt(),
+            self.config,
+        )
+        .run(self.config, report, &mut updates, &mut stop)
+        .await
     }
 }
 
@@ -145,12 +182,17 @@ fn complete(pieces: &[SavedPiece]) -> bool {
         .all(|piece| piece.done >= piece.end - piece.start)
 }
 
+fn should_continue(ending: Option<PoolEnd>, workers: usize, automatic: bool) -> bool {
+    ending.is_none() && (workers > 0 || automatic)
+}
+
 struct PoolState {
     writer: Arc<Mutex<Writer>>,
     progress: Option<mpsc::Sender<u64>>,
     map: Vec<Piece>,
     resumable: bool,
     desired: u16,
+    automatic: bool,
     seed_total: u16,
     factory: WorkerFactory,
     workers: BTreeMap<WorkerId, WorkerSlot>,
@@ -164,10 +206,20 @@ struct PoolState {
     checkpoint_since: Instant,
     watching_updates: bool,
     seed_workers: u16,
+    tuner: AutoTuner,
 }
 
 impl PoolState {
-    fn new(job: PoolJob, requested: u16, size: u64, attempt: u32, config: PoolConfig) -> Self {
+    fn new(
+        job: PoolJob,
+        requested: u16,
+        automatic: bool,
+        size: u64,
+        attempt: u32,
+        config: PoolConfig,
+    ) -> Self {
+        let resumable = job.resumable;
+        let automatic = automatic && resumable;
         let desired = if job.resumable { requested } else { 1 };
         let map = if job.resumable {
             missing_pieces(&job.pieces)
@@ -199,8 +251,9 @@ impl PoolState {
             writer: job.writer,
             progress: job.progress,
             map,
-            resumable: job.resumable,
+            resumable,
             desired,
+            automatic,
             seed_total: desired,
             factory,
             workers: BTreeMap::new(),
@@ -214,6 +267,7 @@ impl PoolState {
             checkpoint_since: Instant::now(),
             watching_updates: true,
             seed_workers: if job.resumable { desired } else { 0 },
+            tuner: AutoTuner::new(),
         }
     }
 
@@ -225,13 +279,14 @@ impl PoolState {
         stop: &mut Stop,
     ) -> Result<PoolResult, SourceError> {
         self.factory.spawn_to(self.desired, &mut self.workers);
-        while !self.workers.is_empty() {
+        while should_continue(self.ending, self.workers.len(), self.automatic) {
             self.dispatch_available(config).await?;
-            match self.next_wake(updates, stop).await {
+            match self.next_wake(updates, stop, config).await {
                 PoolWake::Stopped => self.stop(),
                 PoolWake::Resized(changed) => self.apply_resize(changed, updates, config)?,
                 PoolWake::Checkpoint => self.checkpoint(report).await,
-                PoolWake::Event(Some(event)) => self.handle_event(event, report).await,
+                PoolWake::Event(Some(event)) => self.handle_event(event, report, config).await,
+                PoolWake::Tune => self.apply_tuning(config),
                 PoolWake::Event(None) => break,
             }
         }
@@ -249,6 +304,7 @@ impl PoolState {
         &mut self,
         updates: &mut watch::Receiver<Option<u16>>,
         stop: &mut Stop,
+        config: PoolConfig,
     ) -> PoolWake {
         let can_stop = self.ending.is_none();
         let can_resize = can_stop && self.watching_updates && self.resumable;
@@ -256,6 +312,7 @@ impl PoolState {
             () = stop.wait(), if can_stop => PoolWake::Stopped,
             changed = updates.changed(), if can_resize => PoolWake::Resized(changed),
             () = wait_for_checkpoint(self.checkpoint_since, self.checkpoint_bytes), if can_stop => PoolWake::Checkpoint,
+            () = wait_for_tuning(&self.tuner, config.step_interval), if can_stop && self.automatic => PoolWake::Tune,
             event = self.events_rx.recv() => PoolWake::Event(event),
         }
     }
@@ -316,15 +373,22 @@ impl PoolState {
             self.watching_updates = false;
             return Ok(());
         }
-        self.desired = desired_count(*updates.borrow_and_update(), config.default_connections)?;
+        let requested = *updates.borrow_and_update();
+        self.desired = desired_count(requested, config)?;
+        self.automatic = requested.is_none() && config.auto_tuning && self.resumable;
+        if self.automatic {
+            self.tuner = AutoTuner::new();
+            self.seed_total = self.desired;
+            self.seed_workers = self.desired;
+        }
         self.factory.resize(self.desired, &mut self.workers);
         Ok(())
     }
 
-    async fn handle_event(&mut self, event: WorkerEvent, report: &Report) {
+    async fn handle_event(&mut self, event: WorkerEvent, report: &Report, config: PoolConfig) {
         match event {
             WorkerEvent::Chunk { id, chunk } => self.handle_chunk(id, chunk, report).await,
-            WorkerEvent::Ended { id, result } => self.handle_ended(id, result).await,
+            WorkerEvent::Ended { id, result } => self.handle_ended(id, result, config).await,
         }
     }
 
@@ -339,6 +403,9 @@ impl PoolState {
             let _ = progress.send(len).await;
         }
         self.checkpoint_bytes = self.checkpoint_bytes.saturating_add(len);
+        if self.automatic {
+            self.tuner.note_bytes(len);
+        }
         self.record_progress(id, len);
         self.maybe_checkpoint(report).await;
     }
@@ -400,7 +467,12 @@ impl PoolState {
         report.signal(Signal::Checkpoint).await;
     }
 
-    async fn handle_ended(&mut self, id: WorkerId, result: Result<(), SourceError>) {
+    async fn handle_ended(
+        &mut self,
+        id: WorkerId,
+        result: Result<(), SourceError>,
+        config: PoolConfig,
+    ) {
         let Some(mut worker) = self.workers.remove(&id) else {
             return;
         };
@@ -409,10 +481,26 @@ impl PoolState {
         self.resolve_race_after_end(id).await;
         self.return_unfinished(ended_assignment);
         if let Err(error) = result {
-            self.fail(error);
+            if is_refusal(&error) && self.automatic {
+                let now = Instant::now();
+                self.desired = self.tuner.refused(self.desired, now, config);
+                self.factory.drain_to(self.desired, &mut self.workers);
+            } else {
+                self.fail(error);
+            }
         }
-        if self.ending.is_none() {
+        if self.ending.is_none() && (!self.automatic || !self.tuner.is_paused(Instant::now())) {
             self.factory.spawn_to(self.desired, &mut self.workers);
+        }
+    }
+
+    fn apply_tuning(&mut self, config: PoolConfig) {
+        let now = Instant::now();
+        self.desired = self.tuner.next(self.desired, now, config);
+        if self.tuner.is_paused(now) {
+            self.factory.drain_to(self.desired, &mut self.workers);
+        } else {
+            self.factory.resize(self.desired, &mut self.workers);
         }
     }
 
@@ -510,6 +598,7 @@ enum PoolWake {
     Stopped,
     Resized(Result<(), watch::error::RecvError>),
     Checkpoint,
+    Tune,
     Event(Option<WorkerEvent>),
 }
 
@@ -527,12 +616,107 @@ async fn wait_for_checkpoint(since: Instant, bytes: u64) {
     }
 }
 
-fn desired_count(requested: Option<u16>, default: u16) -> Result<u16, SourceError> {
-    let count = requested.unwrap_or(default);
+async fn wait_for_tuning(tuner: &AutoTuner, interval: Duration) {
+    let remaining = interval.saturating_sub(tuner.last_step.elapsed());
+    if !remaining.is_zero() {
+        tokio::time::sleep(remaining).await;
+    }
+}
+
+fn desired_count(requested: Option<u16>, config: PoolConfig) -> Result<u16, SourceError> {
+    let fallback = if config.auto_tuning {
+        config.auto_start_connections
+    } else {
+        config.default_connections
+    };
+    let count = requested.unwrap_or(fallback);
     if !(super::MIN_CONNECTIONS_PER_FILE..=super::MAX_CONNECTIONS_PER_FILE).contains(&count) {
         return Err(permanent("core.connections"));
     }
     Ok(count)
+}
+
+struct AutoTuner {
+    history: Vec<Sample>,
+    last_step: Instant,
+    window_bytes: u64,
+    refusal_limit: Option<u16>,
+    paused_until: Option<Instant>,
+}
+
+impl AutoTuner {
+    fn new() -> Self {
+        Self {
+            history: Vec::new(),
+            last_step: Instant::now(),
+            window_bytes: 0,
+            refusal_limit: None,
+            paused_until: None,
+        }
+    }
+
+    fn note_bytes(&mut self, bytes: u64) {
+        self.window_bytes = self.window_bytes.saturating_add(bytes);
+    }
+
+    fn next(&mut self, current: u16, now: Instant, config: PoolConfig) -> u16 {
+        let elapsed = now.duration_since(self.last_step).as_nanos().max(1);
+        let bytes_per_sec = (u128::from(self.window_bytes) * 1_000_000_000 / elapsed)
+            .min(u128::from(u64::MAX)) as u64;
+        self.last_step = now;
+        self.window_bytes = 0;
+        if self.paused_until.is_some_and(|until| now >= until) {
+            self.paused_until = None;
+            self.refusal_limit = None;
+            self.history.clear();
+        }
+        self.history.push(Sample {
+            connections: current,
+            bytes_per_sec,
+            refused: false,
+        });
+        if self.history.len() > 64 {
+            let remove = self.history.len() - 64;
+            self.history.drain(..remove);
+        }
+        let limit = self
+            .refusal_limit
+            .map_or(config.max_connections, |refused| {
+                config.max_connections.min(refused)
+            });
+        tuner::step_with_threshold(&self.history, limit, config.growth_threshold_percent)
+    }
+
+    fn refused(&mut self, current: u16, now: Instant, config: PoolConfig) -> u16 {
+        let refusal = Sample {
+            connections: current,
+            bytes_per_sec: 0,
+            refused: true,
+        };
+        let lower = tuner::step_with_threshold(
+            &[refusal],
+            config.max_connections,
+            config.growth_threshold_percent,
+        );
+        self.last_step = now;
+        self.window_bytes = 0;
+        self.refusal_limit = Some(lower);
+        self.paused_until = Some(now + config.refusal_pause);
+        self.history = vec![Sample {
+            connections: lower,
+            bytes_per_sec: 0,
+            refused: false,
+        }];
+        lower
+    }
+
+    fn is_paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|until| now < until)
+    }
+}
+
+fn is_refusal(error: &SourceError) -> bool {
+    matches!(error, SourceError::Permanent(failure) if failure.code == "source.refused")
 }
 
 fn missing_pieces(saved: &[SavedPiece]) -> Vec<Piece> {
@@ -591,18 +775,12 @@ impl WorkerFactory {
     }
 
     fn resize(&mut self, desired: u16, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
-        let mut count = active_count(workers);
-        for worker in workers.values_mut().rev() {
-            if count <= desired as usize {
-                break;
-            }
-            if !worker.draining {
-                worker.draining = true;
-                worker.drain.send_replace(true);
-                count -= 1;
-            }
-        }
+        self.drain_to(desired, workers);
         self.spawn_to(desired, workers);
+    }
+
+    fn drain_to(&mut self, desired: u16, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
+        drain_workers_to(desired, workers);
     }
 
     fn spawn_one(&mut self, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
@@ -644,6 +822,20 @@ impl WorkerFactory {
                 draining: false,
             },
         );
+    }
+}
+
+fn drain_workers_to(desired: u16, workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
+    let mut count = active_count(workers);
+    for worker in workers.values_mut().rev() {
+        if count <= desired as usize {
+            break;
+        }
+        if !worker.draining {
+            worker.draining = true;
+            worker.drain.send_replace(true);
+            count -= 1;
+        }
     }
 }
 
@@ -874,44 +1066,175 @@ fn stop_workers(workers: &mut BTreeMap<WorkerId, WorkerSlot>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        PoolConfig, desired_count, initial_prefix, minimum_take, missing_pieces, prefix_take,
-        seed_range_size,
+        AutoTuner, PoolConfig, WorkerSlot, active_count, desired_count, drain_workers_to,
+        initial_prefix, is_refusal, minimum_take, missing_pieces, mpsc, prefix_take,
+        seed_range_size, should_continue, wait_for_tuning, watch,
     };
     use crate::{
-        planner::{DEFAULT_MIN_SPLIT, Piece},
+        planner::{DEFAULT_MIN_SPLIT, Piece, WorkerId},
         resume::SavedPiece,
         worker::{
             DEFAULT_CONNECTIONS_PER_FILE, DEFAULT_RANGE_REQUEST_SIZE, MAX_CONNECTIONS_PER_FILE,
         },
     };
+    use std::collections::BTreeMap;
+
+    fn worker_slot(draining: bool) -> WorkerSlot {
+        let (jobs, _) = mpsc::channel(1);
+        let (stop, _) = watch::channel(false);
+        let (drain, _) = watch::channel(false);
+        WorkerSlot {
+            jobs,
+            stop,
+            drain,
+            task: tokio::spawn(async {}),
+            active: None,
+            draining,
+        }
+    }
 
     #[test]
     fn default_config_uses_eight_connections_and_the_planner_split() {
         let config = PoolConfig::default();
         assert_eq!(config.default_connections, DEFAULT_CONNECTIONS_PER_FILE);
+        assert!(config.auto_tuning);
+        assert_eq!(config.auto_start_connections, 4);
+        assert_eq!(config.max_connections, MAX_CONNECTIONS_PER_FILE);
+        assert_eq!(config.step_interval, std::time::Duration::from_secs(3));
+        assert_eq!(config.refusal_pause, std::time::Duration::from_secs(60));
+        assert_eq!(config.growth_threshold_percent, 10);
         assert_eq!(config.min_split, DEFAULT_MIN_SPLIT);
         assert_eq!(config.range_request_size, DEFAULT_RANGE_REQUEST_SIZE);
     }
 
+    #[tokio::test]
+    async fn draining_skips_workers_already_marked_and_marks_only_the_needed_workers() {
+        let mut workers = BTreeMap::from([
+            (WorkerId(0), worker_slot(false)),
+            (WorkerId(1), worker_slot(false)),
+            (WorkerId(2), worker_slot(true)),
+        ]);
+        drain_workers_to(1, &mut workers);
+
+        assert_eq!(active_count(&workers), 1);
+        assert!(!workers[&WorkerId(0)].draining);
+        assert!(workers[&WorkerId(1)].draining);
+        assert!(workers[&WorkerId(2)].draining);
+    }
+
+    #[test]
+    fn the_pool_keeps_running_for_workers_or_an_active_automatic_tuner() {
+        assert!(should_continue(None, 1, false));
+        assert!(should_continue(None, 0, true));
+        assert!(!should_continue(None, 0, false));
+        assert!(!should_continue(Some(super::PoolEnd::Complete), 1, true));
+    }
+
     #[test]
     fn configured_worker_count_accepts_the_bounds_and_denies_values_outside_them() {
+        assert_eq!(desired_count(Some(1), PoolConfig::default()).unwrap(), 1);
         assert_eq!(
-            desired_count(None, DEFAULT_CONNECTIONS_PER_FILE).unwrap(),
-            8
-        );
-        assert_eq!(desired_count(Some(1), 8).unwrap(), 1);
-        assert_eq!(
-            desired_count(Some(MAX_CONNECTIONS_PER_FILE), 8).unwrap(),
+            desired_count(Some(MAX_CONNECTIONS_PER_FILE), PoolConfig::default()).unwrap(),
             MAX_CONNECTIONS_PER_FILE
         );
         for count in [0, MAX_CONNECTIONS_PER_FILE + 1] {
-            let error = desired_count(Some(count), 8).unwrap_err();
+            let error = desired_count(Some(count), PoolConfig::default()).unwrap_err();
             assert!(matches!(
                 error,
                 crate::source::SourceError::Permanent(ref failure)
                     if failure.code == "core.connections"
             ));
         }
+    }
+
+    #[test]
+    fn automatic_count_uses_the_configured_start_and_off_uses_the_fixed_default() {
+        let config = PoolConfig::default();
+        assert_eq!(desired_count(None, config).unwrap(), 4);
+        assert_eq!(
+            desired_count(
+                None,
+                PoolConfig {
+                    auto_tuning: false,
+                    ..config
+                }
+            )
+            .unwrap(),
+            DEFAULT_CONNECTIONS_PER_FILE
+        );
+        assert_eq!(
+            desired_count(
+                None,
+                PoolConfig {
+                    auto_start_connections: 7,
+                    max_connections: 9,
+                    ..config
+                }
+            )
+            .unwrap(),
+            7
+        );
+    }
+
+    #[test]
+    fn explicit_counts_win_over_the_automatic_limit() {
+        assert_eq!(
+            desired_count(
+                Some(MAX_CONNECTIONS_PER_FILE),
+                PoolConfig {
+                    max_connections: 4,
+                    ..PoolConfig::default()
+                }
+            )
+            .unwrap(),
+            MAX_CONNECTIONS_PER_FILE
+        );
+    }
+
+    #[test]
+    fn a_refusal_lowers_the_count_and_pauses_new_growth_until_the_configured_time() {
+        let config = PoolConfig::default();
+        let now = std::time::Instant::now();
+        let mut tuner = AutoTuner::new();
+        assert!(!tuner.is_paused(now));
+        let lowered = tuner.refused(12, now, config);
+        assert_eq!(lowered, 11);
+        assert!(tuner.is_paused(now + std::time::Duration::from_secs(59)));
+        assert_eq!(
+            tuner.next(lowered, now + std::time::Duration::from_secs(3), config),
+            11
+        );
+        let resumed = tuner.next(lowered, now + std::time::Duration::from_secs(61), config);
+        assert!(resumed > lowered);
+        assert!(!tuner.is_paused(now + std::time::Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn only_the_catalogued_refusal_code_is_adaptive() {
+        assert!(is_refusal(&super::permanent("source.refused")));
+        assert!(!is_refusal(&super::permanent("source.busy")));
+    }
+
+    #[test]
+    fn automatic_history_is_bounded_and_byte_windows_are_counted() {
+        let config = PoolConfig {
+            max_connections: 4,
+            ..PoolConfig::default()
+        };
+        let mut tuner = AutoTuner::new();
+        let start = std::time::Instant::now();
+        for sample in 1..=70 {
+            tuner.note_bytes(100);
+            tuner.next(4, start + std::time::Duration::from_secs(sample), config);
+        }
+        assert_eq!(tuner.history.len(), 64);
+        assert_eq!(tuner.window_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn a_due_tuning_window_does_not_wait_again() {
+        let tuner = AutoTuner::new();
+        wait_for_tuning(&tuner, std::time::Duration::ZERO).await;
     }
 
     #[test]
@@ -932,6 +1255,22 @@ mod tests {
             },
             PoolConfig {
                 range_request_size: 0,
+                ..config
+            },
+            PoolConfig {
+                max_connections: 0,
+                ..config
+            },
+            PoolConfig {
+                auto_start_connections: config.max_connections + 1,
+                ..config
+            },
+            PoolConfig {
+                auto_start_connections: 0,
+                ..config
+            },
+            PoolConfig {
+                step_interval: std::time::Duration::ZERO,
                 ..config
             },
         ];
