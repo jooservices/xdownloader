@@ -189,10 +189,9 @@ impl Transfer {
 }
 
 fn host_key(site: &str) -> Option<String> {
-    http::Uri::try_from(site)
-        .ok()?
-        .host()
-        .map(str::to_ascii_lowercase)
+    let uri = http::Uri::try_from(site).ok()?;
+    uri.scheme_str()?;
+    uri.host().map(str::to_ascii_lowercase)
 }
 
 #[cfg(test)]
